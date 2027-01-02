@@ -64,6 +64,10 @@ on:  # yamllint disable-line rule:truthy
         description: "Whether to run scripts tests (true/false)"
         required: true
         type: string
+      run-deprecated-providers-tests:
+        description: "Whether to run the tests of the deprecated providers (true/false)"
+        required: true
+        type: string
       run-generic-basic-tests:
         description: >-
           Whether to run the standalone Airflow test (true/false): not on the release branch of a single
@@ -253,6 +257,54 @@ jobs:
         run: uv run --project . pytest --color=yes -n auto
         working-directory: ./scripts/
 
+  tests-deprecated-providers:
+    timeout-minutes: 10
+    name: Deprecated providers tests
+    runs-on: ${{ format(fromJSON(inputs.runners)[0], '4+8', '16+32') }}
+    if: inputs.run-deprecated-providers-tests == 'true'
+    env:
+      # Without a pin uv picks the runner's system Python, which can be older than Airflow supports.
+      UV_PYTHON: "${{ inputs.default-python-version }}"
+    steps:
+      - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: "Merge with the base branch"
+        if: inputs.merge-with != ''
+        uses: ./.github/actions/merge-with-base
+        with:
+          merge-with: ${{ inputs.merge-with }}
+      - name: "RunsOn cost summary"
+        uses: ./.github/actions/runs-on-cost-summary
+      - name: "Install uv"
+        # Extract uv version from uv.lock. The format is stable: the line
+        # immediately after `name = "uv"` is `version = "<X.Y.Z>"`.
+        run: |
+          UV_VERSION=$(sed -n '/^name = "uv"$/{n;s/^version = "\(.*\)"$/\1/p;}' uv.lock)
+          if [[ -z "${UV_VERSION}" ]]; then
+            echo "Failed to extract uv version from uv.lock" >&2
+            exit 1
+          fi
+          echo "Installing uv==${UV_VERSION}"
+          pip install "uv==${UV_VERSION}"
+      - name: "Run deprecated providers tests"
+        run: |
+          failed=()
+          for pyproject in $(git ls-files 'deprecated-providers/*pyproject.toml'); do
+            provider_dir=$(dirname "${pyproject}")
+            echo "::group::${provider_dir} tests"
+            if ! uv run --project "${provider_dir}" pytest --color=yes "${provider_dir}/tests"; then
+              failed+=("${provider_dir}")
+            fi
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            echo "::error::Deprecated provider tests failed: ${failed[*]}"
+            exit 1
+          fi
+
   tests-ui:
     timeout-minutes: 15
     name: React UI tests
@@ -276,10 +328,10 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
         with:
-          version: 9
+          package_json_file: airflow-core/src/airflow/ui/package.json
           run_install: false
       - name: "Setup node"
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 24
           cache: 'pnpm'
@@ -365,6 +417,7 @@ jobs:
         # A push is checked from the last tested commit of the branch, like its test selection: the
         # commits of earlier failed or cancelled push runs are checked again. `--from-ref` needs the
         # merge base, which the shallow fetch does not have, so the changed files are listed here.
+        # If the push base is unavailable, the moved-docs hook can only check the tested commit.
         shell: bash
         run: |
           set -euo pipefail
@@ -378,10 +431,12 @@ jobs:
             mapfile -t files < <(git diff --name-only --no-renames --diff-filter=d \
               "${PUSH_BASE_COMMIT}" "${GITHUB_SHA}")
             if (( ${#files[@]} > 0 )); then
-              prek "${prek_args[@]}" --files "${files[@]}"
+              PRE_COMMIT_FROM_REF="${PUSH_BASE_COMMIT}" PRE_COMMIT_TO_REF="${GITHUB_SHA}" \
+                prek "${prek_args[@]}" --files "${files[@]}"
             fi
           else
-            prek "${prek_args[@]}" --all-files
+            PRE_COMMIT_FROM_REF="${tested}^" PRE_COMMIT_TO_REF="${tested}" \
+              prek "${prek_args[@]}" --all-files
           fi
         env:
           PUSH_BASE_COMMIT: ${{ inputs.push-base-commit }}

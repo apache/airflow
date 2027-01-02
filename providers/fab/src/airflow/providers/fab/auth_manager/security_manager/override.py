@@ -30,8 +30,9 @@ import uuid
 from collections.abc import Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
+import msgspec
 import requests
-from flask import current_app, flash, g, has_app_context, has_request_context, request, session
+from flask import current_app, g, has_app_context, has_request_context, request, session
 from flask_appbuilder import Model, const
 from flask_appbuilder.const import (
     AUTH_DB,
@@ -63,10 +64,9 @@ from flask_jwt_extended import JWTManager
 from flask_login import LoginManager
 from itsdangerous import want_bytes
 from limits import RateLimitItem, parse_many
-from markupsafe import Markup, escape
 from packaging.version import Version
 from sqlalchemy import delete, exists, func, inspect, or_, select
-from sqlalchemy.exc import IntegrityError, MultipleResultsFound
+from sqlalchemy.exc import IntegrityError, MultipleResultsFound, SQLAlchemyError
 from sqlalchemy.orm import joinedload
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -155,13 +155,12 @@ else:
 
 log = logging.getLogger(__name__)
 
-# This is the limit of DB user sessions that we consider as "healthy". If you have more sessions that this
-# number then we will refuse to delete sessions that have expired and old user sessions when resetting
-# user's password, and raise a warning in the UI instead. Usually when you have that many sessions, it means
-# that there is something wrong with your deployment - for example you have an automated API call that
-# continuously creates new sessions. Such setup should be fixed by reusing sessions or by periodically
-# purging the old sessions by using `airflow db clean` command.
-MAX_NUM_DATABASE_USER_SESSIONS = 50000
+# Number of rows of the database session table read at a time when resetting a user's sessions,
+# so that the memory used does not grow with the size of the table.
+DATABASE_SESSION_SCAN_BATCH_SIZE = 1000
+# Largest number of session ids deleted in one statement. SQLite before 3.32 accepts at most 999
+# bound parameters in a statement, so the delete batches stay below that.
+DATABASE_SESSION_DELETE_BATCH_SIZE = 500
 
 
 class FabException(Exception):
@@ -647,39 +646,85 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         if not user:
             return False
         self.set_user_password(user, password)
+        # Saved before the sessions are deleted: the new token generation already ends every older
+        # session, so a slow or failing session cleanup cannot leave the old password in place.
+        if not self.update_user(user):
+            return False
         self.reset_user_sessions(user)
-        return self.update_user(user)
+        return True
 
     def reset_user_sessions(self, user: User) -> None:
+        """
+        Delete the database sessions of ``user``.
+
+        The session table is first read in batches without writing anything, so no write lock is
+        held while it is read. The matching rows are then deleted and committed in one short step.
+
+        A database error is logged and rolled back rather than raised: callers run this after the
+        password change is saved, and the new ``token_generation`` already ends these sessions.
+        """
         if isinstance(current_app.session_interface, AirflowDatabaseSessionInterface):
             interface = current_app.session_interface
             session = interface.client.session
             user_session_model = interface.sql_session_model
-            num_sessions = session.scalars(select(func.count()).select_from(user_session_model)).one()
-            if num_sessions > MAX_NUM_DATABASE_USER_SESSIONS:
-                safe_username = escape(user.username)
-                self._cli_safe_flash(
-                    f"The old sessions for user {safe_username} have <b>NOT</b> been deleted!<br>"
-                    f"You have a lot ({num_sessions}) of user sessions in the 'SESSIONS' table in "
-                    f"your database.<br> "
-                    "This indicates that this deployment might have an automated API calls that create "
-                    "and not reuse sessions.<br>You should consider reusing sessions or cleaning them "
-                    "periodically using db clean.<br>"
-                    "Make sure to reset password for the user again after cleaning the session table "
-                    "to remove old sessions of the user.",
-                    "warning",
-                )
-            else:
-                for s in session.scalars(select(user_session_model)).all():
-                    session_details = interface.serializer.decode(want_bytes(s.data))
-                    session_user_id = session_details.get("_user_id")
-                    # Flask-Login stores whatever ``User.get_id()`` returns, which is a
-                    # string, while ``user.id`` is the integer column. Compare both sides
-                    # as strings so the two representations match; older sessions written
-                    # before ``get_id()`` returned a string are still handled.
-                    if session_user_id is not None and str(session_user_id) == str(user.id):
-                        session.delete(s)
+            try:
+                user_session_ids = self._find_user_session_ids(session, interface, user_session_model, user)
+                delete_batch_size = min(DATABASE_SESSION_SCAN_BATCH_SIZE, DATABASE_SESSION_DELETE_BATCH_SIZE)
+                for start in range(0, len(user_session_ids), delete_batch_size):
+                    batch = user_session_ids[start : start + delete_batch_size]
+                    session.execute(delete(user_session_model).where(user_session_model.id.in_(batch)))
                 session.commit()
+            except SQLAlchemyError:
+                session.rollback()
+                log.warning("Could not delete the database sessions of user %s", user.id, exc_info=True)
+            self._reset_current_session(user)
+
+    def _reset_current_session(self, user: User) -> None:
+        """
+        Move this request to a new, empty session if its session belongs to ``user``.
+
+        The session's row was just deleted and is never written again, so whatever the request stores
+        afterwards, such as the "Password Changed" message, is saved under the new id. Nothing from the
+        old session is carried over, so the user has to sign in again.
+        """
+        # The REST API and the CLI also reset sessions, without a Flask request.
+        if has_request_context() and str(session.get("_user_id")) == str(user.id):
+            session.clear()
+            self._rotate_session_id()
+
+    @staticmethod
+    def _find_user_session_ids(session, interface, user_session_model, user: User) -> list[int]:
+        """Return the ids of the session rows of ``user``, reading the table in batches."""
+        user_session_ids: list[int] = []
+        # Read only the rows that exist now, so sessions created meanwhile cannot keep it going.
+        max_id = session.execute(select(func.max(user_session_model.id))).scalar()
+        last_id = None
+        while max_id is not None:
+            query = (
+                select(user_session_model.id, user_session_model.data)
+                .where(user_session_model.id <= max_id)
+                .order_by(user_session_model.id)
+            )
+            if last_id is not None:
+                query = query.where(user_session_model.id > last_id)
+            rows = session.execute(query.limit(DATABASE_SESSION_SCAN_BATCH_SIZE)).all()
+            if not rows:
+                break
+            for session_row_id, data in rows:
+                try:
+                    session_details = interface.serializer.decode(want_bytes(data))
+                except msgspec.DecodeError:
+                    log.warning("Skipping session row %s that could not be decoded", session_row_id)
+                    continue
+                session_user_id = session_details.get("_user_id")
+                # Flask-Login stores whatever ``User.get_id()`` returns, which is a
+                # string, while ``user.id`` is the integer column. Compare both sides
+                # as strings so the two representations match; older sessions written
+                # before ``get_id()`` returned a string are still handled.
+                if session_user_id is not None and str(session_user_id) == str(user.id):
+                    user_session_ids.append(session_row_id)
+            last_id = rows[-1][0]
+        return user_session_ids
 
     def load_user_jwt(self, _jwt_header, jwt_data) -> User | None:
         identity = jwt_data["sub"]
@@ -1709,12 +1754,16 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         last_name: str,
         email: str,
         role: list[Role] | Role | None,
+        *,
+        ignore_case: bool = False,
     ) -> User | None:
         """
         Create a user on first login; return ``None`` if no active user can be used.
 
         A parallel first login for the same username can win the insert, so the
         user it created is used instead of denying this login.
+
+        :param ignore_case: whether that user's username can differ in case, see :meth:`_is_same_username`.
         """
         user = self.add_user(
             username=username, first_name=first_name, last_name=last_name, email=email, role=role
@@ -1722,10 +1771,32 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         if user is None:
             user = self.find_user(username=username)
             if user is not None:
+                if not self._is_same_username(user, username, ignore_case=ignore_case):
+                    return None
                 log.info("User %s was registered by a parallel login, using that user", username)
         if user is None or not user.is_active:
             return None
         return user
+
+    @staticmethod
+    def _is_same_username(user: User, username: str, *, ignore_case: bool = False) -> bool:
+        """
+        Check that the user ``find_user`` returned has the username that logged in.
+
+        ``find_user`` ignores case, and the collation of the database can make it ignore accents and
+        trailing spaces too, so it can return a user with a different username.
+
+        :param ignore_case: accept usernames that differ only in case, for login methods whose usernames
+            are case-insensitive.
+        """
+        if user.username == username or (ignore_case and user.username.lower() == username.lower()):
+            return True
+        log.warning(
+            "Login of %r refused: the Airflow user found for it has a different username, %r",
+            username,
+            user.username,
+        )
+        return False
 
     def load_user(self, pk: int) -> User | None:
         try:
@@ -1802,25 +1873,22 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
     def update_user(self, user: User) -> bool:
         try:
-            existing_user = self.session.get(self.user_model, user.id)
-            if existing_user:
-                existing_role_ids = {r.id for r in existing_user.roles}
-                existing_group_ids = {grp.id for grp in existing_user.groups}
-                new_role_ids = {r.id for r in user.roles}
-                new_group_ids = {grp.id for grp in user.groups}
-                if existing_role_ids != new_role_ids or existing_group_ids != new_group_ids:
-                    user.changed_on = datetime.datetime.now(tz=datetime.UTC)
-            merged_user = self.session.merge(user)
+            with self.session.no_autoflush:
+                merged_user = self.session.merge(user)
+                state = inspect(merged_user)
+                if state.attrs.roles.history.has_changes() or state.attrs.groups.history.has_changes():
+                    merged_user.changed_on = datetime.datetime.now(tz=datetime.UTC)
+            user_id = merged_user.id
             self.session.commit()
             self._reset_user_permissions_cache(merged_user)
-            log.info(const.LOGMSG_INF_SEC_UPD_USER, user)
+            log.info(const.LOGMSG_INF_SEC_UPD_USER, merged_user)
         except Exception as e:
             log.error(const.LOGMSG_ERR_SEC_UPD_USER, e)
             self.session.rollback()
             return False
         from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 
-        FabAuthManager.evict_cached_user(user.id)
+        FabAuthManager.evict_cached_user(user_id)
         return True
 
     @staticmethod
@@ -2220,6 +2288,10 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         # Search the DB for this user
         user = self.find_user(username=username)
 
+        # LDAP usernames are case-insensitive, but otherwise the user must be the one logging in
+        if user and not self._is_same_username(user, username, ignore_case=True):
+            return None
+
         # If user is not active, go away
         if user and (not user.is_active):
             return None
@@ -2363,6 +2435,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
                         f"{username}@email.notfound",
                     ),
                     role=self._ldap_calculate_user_roles(user_attributes),
+                    ignore_case=True,
                 )
                 log.debug("New user registered: %s", user)
 
@@ -2508,6 +2581,10 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
         # Search the DB for this user
         user = self.find_user(username=username)
+
+        # The provider may treat usernames that differ only in case as different users
+        if user and not self._is_same_username(user, username):
+            return None
 
         # If user is not active, go away
         if user and (not user.is_active):
@@ -2694,6 +2771,10 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         """
         user = self.find_user(username=username)
 
+        # The case of REMOTE_USER can vary, but otherwise the user must be the one logging in
+        if user and not self._is_same_username(user, username, ignore_case=True):
+            return None
+
         # User does not exist, create one if auto user registration.
         if user is None and self.auth_user_registration:
             user = self._register_user_on_login(
@@ -2704,6 +2785,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
                 last_name="-",
                 email=username + "@email.notfound",
                 role=self.find_role(self.auth_user_registration_role),
+                ignore_case=True,
             )
 
         # If user does not exist on the DB and not auto user registration,
@@ -3254,14 +3336,6 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
                 )
             )
         }
-
-    @staticmethod
-    def _cli_safe_flash(text: str, level: str) -> None:
-        """Show a flash in a web context or prints a message if not."""
-        if has_request_context():
-            flash(Markup(text), level)
-        else:
-            getattr(log, level)(text.replace("<br>", "\n").replace("<b>", "*").replace("</b>", "*"))
 
     def _oauth_calculate_user_roles(self, userinfo) -> list[Role]:
         user_role_objects = set()

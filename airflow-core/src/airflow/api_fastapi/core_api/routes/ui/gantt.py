@@ -19,8 +19,8 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
-from sqlalchemy import or_, select
+from fastapi import Depends, HTTPException, Query, status
+from sqlalchemy import and_, or_, select
 
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
 from airflow.api_fastapi.common.dagbag import DagBagDep
@@ -70,8 +70,25 @@ def get_gantt_data(
     end_date_range: Annotated[RangeFilter, Depends(datetime_range_filter_factory("end_date", TaskInstance))],
     session: SessionDep,
     dag_bag: DagBagDep,
+    mapped_task_ids: Annotated[
+        list[str] | None,
+        Query(description="Also return every try of these mapped tasks' instances, one row per map index."),
+    ] = None,
+    map_index_gte: Annotated[
+        int | None, Query(ge=0, description="Lowest map index returned for `mapped_task_ids`.")
+    ] = None,
+    map_index_lte: Annotated[
+        int | None, Query(ge=0, description="Highest map index returned for `mapped_task_ids`.")
+    ] = None,
 ) -> GanttResponse:
     """Get all task instance tries for Gantt chart."""
+    map_index = public_map_index_expression(TaskInstance)
+    mapped_filters = [TaskInstance.task_id.in_(mapped_task_ids or []), map_index >= 0]
+    if map_index_gte is not None:
+        mapped_filters.append(map_index >= map_index_gte)
+    if map_index_lte is not None:
+        mapped_filters.append(map_index <= map_index_lte)
+
     # Pending retries retain timing for backoff; only the archived attempt belongs on the chart.
     current_tis = select(
         TaskInstance.id,
@@ -92,7 +109,7 @@ def get_gantt_data(
     ).where(
         TaskInstance.dag_id == dag_id,
         TaskInstance.run_id == run_id,
-        public_map_index_expression(TaskInstance) == -1,
+        or_(map_index == -1, and_(*mapped_filters)),
         or_(TaskInstance.state != TaskInstanceState.UP_FOR_RETRY, TaskInstance.state.is_(None)),
     )
 
@@ -100,6 +117,7 @@ def get_gantt_data(
         TaskInstance.task_id,
         TaskInstance.region_id,
         TaskInstance.region_index,
+        map_index,
         TaskInstance.try_number,
         # Every attempt is its own row and only the newest stays live, so without this the chart
         # loses each earlier try the moment a clear archives it -- including the attempt the
@@ -114,7 +132,9 @@ def get_gantt_data(
         if not is_filtered_existing_run(
             dag_id,
             run_id,
-            has_filter=start_date_range.is_active() or end_date_range.is_active(),
+            # Mapped instances are left out unless asked for, so an existing run whose tasks are
+            # all mapped has no rows to show without being missing.
+            has_filter=True,
             session=session,
         ):
             raise HTTPException(

@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 from copy import deepcopy
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from shutil import copyfile
 from time import time
@@ -103,7 +103,7 @@ Initial version of the provider.
 SHORT_HASH_TO_TYPE_DICT: dict[str, TypeOfChange] = {}
 
 
-class TypeOfChange(Enum):
+class TypeOfChange(StrEnum):
     DOCUMENTATION = "d"
     BUGFIX = "b"
     FEATURE = "f"
@@ -199,16 +199,16 @@ def classification_result(provider_id, changed_files):
         return "other"
 
     def is_doc(f):
-        return re.match(r"^providers/.+/docs/", f) and f.endswith(".rst")
+        return re.match(r"^(deprecated-)?providers/.+/docs/", f) and f.endswith(".rst")
 
     def is_not_shipped(f):
         # tests, example DAGs and dev/ (local-only tooling such as simulators, generators, etc.) are
         # never part of the sdist (see the provider's `[tool.flit.sdist] include` list), so changes
         # confined to these paths have no PyPI-facing impact.
         return (
-            re.match(r"^providers/.+/tests/", f)
-            or re.match(r"^providers/.+/src/airflow/providers/.+/example_dags/", f)
-            or re.match(r"^providers/.+/dev/", f)
+            re.match(r"^(deprecated-)?providers/.+/tests/", f)
+            or re.match(r"^(deprecated-)?providers/.+/src/airflow/providers/.+/example_dags/", f)
+            or re.match(r"^(deprecated-)?providers/.+/dev/", f)
         )
 
     all_docs = all(is_doc(f) for f in changed_files)
@@ -558,12 +558,11 @@ def _ask_the_user_for_the_type_of_changes(non_interactive: bool) -> TypeOfChange
 
     :return: Type of change.
     """
-    # have to do that while waiting for Python 3.11+ StrEnum [*TypeOfChange] :(
-    type_of_changes_array = [t.value for t in TypeOfChange]
+    type_of_changes_array = list(TypeOfChange)
     if non_interactive:
         # Simulate all possible non-terminal answers - this is useful for running on CI where we want to
         # Test all possibilities.
-        return TypeOfChange(random.choice(type_of_changes_array))
+        return random.choice(type_of_changes_array)
     display_answers = "/".join(type_of_changes_array) + "/q"
     while True:
         console_print(

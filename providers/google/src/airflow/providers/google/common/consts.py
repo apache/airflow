@@ -24,6 +24,10 @@ GOOGLE_DEFAULT_DEFERRABLE_METHOD_NAME = "execute_complete"
 
 CLIENT_INFO = ClientInfo(client_library_version="airflow_v" + version.version)
 
+# Kept here rather than in a Vertex AI hook module so hooks can import it without loading the full
+# ``google.cloud.aiplatform`` SDK.
+VERTEX_AI_MULTI_REGIONAL_LOCATIONS = frozenset({"us", "eu"})
+
 PUBSUB_RETURN_IMMEDIATELY_DEPRECATION_MESSAGE = (
     "`return_immediately` defaults to True, which relies on the deprecated Pub/Sub "
     "`returnImmediately` Pull option and can return zero messages while a backlog exists. "

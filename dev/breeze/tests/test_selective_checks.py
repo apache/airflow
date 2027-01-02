@@ -50,7 +50,11 @@ from airflow_breeze.global_constants import (
 )
 from airflow_breeze.utils.fork_compare import UpstreamFileError
 from airflow_breeze.utils.functools_cache import clearable_cache
-from airflow_breeze.utils.packages import get_available_distributions
+from airflow_breeze.utils.packages import (
+    get_available_distributions,
+    get_provider_distributions_metadata,
+    get_provider_root_path,
+)
 from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 from airflow_breeze.utils.provider_dependencies import get_provider_dependencies
 from airflow_breeze.utils.selective_checks import (
@@ -1008,7 +1012,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                     "providers/http/tests/file.py",
                 ),
                 {
-                    "selected-providers-list-as-string": "amazon apache.livy atlassian.jira common.compat dbt.cloud dingding discord google http informatica pagerduty",
+                    "selected-providers-list-as-string": "amazon apache.livy atlassian.jira common.ai common.compat dbt.cloud dingding discord google http informatica pagerduty",
                     "all-python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                     "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                     "python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
@@ -1029,7 +1033,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                         [
                             {
                                 "description": "amazon...google",
-                                "test_types": "Providers[amazon] Providers[apache.livy,atlassian.jira,cncf.kubernetes,common.compat,dbt.cloud,dingding,discord,http,informatica,pagerduty] Providers[google]",
+                                "test_types": "Providers[amazon] Providers[apache.livy,atlassian.jira,cncf.kubernetes,common.ai,common.compat,dbt.cloud,dingding,discord,http,informatica,pagerduty] Providers[google]",
                             }
                         ]
                     ),
@@ -1040,8 +1044,8 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                                 "test_types": "Providers[amazon] Providers[apache.livy] Providers[atlassian.jira]",
                             },
                             {
-                                "description": "common.compat...dbt.cloud",
-                                "test_types": "Providers[common.compat] Providers[dbt.cloud]",
+                                "description": "common.ai...dbt.cloud",
+                                "test_types": "Providers[common.ai] Providers[common.compat] Providers[dbt.cloud]",
                             },
                             {
                                 "description": "dingding...discord",
@@ -1782,9 +1786,34 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             {
                 "run-task-sdk-tests": "true",
                 "ci-image-build": "true",
-                "providers-test-types-list-as-strings-in-json": "[]",
+                "run-unit-tests": "true",
+                "core-test-types-list-as-strings-in-json": ALL_CI_SELECTIVE_TEST_TYPES_AS_JSON,
+                "providers-test-types-list-as-strings-in-json": "null",
+                "skip-providers-tests": "true",
+                "full-tests-needed": "false",
             },
-            id="Run Task SDK tests without all provider tests when the lock file changes",
+            id="Run Task SDK and all core tests without provider tests when the lock file changes",
+        ),
+        pytest.param(
+            ("providers/elasticsearch/pyproject.toml", "uv.lock"),
+            {
+                "upgrade-to-newer-dependencies": "true",
+                "run-unit-tests": "true",
+                "core-test-types-list-as-strings-in-json": ALL_CI_SELECTIVE_TEST_TYPES_AS_JSON,
+                "providers-test-types-list-as-strings-in-json": "null",
+                "skip-providers-tests": "true",
+                "testable-providers-integrations": "['elasticsearch']",
+                "full-tests-needed": "false",
+            },
+            id="Run all core tests without provider tests when the lock file changes with a dependency bump",
+        ),
+        pytest.param(
+            ("uv.lock", "airflow-core/src/airflow/ui/src/pages/Dag/Dag.tsx"),
+            {
+                "run-unit-tests": "true",
+                "core-test-types-list-as-strings-in-json": ALL_CI_SELECTIVE_TEST_TYPES_AS_JSON,
+            },
+            id="Run all core tests when the lock file changes with only UI files",
         ),
         pytest.param(
             ("providers/common/ai/docs/frameworks/strands.rst",),
@@ -1854,7 +1883,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             id="Skip the YAML Dag e2e tests for a go-sdk change outside the Dag's handler",
         ),
         pytest.param(
-            ("task-sdk/src/airflow/sdk/coordinators/_xcom_backend.py",),
+            ("task-sdk/src/airflow/sdk/coordinators/_sidecar/jobs/xcom.py",),
             {
                 "run-lang-sdk-xcom-e2e-tests": "true",
                 "run-java-sdk-e2e-tests": "false",
@@ -1862,7 +1891,29 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                 "run-ts-sdk-e2e-tests": "false",
                 "prod-image-build": "true",
             },
-            id="Run only the Lang-SDK XCom e2e tests when the coordinator XCom backend changes",
+            id="Run only the Lang-SDK XCom e2e tests when the XCom backend job of the Python sidecar changes",
+        ),
+        pytest.param(
+            ("task-sdk/src/airflow/sdk/coordinators/_sidecar/process.py",),
+            {
+                "run-lang-sdk-xcom-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "false",
+                "run-go-sdk-e2e-tests": "false",
+                "run-ts-sdk-e2e-tests": "false",
+                "prod-image-build": "true",
+            },
+            id="Run only the Lang-SDK XCom e2e tests when the Python sidecar process changes",
+        ),
+        pytest.param(
+            ("task-sdk/src/airflow/sdk/coordinators/_subprocess.py",),
+            {
+                "run-lang-sdk-xcom-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "true",
+                "run-go-sdk-e2e-tests": "true",
+                "run-ts-sdk-e2e-tests": "true",
+                "prod-image-build": "true",
+            },
+            id="Run the Lang-SDK XCom e2e tests with the SDK modes when the supervisor's sidecar calls change",
         ),
         pytest.param(
             ("task-sdk/src/airflow/sdk/bases/xcom.py",),
@@ -2271,6 +2322,26 @@ def test_lang_sdk_conformance_sdks(files: tuple[str, ...], expected_sdks: list[s
 
 
 @pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param(("go-sdk/AGENTS.md",), "true", id="go-sdk-agents-md"),
+        pytest.param(("java-sdk/AGENTS.md",), "true", id="java-sdk-agents-md"),
+        pytest.param(("ts-sdk/AGENTS.md",), "true", id="ts-sdk-agents-md"),
+        pytest.param(("go-sdk/README.md",), "false", id="sdk-readme"),
+    ],
+)
+def test_lang_sdk_agents_md_runs_scripts_tests(files: tuple[str, ...], expected: str):
+    stderr = SelectiveChecks(
+        files=files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=tuple(),
+        default_branch="main",
+    )
+    assert get_outputs_from_stderr(str(stderr))["run-scripts-tests"] == expected
+
+
+@pytest.mark.parametrize(
     ("pr_labels", "docker_cache", "use_pinned_os_deps_images"),
     [
         pytest.param((), "registry", "true", id="default"),
@@ -2290,6 +2361,24 @@ def test_disable_image_cache_label_also_stops_using_the_pinned_os_deps_images(
     outputs = get_outputs_from_stderr(str(stderr))
     assert outputs["docker-cache"] == docker_cache
     assert outputs["use-pinned-os-deps-images"] == use_pinned_os_deps_images
+
+
+@pytest.mark.parametrize(
+    ("pr_labels", "expected"),
+    [
+        pytest.param((), "false", id="default"),
+        pytest.param(("diagnose test stalls",), "true", id="diagnose-test-stalls-label"),
+    ],
+)
+def test_diagnose_test_stalls_label(pr_labels, expected):
+    stderr = SelectiveChecks(
+        files=("airflow-core/src/airflow/models/dag.py",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=pr_labels,
+        default_branch="main",
+    )
+    assert get_outputs_from_stderr(str(stderr))["diagnose-test-stalls"] == expected
 
 
 @pytest.mark.parametrize(
@@ -2611,25 +2700,42 @@ def test_providers_test_types_follow_runners(
 
 
 @pytest.mark.parametrize(
-    ("platform", "expected_test_types"),
+    ("platform", "github_context_dict", "expected_test_types"),
     [
-        pytest.param(CI_AMD_PLATFORM, "Providers", id="AMD"),
-        pytest.param(CI_ARM_PLATFORM, "Providers[-ibm.db2,ibm.mq]", id="ARM skips platform-excluded"),
+        pytest.param(
+            CI_AMD_PLATFORM,
+            {},
+            ["Providers[-amazon,celery,google,standard]", "Providers[amazon,celery,google,standard]"],
+            id="public AMD",
+        ),
+        pytest.param(
+            CI_ARM_PLATFORM,
+            {},
+            [
+                "Providers[-amazon,celery,google,ibm.db2,ibm.mq,standard]",
+                "Providers[amazon,celery,google,standard]",
+            ],
+            id="public ARM",
+        ),
+        pytest.param(CI_AMD_PLATFORM, {"run_id": 42}, ["Providers"], id="RunsOn AMD"),
+        pytest.param(CI_ARM_PLATFORM, {"run_id": 42}, ["Providers[-ibm.db2,ibm.mq]"], id="RunsOn ARM"),
     ],
 )
-def test_providers_xdist_test_types_are_not_split(platform: str, expected_test_types: str):
+def test_providers_xdist_slices_follow_runners(
+    platform: str, github_context_dict: dict[str, Any], expected_test_types: list[str]
+):
     selective_checks = SelectiveChecks(
         files=("airflow-core/tests/test_example.py",),
         commit_ref=NEUTRAL_COMMIT,
         github_event=GithubEvents.PUSH,
         github_repository="apache/airflow",
-        github_context_dict={"run_id": 42},
+        github_context_dict=github_context_dict,
         default_branch="main",
         pr_labels=("full tests needed",),
         platform=platform,
     )
     slices = json.loads(selective_checks.providers_xdist_test_types_list_as_strings_in_json)
-    assert [s["test_types"] for s in slices] == [expected_test_types]
+    assert [s["test_types"] for s in slices] == expected_test_types
 
 
 @patch.object(SelectiveChecks, "_is_on_runs_on", new=property(lambda self: True))
@@ -3474,7 +3580,7 @@ def test_expected_output_fork_push(
                 "selected-providers-list-as-string": "amazon apache.beam apache.cassandra apache.kafka "
                 "cncf.kubernetes common.ai common.compat common.messaging common.sql databricks "
                 "facebook google hashicorp http microsoft.azure microsoft.mssql mongo mysql "
-                "openlineage oracle postgres presto salesforce samba sftp ssh standard trino",
+                "openlineage oracle.oracledb postgres presto salesforce samba sftp ssh standard trino",
                 "all-python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                 "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                 "ci-image-build": "true",
@@ -3485,7 +3591,7 @@ def test_expected_output_fork_push(
                 "docs-build": "true",
                 "docs-list-as-string": "apache-airflow helm-chart task-sdk amazon apache.beam apache.cassandra "
                 "apache.kafka cncf.kubernetes common.ai common.compat common.messaging common.sql databricks facebook google hashicorp http microsoft.azure "
-                "microsoft.mssql mongo mysql openlineage oracle postgres "
+                "microsoft.mssql mongo mysql openlineage oracle.oracledb postgres "
                 "presto salesforce samba sftp ssh standard trino",
                 "skip-prek-hooks": (
                     "check-ts-sdk-supervisor-schema,identity,ktlint,mypy-airflow-ctl,mypy-airflow-ctl-tests,mypy-airflow-e2e-tests,"
@@ -3509,7 +3615,7 @@ def test_expected_output_fork_push(
                             "test_types": "Providers[amazon] Providers[apache.beam,apache.cassandra,"
                             "apache.kafka,cncf.kubernetes,common.ai,common.compat,common.messaging,common.sql,databricks,facebook,"
                             "hashicorp,http,microsoft.azure,microsoft.mssql,mongo,mysql,"
-                            "openlineage,oracle,postgres,presto,salesforce,samba,sftp,ssh,trino] "
+                            "openlineage,oracle.oracledb,postgres,presto,salesforce,samba,sftp,ssh,trino] "
                             "Providers[google] "
                             "Providers[standard]",
                         }
@@ -3602,8 +3708,8 @@ def test_expected_output_fork_push(
             ),
             {
                 "selected-providers-list-as-string": "amazon common.compat common.io common.sql "
-                "databricks dbt.cloud ftp google jdbc microsoft.azure microsoft.mssql mysql "
-                "openlineage oracle postgres sftp snowflake standard trino",
+                "databricks dbt.cloud ftp google huggingface jdbc microsoft.azure microsoft.mssql mysql "
+                "openlineage oracle.oracledb postgres sftp snowflake standard trino",
                 "all-python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                 "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                 "ci-image-build": "true",
@@ -3621,7 +3727,7 @@ def test_expected_output_fork_push(
                         {
                             "description": "amazon...standard",
                             "test_types": "Providers[amazon] Providers[common.compat,common.io,common.sql,"
-                            "databricks,dbt.cloud,ftp,jdbc,microsoft.azure,microsoft.mssql,mysql,openlineage,oracle,"
+                            "databricks,dbt.cloud,ftp,huggingface,jdbc,microsoft.azure,microsoft.mssql,mysql,openlineage,oracle.oracledb,"
                             "postgres,sftp,snowflake,trino] Providers[google] Providers[standard]",
                         }
                     ]
@@ -3882,7 +3988,7 @@ def test_generate_constraints(files, pr_labels, github_event, expected_constrain
             {
                 "docs-list-as-string": "amazon apache.beam apache.cassandra apache.kafka "
                 "cncf.kubernetes common.ai common.compat common.messaging common.sql databricks facebook google hashicorp http "
-                "microsoft.azure microsoft.mssql mongo mysql openlineage oracle "
+                "microsoft.azure microsoft.mssql mongo mysql openlineage oracle.oracledb "
                 "postgres presto salesforce samba sftp ssh standard trino",
             },
             id="Google provider docs changed",
@@ -3893,7 +3999,7 @@ def test_generate_constraints(files, pr_labels, github_event, expected_constrain
                 "docs-list-as-string": "amazon apache.arrow apache.drill apache.druid apache.hive apache.iceberg "
                 "apache.impala apache.pinot clickhousedb common.ai common.compat common.sql databricks duckdb "
                 "elasticsearch exasol google ibm.db2 informatica jdbc microsoft.mssql mysql odbc openlineage "
-                "oracle pgvector postgres presto slack snowflake sqlite teradata trino vertica ydb",
+                "oracle.oracledb pgvector postgres presto slack snowflake sqlite teradata trino vertica ydb",
             },
             id="Common SQL provider package python files changed",
         ),
@@ -4108,13 +4214,19 @@ def test_has_migrations(files: tuple[str, ...], has_migrations: bool):
 
 
 @pytest.mark.parametrize(
-    ("files", "skipped"),
+    ("files", "hook", "skipped"),
     [
-        pytest.param(("uv.lock",), False, id="lock file changed"),
-        pytest.param(("airflow-core/src/airflow/models/dag.py",), True, id="no Task SDK or lock file change"),
+        pytest.param(("uv.lock",), "mypy-task-sdk", False, id="mypy-task-sdk on lock file change"),
+        pytest.param(
+            ("airflow-core/src/airflow/models/dag.py",),
+            "mypy-task-sdk",
+            True,
+            id="mypy-task-sdk skipped without Task SDK or lock file change",
+        ),
+        pytest.param(("uv.lock",), "mypy-airflow-core", False, id="mypy-airflow-core on lock file change"),
     ],
 )
-def test_mypy_task_sdk_skipped(files: tuple[str, ...], skipped: bool):
+def test_mypy_hook_skipped(files: tuple[str, ...], hook: str, skipped: bool):
     skip_prek_hooks = SelectiveChecks(
         files=files,
         commit_ref=NEUTRAL_COMMIT,
@@ -4122,7 +4234,7 @@ def test_mypy_task_sdk_skipped(files: tuple[str, ...], skipped: bool):
         default_branch="main",
     ).skip_prek_hooks
 
-    assert ("mypy-task-sdk" in skip_prek_hooks.split(",")) is skipped
+    assert (hook in skip_prek_hooks.split(",")) is skipped
 
 
 @pytest.mark.parametrize(
@@ -4191,6 +4303,299 @@ def test_provider_compatibility_matrix_excludes_current_unreleased_version(mock_
     assert_outputs_are_printed({"providers-compatibility-tests-matrix": expected}, str(stderr))
     assert f'"airflow-version": "{current_version}"' not in get_outputs_from_stderr(str(stderr)).get(
         "providers-compatibility-tests-matrix", ""
+    )
+
+
+AIRFLOW_CTL_COMPAT_SOURCE_MATRIX = [
+    {
+        "python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
+        "airflow-version": airflow_version,
+        "remove-providers": "",
+        "run-unit-tests": "true",
+    }
+    for airflow_version in ("3.10.1", "2.11.1", "3.10.0", "3.9.1")
+]
+AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS = [
+    {"python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION, "airflow-version": "3.9.1"},
+    {"python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION, "airflow-version": "3.10.1"},
+]
+
+
+@pytest.mark.parametrize(
+    ("files", "pr_labels", "github_event", "platform", "github_context_dict", "expected"),
+    [
+        pytest.param(
+            (),
+            (),
+            GithubEvents.SCHEDULE,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="canary-runs-latest-patch-of-two-newest-minors",
+        ),
+        pytest.param(
+            ("airflow-ctl/src/airflowctl/api/client.py",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="airflow-ctl-source-change",
+        ),
+        pytest.param(
+            ("airflow-ctl/src/airflowctl/api/client.py",),
+            ("latest versions only",),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="latest-versions-only-label-keeps-unbuilt-pythons",
+        ),
+        pytest.param(
+            ("airflow-ctl-tests/tests/airflowctl_tests/conftest.py",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="airflow-ctl-integration-test-change",
+        ),
+        pytest.param(
+            (".github/workflows/additional-prod-image-tests.yml",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="compat-workflow-change",
+        ),
+        pytest.param(
+            ("airflow-core/docs/howto/docker-compose/docker-compose.yaml",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="compat-docker-compose-change",
+        ),
+        pytest.param(
+            ("airflow-core/src/airflow/models/dag.py",),
+            (FULL_TESTS_NEEDED_LABEL,),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="full-tests-needed-label",
+        ),
+        pytest.param(
+            ("airflow-core/src/airflow/models/dag.py",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            [],
+            id="unrelated-change",
+        ),
+        pytest.param(
+            ("scripts/ci/docker-compose/base.yml",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            [],
+            id="environment-file-forcing-full-tests",
+        ),
+        pytest.param(
+            (),
+            (),
+            GithubEvents.SCHEDULE,
+            CI_ARM_PLATFORM,
+            None,
+            [],
+            id="arm-canary",
+        ),
+        pytest.param(
+            ("airflow-ctl/src/airflowctl/api/client.py",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            {"base_ref": "airflow-ctl/v0-1-test"},
+            [],
+            id="airflow-ctl-component-branch",
+        ),
+    ],
+)
+@patch("airflow_breeze.utils.selective_checks.get_airflow_version", autospec=True, return_value="3.11.0")
+@patch(
+    "airflow_breeze.utils.selective_checks.PROVIDERS_COMPATIBILITY_TESTS_MATRIX",
+    AIRFLOW_CTL_COMPAT_SOURCE_MATRIX,
+)
+def test_airflow_ctl_compat_tests_matrix(
+    mock_get_airflow_version, files, pr_labels, github_event, platform, github_context_dict, expected
+):
+    checks = SelectiveChecks(
+        files=files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=github_event,
+        pr_labels=pr_labels,
+        default_branch="main",
+        platform=platform,
+        github_context_dict=github_context_dict,
+    )
+    assert json.loads(get_outputs_from_stderr(str(checks))["airflow-ctl-compat-tests-matrix"]) == expected
+
+
+@patch("airflow_breeze.utils.selective_checks.get_airflow_version", autospec=True, return_value="3.11.0")
+@patch(
+    "airflow_breeze.utils.selective_checks.PROVIDERS_COMPATIBILITY_TESTS_MATRIX",
+    AIRFLOW_CTL_COMPAT_SOURCE_MATRIX,
+)
+def test_airflow_ctl_compat_tests_matrix_builds_prod_image(mock_get_airflow_version):
+    checks = SelectiveChecks(
+        files=("airflow-core/docs/howto/docker-compose/docker-compose.yaml",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=(),
+        default_branch="main",
+    )
+    assert get_outputs_from_stderr(str(checks))["prod-image-build"] == "true"
+
+
+@patch("airflow_breeze.utils.selective_checks.get_airflow_version", autospec=True, return_value="3.11.0")
+@patch(
+    "airflow_breeze.utils.selective_checks.PROVIDERS_COMPATIBILITY_TESTS_MATRIX",
+    AIRFLOW_CTL_COMPAT_SOURCE_MATRIX,
+)
+def test_airflow_ctl_compat_tests_matrix_runs_on_truncated_fork_push(mock_get_airflow_version):
+    checks = SelectiveChecks(
+        files=("airflow-core/docs/index.rst",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PUSH,
+        github_repository="potiuk/airflow",
+        github_actor="potiuk",
+        fork_push=True,
+        fork_changes_truncated=True,
+    )
+    assert (
+        json.loads(get_outputs_from_stderr(str(checks))["airflow-ctl-compat-tests-matrix"])
+        == AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS
+    )
+
+
+@patch("airflow_breeze.utils.selective_checks.get_airflow_version", autospec=True, return_value="3.10.1")
+@patch(
+    "airflow_breeze.utils.selective_checks.PROVIDERS_COMPATIBILITY_TESTS_MATRIX",
+    AIRFLOW_CTL_COMPAT_SOURCE_MATRIX,
+)
+def test_airflow_ctl_compat_tests_matrix_excludes_current_unreleased_version(mock_get_airflow_version):
+    checks = SelectiveChecks(
+        files=(),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.SCHEDULE,
+        pr_labels=(),
+        default_branch="main",
+    )
+    assert json.loads(get_outputs_from_stderr(str(checks))["airflow-ctl-compat-tests-matrix"]) == [
+        {"python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION, "airflow-version": "3.9.1"},
+        {"python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION, "airflow-version": "3.10.0"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("files", "github_event", "pr_labels", "default_branch", "expected"),
+    [
+        pytest.param((), GithubEvents.SCHEDULE, (), "main", "true", id="Canary run on main"),
+        pytest.param(
+            (), GithubEvents.SCHEDULE, (), "v3-4-test", "false", id="Canary run on a release branch"
+        ),
+        pytest.param(
+            ("providers/ftp/src/airflow/providers/ftp/hooks/ftp.py",),
+            GithubEvents.PULL_REQUEST,
+            ("full tests needed",),
+            "main",
+            "true",
+            id="Full tests needed label",
+        ),
+        pytest.param(
+            (".github/workflows/test-providers-branch-tip.yml",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            "main",
+            "true",
+            id="Change to the branch tip workflow",
+        ),
+        pytest.param(
+            ("providers/ftp/src/airflow/providers/ftp/hooks/ftp.py",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            "main",
+            "false",
+            id="Provider change",
+        ),
+        pytest.param(
+            ("scripts/ci/docker-compose/base.yml",),
+            GithubEvents.PULL_REQUEST,
+            (),
+            "main",
+            "false",
+            id="Environment file that forces full tests",
+        ),
+    ],
+)
+def test_run_providers_branch_tip_compatibility_tests(
+    files: tuple[str, ...],
+    github_event: GithubEvents,
+    pr_labels: tuple[str, ...],
+    default_branch: str,
+    expected: str,
+):
+    stderr = SelectiveChecks(
+        files=files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=github_event,
+        pr_labels=pr_labels,
+        default_branch=default_branch,
+    )
+    assert_outputs_are_printed({"run-providers-branch-tip-compatibility-tests": expected}, str(stderr))
+
+
+def _build_compat_entry(airflow_version: str, remove_providers: str = "") -> dict[str, str]:
+    return {
+        "python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
+        "airflow-version": airflow_version,
+        "remove-providers": remove_providers,
+        "run-unit-tests": "true",
+    }
+
+
+@pytest.mark.parametrize(
+    ("matrix", "expected"),
+    [
+        pytest.param(
+            [_build_compat_entry("3.3.2"), _build_compat_entry("3.4.0", remove_providers="edge3")],
+            _build_compat_entry("3.4.0", remove_providers="edge3"),
+            id="Latest release",
+        ),
+        pytest.param(
+            [_build_compat_entry("3.10.1"), _build_compat_entry("3.9.4")],
+            _build_compat_entry("3.10.1"),
+            id="Versions compare as numbers",
+        ),
+        pytest.param([], {}, id="No released version"),
+    ],
+)
+def test_providers_branch_tip_compatibility_tests_latest_release(
+    matrix: list[dict[str, str]], expected: dict[str, str], monkeypatch
+):
+    monkeypatch.setattr("airflow_breeze.utils.selective_checks.PROVIDERS_COMPATIBILITY_TESTS_MATRIX", matrix)
+    stderr = SelectiveChecks(
+        files=(),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="main",
+    )
+    assert_outputs_are_printed(
+        {"providers-branch-tip-compatibility-tests-latest-release": json.dumps(expected)}, str(stderr)
     )
 
 
@@ -4471,6 +4876,29 @@ def test_testable_providers_integrations_excludes_arm_disabled_on_arm():
         pytest.param("airflow-core/tests/integration/otel/test_otel.py", "otel", id="otel-integration-tests"),
         pytest.param("task-sdk/src/airflow/sdk/execution_time/task_runner.py", "otel", id="otel-task-runner"),
         pytest.param("airflow-core/src/airflow/executors/executor_loader.py", "redis", id="celery-source"),
+        pytest.param(
+            "airflow-core/tests/unit/api_fastapi/execution_api/test_dag_processor_client.py",
+            "redis",
+            id="dag-processor-isolation-fixtures",
+        ),
+        pytest.param(
+            "airflow-core/tests/integration/dag_processing/test_api_isolation.py",
+            "redis",
+            id="dag-processor-isolation-tests",
+        ),
+        pytest.param(
+            "airflow-core/src/airflow/dag_processing/manager.py", "redis", id="dag-processing-source"
+        ),
+        pytest.param(
+            "airflow-core/src/airflow/api_fastapi/execution_api/routes/jobs.py",
+            "redis",
+            id="dag-processor-job-routes",
+        ),
+        pytest.param(
+            "airflow-core/docs/security/dag-processor-api/docker-compose.yaml",
+            "redis",
+            id="dag-processor-isolation-compose-example",
+        ),
     ],
 )
 def test_testable_core_integrations_gated_by_source(changed_file, expected_integration):
@@ -4482,6 +4910,18 @@ def test_testable_core_integrations_gated_by_source(changed_file, expected_integ
         platform=CI_AMD_PLATFORM,
     )
     assert selective_checks.testable_core_integrations == [expected_integration]
+    assert selective_checks.ci_image_build
+
+
+def test_testable_core_integrations_empty_for_compose_example_on_component_branch():
+    selective_checks = SelectiveChecks(
+        files=("airflow-core/docs/security/dag-processor-api/docker-compose.yaml",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        github_context_dict={"base_ref": "chart/v1-2x-test"},
+        platform=CI_AMD_PLATFORM,
+    )
+    assert selective_checks.testable_core_integrations == []
 
 
 def test_testable_core_integrations_empty_when_unrelated_source():
@@ -4578,6 +5018,77 @@ def test_provider_change_runs_its_integration_once_per_server_version(changed_fi
     assert [entry["id"] for entry in json.loads(selective_checks.testable_providers_integrations_matrix)] == [
         f"{integration}-{version}" for version in versions
     ]
+
+
+def test_provider_change_runs_no_integration_on_a_release_branch():
+    selective_checks = SelectiveChecks(
+        files=("providers/elasticsearch/pyproject.toml", "uv.lock"),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="v3-4-test",
+        platform=CI_AMD_PLATFORM,
+    )
+    assert selective_checks.testable_providers_integrations == []
+
+
+def test_provider_plugin_change_runs_core_tests_listing_all_plugins():
+    selective_checks = SelectiveChecks(
+        files=(
+            "providers/common/io/provider.yaml",
+            "providers/common/io/src/airflow/providers/common/io/plugins/common_io.py",
+        ),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="main",
+    )
+    assert selective_checks._get_core_test_types_to_run() == ["API", "Always", "Other"]
+
+
+def test_all_provider_plugins_are_defined_in_provider_plugin_files():
+    """A plugin defined elsewhere would not trigger the core tests that list all the plugins."""
+    patterns = CI_FILE_GROUP_MATCHES[FileGroupForCi.PROVIDER_PLUGIN_FILES]
+    plugin_classes = [
+        (provider_id, plugin["plugin-class"])
+        for provider_id, metadata in get_provider_distributions_metadata().items()
+        for plugin in metadata.get("plugins", [])
+    ]
+    assert plugin_classes
+    misplaced = []
+    for provider_id, plugin_class in plugin_classes:
+        module_path = get_provider_root_path(provider_id).joinpath("src", *plugin_class.split(".")[:-1])
+        source = module_path / "__init__.py" if module_path.is_dir() else module_path.with_suffix(".py")
+        relative_source = source.relative_to(AIRFLOW_ROOT_PATH).as_posix()
+        if not any(re.match(pattern, relative_source) for pattern in patterns):
+            misplaced.append(f"{plugin_class} ({relative_source})")
+    assert not misplaced, "Move these plugins to the `plugins` package of their provider"
+
+
+def test_lock_file_with_dependency_bump_selects_no_individual_provider_tests():
+    selective_checks = SelectiveChecks(
+        files=("providers/elasticsearch/pyproject.toml", "uv.lock"),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="main",
+    )
+    assert selective_checks.individual_providers_test_types_list_as_strings_in_json is None
+
+
+def test_lock_file_keeps_provider_tests_selected_by_a_provider_source_change():
+    provider_files = ("providers/amazon/src/airflow/providers/amazon/aws/hooks/s3.py",)
+    without_lock, with_lock = (
+        SelectiveChecks(
+            files=files,
+            commit_ref=NEUTRAL_COMMIT,
+            github_event=GithubEvents.PULL_REQUEST,
+            default_branch="main",
+        )
+        for files in (provider_files, (*provider_files, "uv.lock"))
+    )
+    assert with_lock.skip_providers_tests is False
+    assert (
+        with_lock.providers_test_types_list_as_strings_in_json
+        == without_lock.providers_test_types_list_as_strings_in_json
+    )
 
 
 def test_opensearch_provider_integration_triggered_by_affected_provider():
@@ -5615,6 +6126,13 @@ def _pull_request_context(
     }
 
 
+def _workflow_run_context(event: str, head_repository: str) -> dict[str, Any]:
+    return {
+        "run_id": 42,
+        "event": {"workflow_run": {"event": event, "head_repository": {"full_name": head_repository}}},
+    }
+
+
 @pytest.mark.parametrize(
     ("github_event", "github_repository", "github_context_dict", "pr_labels", "platform", "expected"),
     [
@@ -5827,6 +6345,51 @@ def _pull_request_context(
             CI_AMD_PLATFORM,
             '["ubuntu-22.04"]',
             id="pull_request_target uses public runners",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("workflow_dispatch", "apache/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            RUNS_ON_AMD,
+            id="workflow_run after a dispatch in apache/airflow uses RunsOn",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("push", "apache/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            RUNS_ON_AMD,
+            id="workflow_run after a push in apache/airflow uses RunsOn",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("pull_request", "apache/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            '["ubuntu-22.04"]',
+            id="workflow_run after a pull request uses public runners",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("workflow_dispatch", "someone/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            '["ubuntu-22.04"]',
+            id="workflow_run after a run from another repository uses public runners",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            {"run_id": 42},
+            (),
+            CI_AMD_PLATFORM,
+            '["ubuntu-22.04"]',
+            id="workflow_run without the triggering run uses public runners",
         ),
     ],
 )
@@ -6488,6 +7051,18 @@ def test_import_graph_narrowing_can_drop_every_provider(
             "airflow-core/src/airflow/models/dag.py",
             id="shared-distributions-tests-mypy-distribution",
         ),
+        pytest.param(
+            "run_deprecated_providers_tests",
+            "deprecated-providers/oracle/src/airflow/providers/oracle/hooks/oracle.py",
+            "providers/amazon/src/airflow/providers/amazon/aws/hooks/s3.py",
+            id="deprecated-providers-tests",
+        ),
+        pytest.param(
+            "run_deprecated_providers_tests",
+            "providers/oracle/oracledb/src/airflow/providers/oracle/oracledb/hooks/oracle.py",
+            "providers/oracle/oracledb/docs/index.rst",
+            id="deprecated-providers-tests-replacement-provider",
+        ),
     ],
 )
 def test_gated_jobs_run_only_for_the_files_they_depend_on(output: str, matching_file: str, other_file: str):
@@ -6504,6 +7079,16 @@ def test_gated_jobs_run_only_for_the_files_they_depend_on(output: str, matching_
     assert get_output((matching_file,)) is True
     assert get_output((other_file,)) is False
     assert get_output((other_file,), ("full tests needed",)) is True
+
+
+def test_deprecated_providers_tests_run_only_on_main():
+    checks = SelectiveChecks(
+        files=("deprecated-providers/oracle/src/airflow/providers/oracle/hooks/oracle.py",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="v3-1-test",
+    )
+    assert checks.run_deprecated_providers_tests is False
 
 
 def test_image_rebuild_check_files_select_the_image_build_time_check():

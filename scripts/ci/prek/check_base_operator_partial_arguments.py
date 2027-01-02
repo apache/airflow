@@ -49,15 +49,23 @@ IGNORED = {
     "default_args",
     # Deprecated and is aliased to max_active_tis_per_dag.
     "task_concurrency",
+    # Read by partial() for .iterate(), and deliberately not a BaseOperator parameter: default_args
+    # would then set it for every task, and a task that is not iterated rejects it.
+    "iteration_concurrency",
     # Only on BaseOperator.
     "_dag",
     "output",
     "partial",
     "shallow_copy_attrs",
+    "deserialization_allowed_class_fields",
     # Only on MappedOperator.
     "expand_input",
     "partial_kwargs",
     "operator_class",
+    "task_id_without_group_prefix",
+    # Declared on AbstractOperator, which this check does not read; MappedOperator redeclares them for attrs.
+    "is_stub",
+    "returns_dag_result",
     # Task-SDK migration ones.
     "deps",
     "downstream_task_ids",

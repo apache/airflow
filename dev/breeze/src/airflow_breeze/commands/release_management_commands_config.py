@@ -26,6 +26,8 @@ RELEASE_AIRFLOW_COMMANDS: dict[str, str | list[str]] = {
         "start-rc-process",
         "start-release",
         "release-prod-images",
+        "merge-prod-images",
+        "publish-prod-images",
         "generate-issue-content-core",
     ],
 }
@@ -433,6 +435,27 @@ RELEASE_MANAGEMENT_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
             "options": [
                 "--skip-latest",
                 "--dockerhub-repo",
+                "--staged-digests-folder",
+                "--staging-tag-suffix",
+            ],
+        },
+    ],
+    "breeze release-management publish-prod-images": [
+        {
+            "name": "Select images to publish",
+            "options": [
+                "--airflow-version",
+                "--python",
+                "--slim-images",
+                "--staging-repo",
+                "--staged-digests-folder",
+            ],
+        },
+        {
+            "name": "Extra options for publish",
+            "options": [
+                "--skip-latest",
+                "--dockerhub-repo",
             ],
         },
     ],
@@ -515,6 +538,7 @@ RELEASE_MANAGEMENT_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--github-token",
                 "--only-available-in-dist",
                 "--output-file",
+                "--packages-file",
             ],
         }
     ],

@@ -70,6 +70,48 @@ The following example uses templated SQL and bound parameters:
     :start-after: [START howto_operator_sql_statement_parameters]
     :end-before: [END howto_operator_sql_statement_parameters]
 
+Explicit assets
+---------------
+
+Use ``outlets`` to declare the Unity Catalog tables that the SQL statement writes to,
+using :class:`~airflow.providers.databricks.assets.databricks.UnityTableIdentity`::
+
+    from airflow.providers.databricks.assets.databricks import UnityTableIdentity
+
+    table = UnityTableIdentity(
+        host="my-workspace.cloud.databricks.com",
+        catalog="main",
+        schema="default",
+        table="my_airflow_table",
+    )
+
+    DatabricksSQLStatementsOperator(
+        task_id="sql_statement",
+        statement="insert into main.default.my_airflow_table values (3, 'test 3')",
+        warehouse_id=WAREHOUSE_ID,
+        outlets=[table.to_asset()],
+    )
+
+An outlet is a declared output asset. It does not by itself verify that the
+declared table was changed.
+
+When ``wait_for_termination=False``, successful task completion means that the
+SQL statement was submitted successfully. The resulting asset event does not
+confirm that the table was refreshed. A warning is emitted when outlets are
+configured with ``wait_for_termination=False``.
+
+With synchronous or deferrable execution, task success follows successful remote
+completion. A declared outlet does not prove that a new Delta commit was written.
+If downstream tasks need the table to be ready, use ``wait_for_termination=True``
+or ``DatabricksSqlSensor``. Remote failure or cancellation does not produce a
+successful outlet event.
+
+Mapped tasks and templated names
+--------------------------------
+
+``outlets`` is not a templated field, so the asset is fixed when the Dag is parsed.
+Each successful mapped task instance emits an event for that same asset. The
+operator does not read table names from rendered SQL.
 
 .. _howto/sensor:DatabricksSQLStatementsSensor:
 
@@ -92,6 +134,10 @@ response to that execution.
 
 It supports configurable execution parameters such as warehouse selection, catalog, schema, and parameterized queries.
 The operator can either synchronously poll for query completion or run in a deferrable mode for improved efficiency.
+When polling synchronously, the Sensor checks the statement every ``poke_interval`` seconds (``polling_period_seconds``
+only applies with ``deferrable=True``) and cancels the statement if it does not finish within ``timeout``. With
+``deferrable=False`` and ``wait_for_termination=True``, ``mode="reschedule"`` is only supported with ``statement_id``:
+with ``statement``, each reschedule would submit the statement again, so the Sensor raises an error instead.
 
 The only required parameters for using the Sensor are:
 

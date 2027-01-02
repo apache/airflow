@@ -146,6 +146,13 @@ def test_consistent_trees_have_no_problems(wiki, tree_name):
     assert wiki.check_tree(*build_tree(wiki, tree=getattr(wiki, tree_name))) == []
 
 
+def test_lack_of_consensus_is_a_state_of_aips_only(wiki):
+    folder = folder_of(wiki, "Lack of consensus")
+
+    assert wiki.AIP_TREE.get_label(folder) == "airflow-improvement-proposal/lack-of-consensus"
+    assert "Lack of consensus" not in {f.badge for f in wiki.ADIP_TREE.folders}
+
+
 def test_page_directly_under_the_aip_index_is_reported(wiki):
     stray = wiki.Page("99", "AIP-200 New")
     problems = wiki.check_tree(*build_tree(wiki, index_children=[stray]))
@@ -480,6 +487,8 @@ def test_slack_payload_lists_problems_and_truncates(wiki):
     payload = wiki.build_slack_payload(problems, "https://run")
     text = payload["blocks"][0]["text"]["text"]
     assert payload["channel"] == wiki.SLACK_CHANNEL
+    assert payload["unfurl_links"] is False
+    assert payload["unfurl_media"] is False
     assert f"found {len(problems)} problem(s)" in payload["text"]
     assert "• problem 0" in text
     assert f"• problem {wiki.MAX_PROBLEMS_IN_SLACK}" not in text

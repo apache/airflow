@@ -86,6 +86,24 @@ pytestmark = pytest.mark.db_test
 DEFAULT_DATE = timezone.datetime(2016, 1, 1, 1, 0, 0)
 KPO_MODULE = "airflow.providers.cncf.kubernetes.operators.pod"
 POD_MANAGER_CLASS = "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager"
+CORE_V1_API_SPEC = [
+    "delete_namespaced_pod",
+    "read_namespaced_pod",
+    "read_namespaced_pod_log",
+]
+
+
+def pod_manager_mock_factory():
+    manager = MagicMock(
+        spec=["__call__", "await_pod_completion", "read_pod", "fetch_container_logs", "read_pod_events"]
+    )
+    manager.return_value = MagicMock(
+        spec=["_client", "await_pod_completion", "read_pod", "fetch_container_logs", "read_pod_events"]
+    )
+    manager.return_value._client = MagicMock(spec=["read_namespaced_pod", "read_namespaced_pod_log"])
+    return manager
+
+
 POD_MANAGER_MODULE = "airflow.providers.cncf.kubernetes.utils.pod_manager"
 HOOK_CLASS = "airflow.providers.cncf.kubernetes.operators.pod.KubernetesHook"
 KUB_OP_PATH = "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.{}"
@@ -206,17 +224,25 @@ def create_context(task, persist_to_db=False, map_index=None):
 class TestKubernetesPodOperator:
     @pytest.fixture(autouse=True)
     def setup_tests(self, dag_maker):
-        self.create_pod_patch = patch(f"{POD_MANAGER_CLASS}.create_pod")
-        self.watch_pod_events = patch(f"{POD_MANAGER_CLASS}.watch_pod_events")
-        self.await_pod_patch = patch(f"{POD_MANAGER_CLASS}.await_pod_start")
-        self.await_pod_completion_patch = patch(f"{POD_MANAGER_CLASS}.await_pod_completion")
-        self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client")
+        self.create_pod_patch = patch(f"{POD_MANAGER_CLASS}.create_pod", autospec=True)
+        self.watch_pod_events = patch(f"{POD_MANAGER_CLASS}.watch_pod_events", autospec=True)
+        self.await_pod_patch = patch(f"{POD_MANAGER_CLASS}.await_pod_start", autospec=True)
+        self.await_pod_completion_patch = patch(f"{POD_MANAGER_CLASS}.await_pod_completion", autospec=True)
+        self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client", autospec=True)
         self.watch_pod_events_mock = self.watch_pod_events.start()
         self.create_mock = self.create_pod_patch.start()
         self.await_start_mock = self.await_pod_patch.start()
         self.await_pod_mock = self.await_pod_completion_patch.start()
+        self.await_pod_mock.return_value.metadata.name = "pod"
+        self.await_pod_mock.return_value.metadata.namespace = "default"
         self._default_client_mock = self._default_client_patch.start()
+        self._default_client_mock.return_value.delete_namespaced_pod = MagicMock(
+            spec=["delete_namespaced_pod"]
+        )
         patch("kubernetes.client.CoreV1Api.read_namespaced_pod", autospec=True).start()
+        patch("kubernetes.client.CoreV1Api.read_namespaced_pod_log", autospec=True).start()
+        patch("kubernetes.client.CoreV1Api.list_namespaced_pod", autospec=True).start()
+        patch("kubernetes.client.CoreV1Api.delete_namespaced_pod", autospec=True).start()
 
         try:
             from airflow.sdk.execution_time.context import TaskStateStoreAccessor
@@ -224,8 +250,8 @@ class TestKubernetesPodOperator:
             # Airflow versions < 3.3, do not have task_state_store
             pass
         else:
-            patch.object(TaskStateStoreAccessor, "get", return_value=None).start()
-            patch.object(TaskStateStoreAccessor, "set").start()
+            patch.object(TaskStateStoreAccessor, "get", return_value=None, autospec=True).start()
+            patch.object(TaskStateStoreAccessor, "set", autospec=True).start()
 
         self.dag_maker = dag_maker
 
@@ -252,6 +278,10 @@ class TestKubernetesPodOperator:
         [(True, 1), (False, 0)],
     )
     def test_await_pod_start_watches_events_only_when_enabled(self, log_events_on_startup, expected_calls):
+        async def _await_pod_start(*_, **__):
+            await asyncio.sleep(0)
+
+        self.await_start_mock.side_effect = _await_pod_start
         k = KubernetesPodOperator(
             task_id="task",
             name="test",
@@ -363,22 +393,30 @@ class TestKubernetesPodOperator:
         context = get_template_context(ti, operator, session=self.dag_maker.session)
         self.dag_maker.session.commit()  # So 'execute' can read dr and ti.
 
-        remote_pod_mock = MagicMock()
-        remote_pod_mock.status.phase = "Succeeded"
-        base_container_status = MagicMock()
-        base_container_status.name = operator.base_container_name
-        base_container_status.state.terminated.exit_code = 0
-        remote_pod_mock.status.container_statuses = [base_container_status]
-        remote_pod_mock.status.init_container_statuses = None
-        self.await_pod_mock.return_value = remote_pod_mock
+        if self.await_pod_mock.return_value.status.phase not in {"Failed", "Succeeded"}:
+            remote_pod_mock = MagicMock(spec=k8s.V1Pod())
+            remote_pod_mock.metadata.name = "pod"
+            remote_pod_mock.metadata.namespace = "default"
+            remote_pod_mock.status.phase = "Succeeded"
+            base_container_status = MagicMock(
+                spec=["name", "state", "image", "image_id", "ready", "restart_count"]
+            )
+            base_container_status.name = operator.base_container_name
+            base_container_status.state.terminated.exit_code = 0
+            remote_pod_mock.status.container_statuses = [base_container_status]
+            remote_pod_mock.status.init_container_statuses = None
+            self.await_pod_mock.return_value = remote_pod_mock
         operator.execute(context=context)
         return self.await_start_mock.call_args.kwargs["pod"], context
 
     def sanitize_for_serialization(self, obj):
         return ApiClient().sanitize_for_serialization(obj)
 
-    @patch(HOOK_CLASS)
+    @patch(HOOK_CLASS, autospec=True)
     def test_config_path(self, hook_mock):
+        hook_mock.return_value.core_v1_client = MagicMock(
+            spec=["list_namespaced_pod", "read_namespaced_pod", "delete_namespaced_pod"]
+        )
         file_path = "/tmp/fake_file"
         k = KubernetesPodOperator(
             namespace="default",
@@ -391,7 +429,7 @@ class TestKubernetesPodOperator:
             do_xcom_push=False,
             config_file=file_path,
         )
-        remote_pod_mock = MagicMock()
+        remote_pod_mock = MagicMock(spec=k8s.V1Pod())
         remote_pod_mock.status.phase = "Succeeded"
         self.await_pod_mock.return_value = remote_pod_mock
         self.run_pod(k)
@@ -499,6 +537,31 @@ class TestKubernetesPodOperator:
             == container_security_context
         )
 
+    def test_empty_container_security_context_preserves_pod_template(self):
+        operator = KubernetesPodOperator(
+            task_id="task",
+            namespace="default",
+            pod_template_dict={
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "base",
+                            "image": "alpine",
+                            "securityContext": {"runAsUser": 1000, "allowPrivilegeEscalation": False},
+                        }
+                    ]
+                }
+            },
+            container_security_context={},
+        )
+
+        pod = operator.build_pod_request_obj(dry_run=True)
+
+        assert self.sanitize_for_serialization(pod.spec.containers[0].security_context) == {
+            "runAsUser": 1000,
+            "allowPrivilegeEscalation": False,
+        }
+
     def test_envs_from_configmaps(self):
         env_from = [k8s.V1EnvFromSource(config_map_ref=k8s.V1ConfigMapEnvSource(name="test-config-map"))]
         k = KubernetesPodOperator(
@@ -572,6 +635,28 @@ class TestKubernetesPodOperator:
         assert rendered.env_vars[0].name == "bartemplated"
         assert rendered.env_vars[0].value == "footemplated"
 
+    @pytest.mark.parametrize("mapped", [False, True], ids=["plain", "mapped"])
+    def test_env_vars_dict_with_an_upstream_output(self, mapped):
+        with DAG(dag_id="dag", schedule=None, start_date=pendulum.now()):
+            upstream = KubernetesPodOperator(task_id="upstream").output
+            env_vars = {"TOKEN": upstream, "STATIC": "{{ foo }}"}
+            if mapped:
+                task = KubernetesPodOperator.partial(task_id="task", env_vars=env_vars).expand(name=["test"])
+            else:
+                task = KubernetesPodOperator(task_id="task", name="test", env_vars=env_vars)
+        context = create_context(task, map_index=0 if mapped else None)
+        context.update({"dag_run": context["ti"].dag_run, "foo": "footemplated"})
+
+        with mock.patch.object(type(upstream), "resolve", autospec=True, return_value="from-upstream"):
+            with task_instance_session():
+                task.render_template_fields(context)
+
+        rendered = context["task"] if mapped else task
+        assert ApiClient().sanitize_for_serialization(rendered.env_vars) == [
+            {"name": "TOKEN", "value": "from-upstream"},
+            {"name": "STATIC", "value": "footemplated"},
+        ]
+
     def test_container_logs_falls_back_to_rendered_base_container_name(self):
         k = KubernetesPodOperator(
             task_id="task",
@@ -595,9 +680,12 @@ class TestKubernetesPodOperator:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("in_cluster", (True, False))
-    @patch(HOOK_CLASS)
+    @patch(HOOK_CLASS, autospec=True)
     def test_labels(self, hook_mock, in_cluster):
         hook_mock.return_value.is_in_cluster = in_cluster
+        hook_mock.return_value.core_v1_client = MagicMock(
+            spec=["list_namespaced_pod", "read_namespaced_pod", "delete_namespaced_pod"]
+        )
         k = KubernetesPodOperator(
             namespace="default",
             image="ubuntu:16.04",
@@ -639,7 +727,7 @@ class TestKubernetesPodOperator:
             "airflow_kpo_in_cluster": str(k.hook.is_in_cluster),
         }
 
-    @patch(HOOK_CLASS)
+    @patch(HOOK_CLASS, autospec=True)
     def test_build_pod_request_obj_dry_run_skips_live_kube_client(self, hook_mock):
         """dry_run must not require a live Kubernetes API client (e.g. no kube config available)."""
         type(hook_mock.return_value).is_in_cluster = mock.PropertyMock(
@@ -656,7 +744,7 @@ class TestKubernetesPodOperator:
         with pytest.raises(RuntimeError, match="kube config not available"):
             k.build_pod_request_obj()
 
-    @patch(HOOK_CLASS)
+    @patch(HOOK_CLASS, autospec=True)
     def test_dry_run_method_prints_pod_without_live_kube_client(self, hook_mock, capsys):
         type(hook_mock.return_value).is_in_cluster = mock.PropertyMock(
             side_effect=RuntimeError("kube config not available")
@@ -802,8 +890,8 @@ class TestKubernetesPodOperator:
 
     @pytest.mark.parametrize("use_template", [True, False])
     @pytest.mark.parametrize("use_pod_spec", [True, False])
-    @patch("pathlib.Path")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod")
+    @patch("pathlib.Path", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
     @patch.dict(
         "os.environ", AIRFLOW_CONN_MY_CONN='{"extra": {"extra__kubernetes__namespace": "extra-namespace"}}'
     )
@@ -841,10 +929,10 @@ class TestKubernetesPodOperator:
             pod_request_obj=pod,
             context=context,
         )
-        mock_find.assert_called_once_with(expected_namespace, context=context)
+        mock_find.assert_called_once_with(k, expected_namespace, context=context)
 
-    @patch("pathlib.Path")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod")
+    @patch("pathlib.Path", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
     @patch.dict("os.environ", AIRFLOW_CONN_MY_CONN='{"extra": {}}')
     def test_omitted_namespace_with_conn_no_value(self, mock_find, mock_path):
         """
@@ -877,10 +965,10 @@ class TestKubernetesPodOperator:
             pod_request_obj=pod,
             context=context,
         )
-        mock_find.assert_called_once_with("default", context=context)
+        mock_find.assert_called_once_with(k, "default", context=context)
 
-    @patch("pathlib.Path")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod")
+    @patch("pathlib.Path", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
     def test_omitted_namespace_no_conn(self, mock_find, mock_path):
         """
         Namespace precedence is as follows:
@@ -911,10 +999,10 @@ class TestKubernetesPodOperator:
             pod_request_obj=pod,
             context=context,
         )
-        mock_find.assert_called_once_with("abc", context=context)
+        mock_find.assert_called_once_with(k, "abc", context=context)
 
-    @patch("pathlib.Path")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod")
+    @patch("pathlib.Path", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
     def test_omitted_namespace_no_conn_not_in_k8s(self, mock_find, mock_path):
         """
         Namespace precedence is as follows:
@@ -944,7 +1032,7 @@ class TestKubernetesPodOperator:
             pod_request_obj=pod,
             context=context,
         )
-        mock_find.assert_called_once_with("default", context=context)
+        mock_find.assert_called_once_with(k, "default", context=context)
 
     @pytest.mark.parametrize(
         ("on_finish_action", "pod_phase", "should_delete"),
@@ -963,7 +1051,7 @@ class TestKubernetesPodOperator:
             (OnFinishAction.DELETE_ACTIVE_POD, PodPhase.FAILED, False),
         ],
     )
-    @patch(f"{POD_MANAGER_CLASS}.delete_pod")
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
     def test_process_pod_deletion(self, delete_pod_mock, on_finish_action, pod_phase, should_delete):
         """Test KubernetesPodOperator pod cleanup behavior across all modes and pod phases."""
 
@@ -979,7 +1067,7 @@ class TestKubernetesPodOperator:
 
         k.on_finish_action = on_finish_action
 
-        pod = MagicMock()
+        pod = MagicMock(spec=k8s.V1Pod())
         pod.metadata.name = "pod-name"
         pod.status.phase = pod_phase
 
@@ -987,7 +1075,7 @@ class TestKubernetesPodOperator:
 
         # Assert deletion side-effect behavior
         if should_delete:
-            delete_pod_mock.assert_called_once_with(pod)
+            delete_pod_mock.assert_called_once_with(k.pod_manager, pod)
         else:
             delete_pod_mock.assert_not_called()
 
@@ -1001,12 +1089,9 @@ class TestKubernetesPodOperator:
             PodPhase.RUNNING,
         ],
     )
-    @patch(f"{KPO_MODULE}.PodManager.create_pod")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod")
-    def test_get_or_create_pod_reattach_terminated(
-        self, mock_find, mock_process_pod_deletion, mock_create_pod, pod_phase
-    ):
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
+    def test_get_or_create_pod_reattach_terminated(self, mock_find, mock_process_pod_deletion, pod_phase):
         """Check that get_or_create_pod reattaches to existing pod."""
         k = KubernetesPodOperator(
             image="ubuntu:16.04",
@@ -1020,10 +1105,10 @@ class TestKubernetesPodOperator:
         )
         k.reattach_on_restart = True
         context = create_context(k)
-        mock_pod_request_obj = MagicMock()
+        mock_pod_request_obj = MagicMock(spec=k8s.V1Pod())
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "test-pod"}}
 
-        mock_found_pod = MagicMock()
+        mock_found_pod = MagicMock(spec=k8s.V1Pod())
         mock_found_pod.status.phase = pod_phase
         mock_find.return_value = mock_found_pod
         result = k.get_or_create_pod(
@@ -1031,12 +1116,12 @@ class TestKubernetesPodOperator:
             context=context,
         )
         if pod_phase == PodPhase.RUNNING:
-            mock_create_pod.assert_not_called()
+            self.create_mock.assert_not_called()
             mock_process_pod_deletion.assert_not_called()
             assert result == mock_found_pod
         else:
-            mock_process_pod_deletion.assert_called_once_with(mock_found_pod)
-            mock_create_pod.assert_called_once_with(pod=mock_pod_request_obj)
+            mock_process_pod_deletion.assert_called_once_with(k, mock_found_pod)
+            self.create_mock.assert_called_once_with(k.pod_manager, pod=mock_pod_request_obj)
             assert result == mock_pod_request_obj
 
     @pytest.mark.parametrize(
@@ -1049,14 +1134,12 @@ class TestKubernetesPodOperator:
         ],
         ids=["running", "evicted", "succeeded", "failed"],
     )
-    @patch(f"{KPO_MODULE}.PodManager.create_pod")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod")
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
     def test_get_or_create_pod_reattach_with_evicted(
         self,
         mock_find,
         mock_process_pod_deletion,
-        mock_create_pod,
         pod_phase,
         pod_reason,
         should_reuse,
@@ -1073,10 +1156,10 @@ class TestKubernetesPodOperator:
         )
         k.reattach_on_restart = True
         context = create_context(k)
-        mock_pod_request_obj = MagicMock()
+        mock_pod_request_obj = MagicMock(spec=k8s.V1Pod())
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "test-pod"}}
 
-        mock_found_pod = MagicMock()
+        mock_found_pod = MagicMock(spec=k8s.V1Pod())
         mock_found_pod.status.phase = pod_phase
         mock_found_pod.status.reason = pod_reason
         mock_find.return_value = mock_found_pod
@@ -1087,16 +1170,16 @@ class TestKubernetesPodOperator:
         )
 
         if should_reuse:
-            mock_create_pod.assert_not_called()
+            self.create_mock.assert_not_called()
             mock_process_pod_deletion.assert_not_called()
             assert result == mock_found_pod
         else:
-            mock_process_pod_deletion.assert_called_once_with(mock_found_pod)
-            mock_create_pod.assert_called_once_with(pod=mock_pod_request_obj)
+            mock_process_pod_deletion.assert_called_once_with(k, mock_found_pod)
+            self.create_mock.assert_called_once_with(k.pod_manager, pod=mock_pod_request_obj)
             assert result == mock_pod_request_obj
 
     def test_xcom_sidecar_container_image_custom(self):
-        image = "private.repo/alpine:3.25.0"
+        image = "private.repo/alpine:3.25.1"
         with temp_override_attr(PodDefaults.SIDECAR_CONTAINER, "image", image):
             k = KubernetesPodOperator(
                 name="test",
@@ -1113,7 +1196,7 @@ class TestKubernetesPodOperator:
             do_xcom_push=True,
         )
         pod = k.build_pod_request_obj(create_context(k))
-        assert pod.spec.containers[1].image == "alpine:3.25.0"
+        assert pod.spec.containers[1].image == "alpine:3.25.1"
 
     def test_xcom_sidecar_container_resources_default(self):
         k = KubernetesPodOperator(
@@ -1152,7 +1235,7 @@ class TestKubernetesPodOperator:
         pod = k.build_pod_request_obj(create_context(k))
         assert pod.spec.containers[1].security_context is None
 
-    @patch(f"{HOOK_CLASS}.get_xcom_sidecar_container_security_context")
+    @patch(f"{HOOK_CLASS}.get_xcom_sidecar_container_security_context", autospec=True)
     def test_xcom_sidecar_container_security_context_from_connection(self, mock_get_security_context):
         security_context = {
             "allowPrivilegeEscalation": False,
@@ -1168,7 +1251,7 @@ class TestKubernetesPodOperator:
         pod = k.build_pod_request_obj(create_context(k))
         assert self.sanitize_for_serialization(pod.spec.containers[1].security_context) == security_context
 
-    @patch(f"{HOOK_CLASS}.get_xcom_sidecar_container_security_context")
+    @patch(f"{HOOK_CLASS}.get_xcom_sidecar_container_security_context", autospec=True)
     def test_xcom_sidecar_container_security_context_operator_overrides_connection(
         self, mock_get_security_context
     ):
@@ -1186,7 +1269,7 @@ class TestKubernetesPodOperator:
             == operator_security_context
         )
 
-    @patch(f"{HOOK_CLASS}.get_xcom_sidecar_container_security_context")
+    @patch(f"{HOOK_CLASS}.get_xcom_sidecar_container_security_context", autospec=True)
     def test_xcom_sidecar_container_security_context_empty_operator_overrides_connection(
         self, mock_get_security_context
     ):
@@ -1271,14 +1354,12 @@ class TestKubernetesPodOperator:
             ({"on_finish_action": "delete_active_pod"}, False, True),
         ],
     )
-    @patch(f"{POD_MANAGER_CLASS}.delete_pod")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.is_istio_enabled")
-    @patch(f"{POD_MANAGER_CLASS}.await_pod_completion")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod")
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.is_istio_enabled", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
     def test_pod_with_istio_delete_after_await_container_error(
         self,
         find_pod_mock,
-        await_pod_completion_mock,
         is_istio_enabled_mock,
         delete_pod_mock,
         task_kwargs,
@@ -1289,14 +1370,14 @@ class TestKubernetesPodOperator:
         When KPO fails unexpectedly during await_container, we should still try to delete the pod,
         and the pod we try to delete should be the one returned from find_pod earlier.
         """
-        sidecar = MagicMock()
+        sidecar = MagicMock(spec=["name", "namespace", "image", "args", "state"])
         sidecar.name = "istio-proxy"
         sidecar.namespace = "default"
         sidecar.image = "istio/proxyv2:1.18.2"
         sidecar.args = []
         sidecar.state.running = True
 
-        cont_status_1 = MagicMock()
+        cont_status_1 = MagicMock(spec=["name", "state"])
         cont_status_1.name = "base"
         cont_status_1.state.running = False
         cont_status_1.state.terminated.exit_code = 0
@@ -1304,16 +1385,16 @@ class TestKubernetesPodOperator:
             cont_status_1.state.terminated.exit_code = 1
             cont_status_1.state.terminated.message = "my-failure"
 
-        cont_status_2 = MagicMock()
+        cont_status_2 = MagicMock(spec=["name", "state"])
         cont_status_2.name = "istio-proxy"
         cont_status_2.state.running = True
         cont_status_2.state.terminated = False
 
-        await_pod_completion_mock.return_value.spec.containers = [sidecar, cont_status_1, cont_status_2]
-        await_pod_completion_mock.return_value.status.phase = "Running"
-        await_pod_completion_mock.return_value.status.container_statuses = [cont_status_1, cont_status_2]
-        await_pod_completion_mock.return_value.metadata.name = "pod-with-istio-sidecar"
-        await_pod_completion_mock.return_value.metadata.namespace = "default"
+        self.await_pod_mock.return_value.spec.containers = [sidecar, cont_status_1, cont_status_2]
+        self.await_pod_mock.return_value.status.phase = "Running"
+        self.await_pod_mock.return_value.status.container_statuses = [cont_status_1, cont_status_2]
+        self.await_pod_mock.return_value.metadata.name = "pod-with-istio-sidecar"
+        self.await_pod_mock.return_value.metadata.namespace = "default"
 
         find_pod_mock.return_value.spec.containers = [sidecar, cont_status_1, cont_status_2]
         find_pod_mock.return_value.status.phase = "Running"
@@ -1324,7 +1405,7 @@ class TestKubernetesPodOperator:
         k = KubernetesPodOperator(task_id="task", **task_kwargs)
 
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock()
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
         if base_container_fail:
             self.await_pod_mock.side_effect = AirflowException("fake failure")
@@ -1335,7 +1416,10 @@ class TestKubernetesPodOperator:
 
         if expect_to_delete_pod:
             assert k.is_istio_enabled(find_pod_mock.return_value)
-            delete_pod_mock.assert_called_with(await_pod_completion_mock.return_value)
+            expected_pod = (
+                find_pod_mock.return_value if base_container_fail else self.await_pod_mock.return_value
+            )
+            delete_pod_mock.assert_called_with(k.pod_manager, expected_pod)
         else:
             delete_pod_mock.assert_not_called()
 
@@ -1346,15 +1430,13 @@ class TestKubernetesPodOperator:
             pytest.param(1, True, id="base-failed"),
         ],
     )
-    @patch(f"{POD_MANAGER_CLASS}.extract_xcom")
-    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start")
-    @patch(f"{POD_MANAGER_CLASS}.delete_pod")
-    @patch(f"{POD_MANAGER_CLASS}.await_pod_completion")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod")
+    @patch(f"{POD_MANAGER_CLASS}.extract_xcom", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
     def test_cleanup_with_xcom_sidecar_uses_base_container_status(
         self,
         find_pod_mock,
-        await_pod_completion_mock,
         delete_pod_mock,
         mock_await_xcom_sidecar,
         mock_extract_xcom,
@@ -1369,25 +1451,25 @@ class TestKubernetesPodOperator:
         mock_extract_xcom.return_value = "{}"
         mock_await_xcom_sidecar.return_value = None
 
-        base_status = MagicMock()
+        base_status = MagicMock(spec=["name", "state"])
         base_status.name = "base"
         base_status.state.terminated.exit_code = base_container_exit_code
         base_status.state.terminated.message = "task failed" if base_container_exit_code else None
 
-        xcom_sidecar_status = MagicMock()
+        xcom_sidecar_status = MagicMock(spec=["name", "state"])
         xcom_sidecar_status.name = "airflow-xcom-sidecar"
         xcom_sidecar_status.state.running = True
         xcom_sidecar_status.state.terminated = None
 
         # Pod is still Running because xcom sidecar is alive
-        remote_pod = MagicMock()
+        remote_pod = MagicMock(spec=k8s.V1Pod())
         remote_pod.status.phase = "Running"
         remote_pod.status.container_statuses = [base_status, xcom_sidecar_status]
         remote_pod.metadata.name = "pod-with-xcom-sidecar"
         remote_pod.metadata.namespace = "default"
-        remote_pod.spec.containers = [MagicMock(), MagicMock()]
+        remote_pod.spec.containers = [MagicMock(spec=["name"]), MagicMock(spec=["name"])]
 
-        await_pod_completion_mock.return_value = remote_pod
+        self.await_pod_mock.return_value = remote_pod
         find_pod_mock.return_value = remote_pod
 
         k = KubernetesPodOperator(
@@ -1396,7 +1478,7 @@ class TestKubernetesPodOperator:
         )
 
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock()
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
         if expect_failure:
             with pytest.raises(AirflowException, match="task failed"):
@@ -1414,8 +1496,8 @@ class TestKubernetesPodOperator:
             pytest.param({"on_finish_action": "delete_active_pod"}, False, id="delete-active-pod"),
         ],
     )
-    @patch(f"{POD_MANAGER_CLASS}.delete_pod")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod")
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
     def test_pod_delete_after_await_container_error(
         self, find_pod_mock, delete_pod_mock, task_kwargs, should_be_deleted
     ):
@@ -1423,24 +1505,24 @@ class TestKubernetesPodOperator:
         When KPO fails unexpectedly during await_container, we should still try to delete the pod,
         and the pod we try to delete should be the one returned from find_pod earlier.
         """
-        cont_status = MagicMock()
+        cont_status = MagicMock(spec=["name", "state"])
         cont_status.name = "base"
         cont_status.state.terminated.message = "my-failure"
         find_pod_mock.return_value.status.container_statuses = [cont_status]
         k = KubernetesPodOperator(task_id="task", **task_kwargs)
         self.await_pod_mock.side_effect = AirflowException("fake failure")
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock()
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
         with pytest.raises(AirflowException, match="my-failure"):
             k.execute(context=context)
         if should_be_deleted:
-            delete_pod_mock.assert_called_with(find_pod_mock.return_value)
+            delete_pod_mock.assert_called_with(k.pod_manager, find_pod_mock.return_value)
         else:
             delete_pod_mock.assert_not_called()
 
-    @patch(f"{POD_MANAGER_CLASS}.delete_pod")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.await_init_containers_completion")
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.await_init_containers_completion", autospec=True)
     def test_execute_sync_checks_pod_start_before_following_init_container_logs(
         self, await_init_mock, find_pod_mock, delete_pod_mock
     ):
@@ -1450,7 +1532,7 @@ class TestKubernetesPodOperator:
         self.await_start_mock.side_effect = PodLaunchTimeoutException("Pod took too long to start")
         k = KubernetesPodOperator(task_id="task", init_container_logs=["init-container"])
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock()
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
         with pytest.raises(PodLaunchTimeoutException, match="too long to start"):
             k.execute(context=context)
@@ -1459,9 +1541,8 @@ class TestKubernetesPodOperator:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("should_fail", [True, False])
-    @patch(f"{POD_MANAGER_CLASS}.delete_pod")
-    @patch(f"{POD_MANAGER_CLASS}.await_pod_completion")
-    def test_pod_delete_not_called_when_creation_fails(self, await_pod_mock, delete_pod_mock, should_fail):
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    def test_pod_delete_not_called_when_creation_fails(self, delete_pod_mock, should_fail):
         """
         When pod creation fails, we never get a read of the remote pod.  In this case we don't attempt
         to delete the pod.
@@ -1474,7 +1555,7 @@ class TestKubernetesPodOperator:
         if should_fail:
             self.create_mock.side_effect = AirflowException("fake failure")
         else:
-            await_pod_mock.return_value.status.phase = "Succeeded"
+            self.await_pod_mock.return_value.status.phase = "Succeeded"
 
         cm = pytest.raises(AirflowException) if should_fail else nullcontext()
         with cm:
@@ -1788,7 +1869,7 @@ class TestKubernetesPodOperator:
             "--branch=test_branch",
         ]
 
-    @patch(f"{POD_MANAGER_CLASS}.fetch_container_logs")
+    @patch(f"{POD_MANAGER_CLASS}.fetch_container_logs", autospec=True)
     @patch(f"{POD_MANAGER_CLASS}.await_container_completion", new=MagicMock)
     def test_no_handle_failure_on_success(self, fetch_container_mock):
         name_base = "test"
@@ -1796,7 +1877,7 @@ class TestKubernetesPodOperator:
         k = KubernetesPodOperator(name=name_base, task_id="task")
 
         fetch_container_mock.return_value = None
-        remote_pod_mock = MagicMock()
+        remote_pod_mock = MagicMock(spec=k8s.V1Pod())
         remote_pod_mock.status.phase = "Succeeded"
         self.await_pod_mock.return_value = remote_pod_mock
 
@@ -1806,7 +1887,7 @@ class TestKubernetesPodOperator:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("randomize", [True, False])
     @patch(f"{POD_MANAGER_CLASS}.await_container_completion", new=MagicMock)
-    @patch(f"{POD_MANAGER_CLASS}.fetch_requested_container_logs")
+    @patch(f"{POD_MANAGER_CLASS}.fetch_requested_container_logs", autospec=True)
     def test_name_normalized_on_execution(self, fetch_container_mock, randomize):
         name_base = "test_extra-123"
         normalized_name = "test-extra-123"
@@ -1944,8 +2025,8 @@ class TestKubernetesPodOperator:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("do_xcom_push", [True, False])
-    @patch(f"{POD_MANAGER_CLASS}.extract_xcom")
-    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start")
+    @patch(f"{POD_MANAGER_CLASS}.extract_xcom", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start", autospec=True)
     def test_push_xcom_pod_info(
         self, mock_await_xcom_sidecar_container_start, mock_extract_xcom, do_xcom_push
     ):
@@ -2006,9 +2087,9 @@ class TestKubernetesPodOperator:
         _, kwargs = k.client.list_namespaced_pod.call_args
         assert "already_checked!=True" in kwargs["label_selector"]
 
-    @patch(KUB_OP_PATH.format("find_pod"))
-    @patch(f"{POD_MANAGER_CLASS}.delete_pod")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.patch_already_checked")
+    @patch(KUB_OP_PATH.format("find_pod"), autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.patch_already_checked", autospec=True)
     def test_mark_checked_unexpected_exception(
         self, mock_patch_already_checked, mock_delete_pod, find_pod_mock
     ):
@@ -2017,7 +2098,7 @@ class TestKubernetesPodOperator:
             task_id="task",
             on_finish_action="keep_pod",
         )
-        found_pods = [MagicMock(), MagicMock(), MagicMock()]
+        found_pods = [MagicMock(spec=k8s.V1Pod()), MagicMock(spec=k8s.V1Pod()), MagicMock(spec=k8s.V1Pod())]
         find_pod_mock.side_effect = [None] + found_pods
         self.await_pod_mock.side_effect = AirflowException("oops")
         context = create_context(k, persist_to_db=True)
@@ -2028,8 +2109,8 @@ class TestKubernetesPodOperator:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("do_xcom_push", [True, False])
-    @patch(f"{POD_MANAGER_CLASS}.extract_xcom")
-    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start")
+    @patch(f"{POD_MANAGER_CLASS}.extract_xcom", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start", autospec=True)
     def test_wait_for_xcom_sidecar_iff_push_xcom(self, mock_await, mock_extract_xcom, do_xcom_push):
         """Assert we wait for xcom sidecar container if and only if we push xcom."""
         mock_extract_xcom.return_value = "{}"
@@ -2060,8 +2141,8 @@ class TestKubernetesPodOperator:
             ({"on_finish_action": "delete_active_pod"}, True, False),
         ],
     )
-    @patch(f"{POD_MANAGER_CLASS}.delete_pod")
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.patch_already_checked")
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.patch_already_checked", autospec=True)
     def test_mark_checked_if_not_deleted(
         self, mock_patch_already_checked, mock_delete_pod, task_kwargs, should_fail, should_be_deleted
     ):
@@ -2072,7 +2153,7 @@ class TestKubernetesPodOperator:
             dag=dag,
             **task_kwargs,
         )
-        remote_pod_mock = MagicMock()
+        remote_pod_mock = MagicMock(spec=k8s.V1Pod())
         remote_pod_mock.status.phase = "Failed" if should_fail else "Succeeded"
         self.await_pod_mock.return_value = remote_pod_mock
         context = create_context(k, persist_to_db=True)
@@ -2164,29 +2245,27 @@ class TestKubernetesPodOperator:
         normalized = _normalize_labels_dict(labels)
         assert normalized == expected
 
-    @patch(f"{POD_MANAGER_CLASS}.extract_xcom")
-    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start")
-    @patch(f"{POD_MANAGER_CLASS}.await_pod_completion")
-    def test_xcom_push_failed_pod(self, remote_pod, mock_await, mock_extract_xcom):
+    @patch(f"{POD_MANAGER_CLASS}.extract_xcom", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start", autospec=True)
+    def test_xcom_push_failed_pod(self, mock_await, mock_extract_xcom):
         """Tests that an xcom is pushed after a pod failed but xcom output exists."""
         k = KubernetesPodOperator(task_id="task", on_finish_action="delete_pod", do_xcom_push=True)
 
-        remote_pod.return_value.status.phase = "Failed"
+        self.await_pod_mock.return_value.status.phase = "Failed"
+        self.await_pod_mock.return_value.metadata.name = "pod"
+        self.await_pod_mock.return_value.metadata.namespace = "default"
         mock_extract_xcom.return_value = '{"Test key": "Test value"}'
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock()
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
         with pytest.raises(AirflowException):
             k.execute(context=context)
 
         context["ti"].xcom_push.assert_called_with(XCOM_RETURN_KEY, {"Test key": "Test value"})
 
-    @patch(f"{POD_MANAGER_CLASS}.extract_xcom")
-    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start")
-    @patch(f"{POD_MANAGER_CLASS}.await_pod_completion")
-    def test_xcom_push_failed_pod_fans_out_for_multiple_outputs(
-        self, remote_pod, mock_await, mock_extract_xcom
-    ):
+    @patch(f"{POD_MANAGER_CLASS}.extract_xcom", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start", autospec=True)
+    def test_xcom_push_failed_pod_fans_out_for_multiple_outputs(self, mock_await, mock_extract_xcom):
         """On the sync failure path, ``multiple_outputs=True`` must fan the sidecar dict out
         into per-key XComs in addition to the ``return_value`` push — matching the task runner
         behaviour applied on the success path.
@@ -2195,18 +2274,21 @@ class TestKubernetesPodOperator:
             task_id="task", on_finish_action="delete_pod", do_xcom_push=True, multiple_outputs=True
         )
 
-        remote_pod.return_value.status.phase = "Failed"
+        self.await_pod_mock.return_value.status.phase = "Failed"
+        self.await_pod_mock.return_value.metadata.name = "pod"
+        self.await_pod_mock.return_value.metadata.namespace = "default"
         sidecar_output = {"export_arn": "arn:aws:dynamodb:::export/x", "s3_uri": "s3://b/p"}
         mock_extract_xcom.return_value = json.dumps(sidecar_output)
         context = create_context(k)
-        context["ti"].xcom_push = MagicMock()
+        context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
         with pytest.raises(AirflowException):
             k.execute(context=context)
 
-        context["ti"].xcom_push.assert_any_call("export_arn", "arn:aws:dynamodb:::export/x")
-        context["ti"].xcom_push.assert_any_call("s3_uri", "s3://b/p")
-        context["ti"].xcom_push.assert_any_call(XCOM_RETURN_KEY, sidecar_output)
+        pushed_values = [call.args for call in context["ti"].xcom_push.call_args_list]
+        assert ("export_arn", "arn:aws:dynamodb:::export/x") in pushed_values
+        assert ("s3_uri", "s3://b/p") in pushed_values
+        assert (XCOM_RETURN_KEY, sidecar_output) in pushed_values
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -2231,21 +2313,18 @@ class TestKubernetesPodOperator:
             ({"skip_on_exit_code": (100,)}, 101, AirflowException),
         ],
     )
-    @patch(f"{POD_MANAGER_CLASS}.await_pod_completion")
-    def test_task_skip_when_pod_exit_with_certain_code(
-        self, remote_pod, kwargs, actual_exit_code, expected_exc
-    ):
+    def test_task_skip_when_pod_exit_with_certain_code(self, kwargs, actual_exit_code, expected_exc):
         """Tests that an AirflowSkipException is raised when the container exits with the skip_on_exit_code"""
         k = KubernetesPodOperator(task_id="task", on_finish_action="delete_pod", **kwargs)
 
-        base_container = MagicMock()
+        base_container = MagicMock(spec=["name", "state"])
         base_container.name = k.base_container_name
         base_container.state.terminated.exit_code = actual_exit_code
-        sidecar_container = MagicMock()
+        sidecar_container = MagicMock(spec=["name", "state"])
         sidecar_container.name = "airflow-xcom-sidecar"
         sidecar_container.state.terminated.exit_code = 0
-        remote_pod.return_value.status.container_statuses = [base_container, sidecar_container]
-        remote_pod.return_value.status.phase = "Succeeded" if actual_exit_code == 0 else "Failed"
+        self.await_pod_mock.return_value.status.container_statuses = [base_container, sidecar_container]
+        self.await_pod_mock.return_value.status.phase = "Succeeded" if actual_exit_code == 0 else "Failed"
 
         if expected_exc is None:
             self.run_pod(k)
@@ -2254,11 +2333,11 @@ class TestKubernetesPodOperator:
                 self.run_pod(k)
 
     @pytest.mark.asyncio
-    @patch(f"{POD_MANAGER_CLASS}.extract_xcom")
-    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start")
-    @patch(f"{POD_MANAGER_CLASS}.await_container_completion")
-    @patch(f"{POD_MANAGER_CLASS}.fetch_requested_container_logs")
-    @patch(HOOK_CLASS)
+    @patch(f"{POD_MANAGER_CLASS}.extract_xcom", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.await_xcom_sidecar_container_start", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.await_container_completion", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.fetch_requested_container_logs", autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
     def test_get_logs_but_not_for_base_container(
         self,
         hook_mock,
@@ -2270,6 +2349,9 @@ class TestKubernetesPodOperator:
         hook_mock.return_value.get_xcom_sidecar_container_image.return_value = None
         hook_mock.return_value.get_xcom_sidecar_container_resources.return_value = None
         hook_mock.return_value.get_xcom_sidecar_container_security_context.return_value = None
+        hook_mock.return_value.core_v1_client = MagicMock(
+            spec=["list_namespaced_pod", "read_namespaced_pod", "delete_namespaced_pod"]
+        )
         k = KubernetesPodOperator(
             namespace="default",
             image="ubuntu:16.04",
@@ -2283,9 +2365,11 @@ class TestKubernetesPodOperator:
             get_logs=True,
         )
         mock_extract_xcom.return_value = "{}"
-        remote_pod_mock = MagicMock()
+        remote_pod_mock = MagicMock(spec=k8s.V1Pod())
         remote_pod_mock.status.phase = "Succeeded"
-        base_container_status = MagicMock()
+        base_container_status = MagicMock(
+            spec=["name", "state", "image", "image_id", "ready", "restart_count"]
+        )
         base_container_status.name = "base"
         base_container_status.state.terminated.exit_code = 0
         remote_pod_mock.status.container_statuses = [base_container_status]
@@ -2295,6 +2379,7 @@ class TestKubernetesPodOperator:
 
         # check that the base container is not included in the logs
         mock_fetch_log.assert_called_once_with(
+            k.pod_manager,
             pod=pod,
             containers=["some_init_container"],
             follow_logs=True,
@@ -2303,10 +2388,10 @@ class TestKubernetesPodOperator:
         )
         # check that KPO waits for the base container to complete before proceeding to extract XCom
         mock_await_container_completion.assert_called_once_with(
-            pod=pod, container_name="base", polling_time=1
+            k.pod_manager, pod=pod, container_name="base", polling_time=1
         )
         # check that we wait for the xcom sidecar to start before extracting XCom
-        mock_await_xcom_sidecar.assert_called_once_with(pod=pod)
+        mock_await_xcom_sidecar.assert_called_once_with(k.pod_manager, pod=pod)
 
     @pytest.mark.parametrize(
         ("container_logs", "should_await_base"),
@@ -2315,8 +2400,8 @@ class TestKubernetesPodOperator:
             pytest.param("base2", True, id="base-is-substring-of-other-container"),
         ],
     )
-    @patch(f"{POD_MANAGER_CLASS}.await_container_completion")
-    @patch(f"{POD_MANAGER_CLASS}.fetch_requested_container_logs")
+    @patch(f"{POD_MANAGER_CLASS}.await_container_completion", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.fetch_requested_container_logs", autospec=True)
     def test_string_container_logs_matches_base_container_by_name_not_substring(
         self, mock_fetch_log, mock_await_container_completion, container_logs, should_await_base
     ):
@@ -2325,13 +2410,13 @@ class TestKubernetesPodOperator:
 
         if should_await_base:
             mock_await_container_completion.assert_called_once_with(
-                pod=pod, container_name="base", polling_time=1
+                k.pod_manager, pod=pod, container_name="base", polling_time=1
             )
         else:
             mock_await_container_completion.assert_not_called()
 
     @patch(HOOK_CLASS, new=MagicMock)
-    @patch(KUB_OP_PATH.format("find_pod"))
+    @patch(KUB_OP_PATH.format("find_pod"), autospec=True)
     def test_execute_sync_callbacks(self, find_pod_mock):
         from airflow.providers.cncf.kubernetes.callbacks import ExecutionMode
 
@@ -2342,10 +2427,10 @@ class TestKubernetesPodOperator:
 
         MockWrapper.reset()
         mock_callbacks = MockWrapper.mock_callbacks
-        found_pods = [MagicMock(), MagicMock(), MagicMock()]
+        found_pods = [V1Pod(), V1Pod(), V1Pod()]
         find_pod_mock.side_effect = [None] + found_pods
 
-        remote_pod_mock = MagicMock()
+        remote_pod_mock = MagicMock(spec=k8s.V1Pod())
         remote_pod_mock.status.phase = "Succeeded"
         self.await_pod_mock.return_value = remote_pod_mock
         k = KubernetesPodOperator(
@@ -2419,7 +2504,7 @@ class TestKubernetesPodOperator:
 
     @pytest.mark.asyncio
     @patch(HOOK_CLASS, new=MagicMock)
-    @patch(KUB_OP_PATH.format("find_pod"))
+    @patch(KUB_OP_PATH.format("find_pod"), autospec=True)
     def test_execute_sync_multiple_callbacks(self, find_pod_mock):
         from airflow.providers.cncf.kubernetes.callbacks import ExecutionMode
 
@@ -2430,10 +2515,10 @@ class TestKubernetesPodOperator:
 
         MockWrapper.reset()
         mock_callbacks = MockWrapper.mock_callbacks
-        found_pods = [MagicMock(), MagicMock(), MagicMock()]
+        found_pods = [V1Pod(), V1Pod(), V1Pod()]
         find_pod_mock.side_effect = [None] + found_pods
 
-        remote_pod_mock = MagicMock()
+        remote_pod_mock = MagicMock(spec=k8s.V1Pod())
         remote_pod_mock.status.phase = "Succeeded"
         self.await_pod_mock.return_value = remote_pod_mock
         k = KubernetesPodOperator(
@@ -2516,7 +2601,7 @@ class TestKubernetesPodOperator:
 
         MockWrapper.reset()
         mock_callbacks = MockWrapper.mock_callbacks
-        remote_pod_mock = MagicMock()
+        remote_pod_mock = MagicMock(spec=k8s.V1Pod())
         remote_pod_mock.status.phase = "Succeeded"
         self.await_pod_mock.return_value = remote_pod_mock
 
@@ -2535,7 +2620,7 @@ class TestKubernetesPodOperator:
 
         # ``on_operator_resuming`` sees the pod re-fetched on re-entry, which is a
         # different object from the one ``await_pod_completion`` later returns.
-        resumed_pod_mock = MagicMock()
+        resumed_pod_mock = MagicMock(spec=k8s.V1Pod())
         k.hook.get_pod.return_value = resumed_pod_mock
 
         callback_event = {
@@ -2569,9 +2654,9 @@ class TestKubernetesPodOperator:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("get_logs", [True, False])
-    @patch(f"{POD_MANAGER_CLASS}.fetch_requested_container_logs")
-    @patch(f"{POD_MANAGER_CLASS}.await_container_completion")
-    @patch(f"{POD_MANAGER_CLASS}.read_pod")
+    @patch(f"{POD_MANAGER_CLASS}.fetch_requested_container_logs", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.await_container_completion", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.read_pod", autospec=True)
     def test_await_container_completion_refreshes_properties_on_exception(
         self, mock_read_pod, mock_await_container_completion, fetch_requested_container_logs, get_logs
     ):
@@ -2591,21 +2676,30 @@ class TestKubernetesPodOperator:
         k.await_pod_completion(pod)
 
         if get_logs:
-            fetch_requested_container_logs.assert_has_calls(
-                [
-                    mock.call(
-                        pod=pod,
-                        containers=k.container_logs,
-                        follow_logs=True,
-                        container_name_log_prefix_enabled=True,
-                        log_formatter=None,
-                    )
-                ]
-                * 3
+            assert len(fetch_requested_container_logs.call_args_list) >= 3
+            assert all(
+                isinstance(call.args[0], PodManager) for call in fetch_requested_container_logs.call_args_list
+            )
+            assert all(
+                call.kwargs
+                == {
+                    "pod": pod,
+                    "containers": k.container_logs,
+                    "follow_logs": True,
+                    "container_name_log_prefix_enabled": True,
+                    "log_formatter": None,
+                }
+                for call in fetch_requested_container_logs.call_args_list
             )
         else:
-            mock_await_container_completion.assert_has_calls(
-                [mock.call(pod=pod, container_name=k.base_container_name, polling_time=1)] * 3
+            assert len(mock_await_container_completion.call_args_list) >= 3
+            assert all(
+                isinstance(call.args[0], PodManager)
+                for call in mock_await_container_completion.call_args_list
+            )
+            assert all(
+                call.kwargs == {"pod": pod, "container_name": k.base_container_name, "polling_time": 1}
+                for call in mock_await_container_completion.call_args_list
             )
         mock_read_pod.assert_called()
         assert client != k.client
@@ -2613,8 +2707,8 @@ class TestKubernetesPodOperator:
         assert pod_manager != k.pod_manager
 
     @pytest.mark.asyncio
-    @patch(f"{POD_MANAGER_CLASS}.await_container_completion")
-    @patch(f"{POD_MANAGER_CLASS}.read_pod")
+    @patch(f"{POD_MANAGER_CLASS}.await_container_completion", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.read_pod", autospec=True)
     def test_await_container_completion_raises_unauthorized_if_credentials_still_invalid_after_refresh(
         self, mock_read_pod, mock_await_container_completion
     ):
@@ -2645,7 +2739,7 @@ class TestKubernetesPodOperator:
             ([Exception], Exception, False),  # exc on different exception
         ],
     )
-    @patch(f"{POD_MANAGER_CLASS}.await_container_completion")
+    @patch(f"{POD_MANAGER_CLASS}.await_container_completion", autospec=True)
     def test_await_container_completion_retries_on_specific_exception(
         self, mock_await_container_completion, side_effect, exception_type, expect_exc
     ):
@@ -2661,16 +2755,21 @@ class TestKubernetesPodOperator:
             with pytest.raises(exception_type):
                 k.await_pod_completion(pod)
         expected_call_count = len(side_effect)
-        mock_await_container_completion.assert_has_calls(
-            [mock.call(pod=pod, container_name=k.base_container_name, polling_time=1)] * expected_call_count
+        assert len(mock_await_container_completion.call_args_list) >= expected_call_count
+        assert all(
+            isinstance(call.args[0], PodManager) for call in mock_await_container_completion.call_args_list
+        )
+        assert all(
+            call.kwargs == {"pod": pod, "container_name": k.base_container_name, "polling_time": 1}
+            for call in mock_await_container_completion.call_args_list
         )
 
     @pytest.mark.parametrize(
         "on_finish_action",
         [OnFinishAction.KEEP_POD, OnFinishAction.DELETE_ACTIVE_POD, OnFinishAction.DELETE_SUCCEEDED_POD],
     )
-    @patch(KUB_OP_PATH.format("patch_already_checked"))
-    @patch(KUB_OP_PATH.format("process_pod_deletion"))
+    @patch(KUB_OP_PATH.format("patch_already_checked"), autospec=True)
+    @patch(KUB_OP_PATH.format("process_pod_deletion"), autospec=True)
     def test_process_duplicate_label_pods__label_patched_if_action_is_not_delete_pod(
         self,
         process_pod_deletion_mock,
@@ -2699,15 +2798,15 @@ class TestKubernetesPodOperator:
 
         result = k.process_duplicate_label_pods([pod_1, pod_2])
 
-        patch_already_checked_mock.assert_called_once_with(pod_1, reraise=False)
+        patch_already_checked_mock.assert_called_once_with(k, pod_1, reraise=False)
         process_pod_deletion_mock.assert_not_called()
         assert result.metadata.name == pod_2.metadata.name
 
     @pytest.mark.parametrize(
         "on_finish_action", [OnFinishAction.KEEP_POD, OnFinishAction.DELETE_SUCCEEDED_POD]
     )
-    @patch(KUB_OP_PATH.format("patch_already_checked"))
-    @patch(KUB_OP_PATH.format("process_pod_deletion"))
+    @patch(KUB_OP_PATH.format("patch_already_checked"), autospec=True)
+    @patch(KUB_OP_PATH.format("process_pod_deletion"), autospec=True)
     def test_process_duplicate_label_pods_with_start_time_none(
         self,
         process_pod_deletion_mock,
@@ -2738,12 +2837,12 @@ class TestKubernetesPodOperator:
 
         result = k.process_duplicate_label_pods([pod_1, pod_2])
 
-        patch_already_checked_mock.assert_called_once_with(pod_1, reraise=False)
+        patch_already_checked_mock.assert_called_once_with(k, pod_1, reraise=False)
         process_pod_deletion_mock.assert_not_called()
         assert result.metadata.name == pod_2.metadata.name
 
-    @patch(KUB_OP_PATH.format("patch_already_checked"))
-    @patch(KUB_OP_PATH.format("process_pod_deletion"))
+    @patch(KUB_OP_PATH.format("patch_already_checked"), autospec=True)
+    @patch(KUB_OP_PATH.format("process_pod_deletion"), autospec=True)
     def test_process_duplicate_label_pods__pod_removed_if_delete_pod(
         self, process_pod_deletion_mock, patch_already_checked_mock
     ):
@@ -2769,8 +2868,8 @@ class TestKubernetesPodOperator:
 
         result = k.process_duplicate_label_pods([pod_1, pod_2])
 
-        patch_already_checked_mock.assert_called_once_with(pod_1, reraise=False)
-        process_pod_deletion_mock.assert_called_once_with(pod_1)
+        patch_already_checked_mock.assert_called_once_with(k, pod_1, reraise=False)
+        process_pod_deletion_mock.assert_called_once_with(k, pod_1)
         assert result.metadata.name == pod_2.metadata.name
 
 
@@ -2790,11 +2889,15 @@ REATTACH_DEPRECATION_MESSAGE_3_3_PLUS = _REATTACH_DEPRECATION_MESSAGE_PREFIX + "
 class TestKubernetesPodOperatorDurableExecution:
     @pytest.fixture(autouse=True)
     def setup_tests(self):
-        self.create_pod_patch = patch(f"{POD_MANAGER_CLASS}.create_pod")
+        self.create_pod_patch = patch(f"{POD_MANAGER_CLASS}.create_pod", autospec=True)
         self.create_mock = self.create_pod_patch.start()
-        self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client")
+        self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client", autospec=True)
         self._default_client_mock = self._default_client_patch.start()
+        self._default_client_mock.return_value = MagicMock(spec=CORE_V1_API_SPEC)
         patch("kubernetes.client.CoreV1Api.read_namespaced_pod", autospec=True).start()
+        patch("kubernetes.client.CoreV1Api.read_namespaced_pod_log", autospec=True).start()
+        patch("kubernetes.client.CoreV1Api.list_namespaced_pod", autospec=True).start()
+        patch("kubernetes.client.CoreV1Api.delete_namespaced_pod", autospec=True).start()
 
         yield
 
@@ -2816,22 +2919,24 @@ class TestKubernetesPodOperatorDurableExecution:
             log_pod_spec_on_failure=False,
         )
         context = create_context(k)
-        task_state_store = MagicMock()
+        task_state_store = MagicMock(spec=["get", "set"])
         task_state_store.get.return_value = None
         context["task_state_store"] = task_state_store
 
-        mock_pod_request_obj = MagicMock()
+        mock_pod_request_obj = MagicMock(spec=k8s.V1Pod())
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "test-pod"}}
-        created_pod = MagicMock()
+        created_pod = MagicMock(spec=k8s.V1Pod())
         created_pod.metadata.name = "test-pod"
         created_pod.metadata.namespace = "default"
         self.create_mock.return_value = created_pod
 
-        with patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", return_value=None) as mock_find:
+        with patch(
+            f"{KPO_MODULE}.KubernetesPodOperator.find_pod", return_value=None, autospec=True
+        ) as mock_find:
             result = k.get_or_create_pod(pod_request_obj=mock_pod_request_obj, context=context)
 
         mock_find.assert_called_once()
-        self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
+        self.create_mock.assert_called_once_with(k.pod_manager, pod=mock_pod_request_obj)
         task_state_store.set.assert_called_once_with(
             POD_IDENTIFIER_STATE_KEY,
             {"name": "test-pod", "namespace": "default"},
@@ -2848,20 +2953,20 @@ class TestKubernetesPodOperatorDurableExecution:
             log_pod_spec_on_failure=False,
         )
         context = create_context(k)
-        task_state_store = MagicMock()
+        task_state_store = MagicMock(spec=["get", "set"])
         task_state_store.get.return_value = {"name": "prior-pod", "namespace": "default"}
         context["task_state_store"] = task_state_store
 
-        running_pod = MagicMock()
+        running_pod = MagicMock(spec=k8s.V1Pod())
         running_pod.status.phase = "Running"
         running_pod.status.reason = None
         running_pod.metadata.name = "prior-pod"
         running_pod.metadata.labels = {"try_number": "1"}
-        k.hook.get_pod = MagicMock(return_value=running_pod)
+        k.hook.get_pod = MagicMock(return_value=running_pod, spec=["get_pod"])
 
-        mock_pod_request_obj = MagicMock()
+        mock_pod_request_obj = MagicMock(spec=k8s.V1Pod())
 
-        with patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod") as mock_find:
+        with patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True) as mock_find:
             result = k.get_or_create_pod(pod_request_obj=mock_pod_request_obj, context=context)
 
         mock_find.assert_not_called()
@@ -2876,7 +2981,7 @@ class TestKubernetesPodOperatorDurableExecution:
             pytest.param(PodPhase.FAILED, False, id="failed"),
         ],
     )
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion")
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion", autospec=True)
     def test_durable_reconnect_terminal_state_runs_existing_handling(
         self, mock_process_pod_deletion, pod_phase, do_xcom_push
     ):
@@ -2890,30 +2995,30 @@ class TestKubernetesPodOperatorDurableExecution:
             do_xcom_push=do_xcom_push,
         )
         context = create_context(k)
-        task_state_store = MagicMock()
+        task_state_store = MagicMock(spec=["get", "set"])
         task_state_store.get.return_value = {"name": "prior-pod", "namespace": "default"}
         context["task_state_store"] = task_state_store
 
-        terminal_pod = MagicMock()
+        terminal_pod = MagicMock(spec=k8s.V1Pod())
         terminal_pod.status.phase = pod_phase
         terminal_pod.status.reason = None
         terminal_pod.metadata.name = "prior-pod"
         terminal_pod.metadata.labels = {"try_number": "1"}
-        k.hook.get_pod = MagicMock(return_value=terminal_pod)
+        k.hook.get_pod = MagicMock(return_value=terminal_pod, spec=["get_pod"])
         mock_process_pod_deletion.return_value = True
 
-        mock_pod_request_obj = MagicMock()
+        mock_pod_request_obj = MagicMock(spec=k8s.V1Pod())
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "new-pod"}}
 
-        with patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod") as mock_find:
+        with patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True) as mock_find:
             result = k.get_or_create_pod(pod_request_obj=mock_pod_request_obj, context=context)
 
         mock_find.assert_not_called()
-        mock_process_pod_deletion.assert_called_once_with(terminal_pod)
-        self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
+        mock_process_pod_deletion.assert_called_once_with(k, terminal_pod)
+        self.create_mock.assert_called_once_with(k.pod_manager, pod=mock_pod_request_obj)
         assert result == mock_pod_request_obj
 
-    @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion")
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion", autospec=True)
     def test_durable_reconnect_reuses_succeeded_pod_without_xcom(self, mock_process_pod_deletion):
         k = KubernetesPodOperator(
             image="ubuntu:16.04",
@@ -2923,16 +3028,16 @@ class TestKubernetesPodOperatorDurableExecution:
             name="hello",
         )
         context = create_context(k)
-        task_state_store = MagicMock()
+        task_state_store = MagicMock(spec=["get", "set"])
         task_state_store.get.return_value = {"name": "prior-pod", "namespace": "default"}
         context["task_state_store"] = task_state_store
 
-        succeeded_pod = MagicMock()
+        succeeded_pod = MagicMock(spec=k8s.V1Pod())
         succeeded_pod.status.phase = PodPhase.SUCCEEDED
         succeeded_pod.status.reason = None
         succeeded_pod.metadata.name = "prior-pod"
-        k.hook.get_pod = MagicMock(return_value=succeeded_pod)
-        mock_pod_request_obj = MagicMock()
+        k.hook.get_pod = MagicMock(return_value=succeeded_pod, spec=["get_pod"])
+        mock_pod_request_obj = MagicMock(spec=k8s.V1Pod())
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "new-pod"}}
 
         result = k.get_or_create_pod(pod_request_obj=mock_pod_request_obj, context=context)
@@ -2952,34 +3057,38 @@ class TestKubernetesPodOperatorDurableExecution:
             on_finish_action="keep_pod",
         )
         context = create_context(k)
-        task_state_store = MagicMock()
+        task_state_store = MagicMock(spec=["get", "set"])
         task_state_store.get.return_value = {"name": "prior-pod", "namespace": "default"}
         context["task_state_store"] = task_state_store
 
-        stale_pod = MagicMock()
+        stale_pod = MagicMock(spec=k8s.V1Pod())
         stale_pod.status.phase = PodPhase.FAILED
         stale_pod.status.reason = None
         stale_pod.metadata.name = "prior-pod"
         stale_pod.metadata.labels = {"try_number": "1", "already_checked": "True"}
-        k.hook.get_pod = MagicMock(return_value=stale_pod)
+        k.hook.get_pod = MagicMock(return_value=stale_pod, spec=["get_pod"])
 
-        created_pod = MagicMock()
+        created_pod = MagicMock(spec=k8s.V1Pod())
         created_pod.metadata.name = "new-pod"
         created_pod.metadata.namespace = "default"
         self.create_mock.return_value = created_pod
 
-        mock_pod_request_obj = MagicMock()
+        mock_pod_request_obj = MagicMock(spec=k8s.V1Pod())
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "new-pod"}}
 
         with (
-            patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", return_value=None) as mock_find,
-            patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion") as mock_process_pod_deletion,
+            patch(
+                f"{KPO_MODULE}.KubernetesPodOperator.find_pod", return_value=None, autospec=True
+            ) as mock_find,
+            patch(
+                f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion", autospec=True
+            ) as mock_process_pod_deletion,
         ):
             result = k.get_or_create_pod(pod_request_obj=mock_pod_request_obj, context=context)
 
         mock_find.assert_called_once()
         mock_process_pod_deletion.assert_not_called()
-        self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
+        self.create_mock.assert_called_once_with(k.pod_manager, pod=mock_pod_request_obj)
         task_state_store.set.assert_called_once_with(
             POD_IDENTIFIER_STATE_KEY,
             {"name": "new-pod", "namespace": "default"},
@@ -3032,7 +3141,7 @@ class TestKubernetesPodOperatorDurableExecution:
         )
         if has_retry_policy:
             # Set directly: the retry_policy argument only exists on Airflow 3.3+.
-            k.retry_policy = MagicMock()
+            k.retry_policy = mock.sentinel.retry_policy
         context = create_context(k)
         context["ti"] = MagicMock(spec=TaskInstance, try_number=try_number, max_tries=1)
         running_pod = k8s.V1Pod(
@@ -3041,12 +3150,16 @@ class TestKubernetesPodOperatorDurableExecution:
         )
 
         with (
-            patch.object(k, "build_pod_request_obj", return_value=k8s.V1Pod(metadata=k8s.V1ObjectMeta())),
-            patch.object(k, "get_or_create_pod", return_value=running_pod),
-            patch.object(k, "find_pod", return_value=running_pod),
-            patch.object(k, "await_pod_start"),
-            patch.object(k, "await_init_containers_completion"),
-            patch.object(k, "await_pod_completion", side_effect=AirflowTaskTimeout("timed out")),
+            patch.object(
+                k, "build_pod_request_obj", return_value=k8s.V1Pod(metadata=k8s.V1ObjectMeta()), autospec=True
+            ),
+            patch.object(k, "get_or_create_pod", return_value=running_pod, autospec=True),
+            patch.object(k, "find_pod", return_value=running_pod, autospec=True),
+            patch.object(k, "await_pod_start", autospec=True),
+            patch.object(k, "await_init_containers_completion", autospec=True),
+            patch.object(
+                k, "await_pod_completion", side_effect=AirflowTaskTimeout("timed out"), autospec=True
+            ),
             patch.object(k, "patch_already_checked", autospec=True) as mock_patch_already_checked,
             patch.object(k, "process_pod_deletion", autospec=True) as mock_process_pod_deletion,
         ):
@@ -3082,13 +3195,15 @@ class TestKubernetesPodOperatorDurableExecution:
         )
         context = create_context(k)
 
-        found_pod = MagicMock()
+        found_pod = MagicMock(spec=k8s.V1Pod())
         found_pod.status.phase = "Running"
         found_pod.status.reason = None
 
-        mock_pod_request_obj = MagicMock()
+        mock_pod_request_obj = MagicMock(spec=k8s.V1Pod())
 
-        with patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", return_value=found_pod) as mock_find:
+        with patch(
+            f"{KPO_MODULE}.KubernetesPodOperator.find_pod", return_value=found_pod, autospec=True
+        ) as mock_find:
             result = k.get_or_create_pod(pod_request_obj=mock_pod_request_obj, context=context)
 
         mock_find.assert_called_once()
@@ -3105,20 +3220,20 @@ class TestKubernetesPodOperatorDurableExecution:
             durable=False,
         )
         context = create_context(k)
-        task_state_store = MagicMock()
+        task_state_store = MagicMock(spec=["get", "set"])
         task_state_store.get.return_value = {"name": "prior-pod", "namespace": "default"}
         context["task_state_store"] = task_state_store
 
-        mock_pod_request_obj = MagicMock()
+        mock_pod_request_obj = MagicMock(spec=k8s.V1Pod())
         mock_pod_request_obj.to_dict.return_value = {"metadata": {"name": "test-pod"}}
 
-        with patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod") as mock_find:
+        with patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True) as mock_find:
             result = k.get_or_create_pod(pod_request_obj=mock_pod_request_obj, context=context)
 
         mock_find.assert_not_called()
         task_state_store.get.assert_not_called()
         task_state_store.set.assert_not_called()
-        self.create_mock.assert_called_once_with(pod=mock_pod_request_obj)
+        self.create_mock.assert_called_once_with(k.pod_manager, pod=mock_pod_request_obj)
         assert result == mock_pod_request_obj
 
     @pytest.mark.parametrize("reattach_value", [True, False])
@@ -3163,9 +3278,9 @@ class TestKubernetesPodOperatorResumableMetrics:
 
     @pytest.fixture(autouse=True)
     def setup_tests(self):
-        self.create_pod_patch = patch(f"{POD_MANAGER_CLASS}.create_pod")
+        self.create_pod_patch = patch(f"{POD_MANAGER_CLASS}.create_pod", autospec=True)
         self.create_mock = self.create_pod_patch.start()
-        self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client")
+        self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client", autospec=True)
         self._default_client_patch.start()
 
         yield
@@ -3183,13 +3298,15 @@ class TestKubernetesPodOperatorResumableMetrics:
         return k
 
     def make_pod(self, phase, reason=None):
-        pod = MagicMock()
+        pod = MagicMock(spec=k8s.V1Pod())
         pod.status.phase = phase
         pod.status.reason = reason
         return pod
 
     def make_pod_request(self):
-        request = MagicMock()
+        request = MagicMock(spec=["to_dict"])
+        request.metadata = MagicMock(spec=["namespace"])
+        request.metadata.namespace = "default"
         request.to_dict.return_value = {"metadata": {"name": "test-pod"}}
         return request
 
@@ -3237,20 +3354,22 @@ class TestKubernetesPodOperatorResumableMetrics:
     def test_counters_per_branch(self, phase, reason, from_store, expected):
         k = self.make_operator()
         context = create_context(k)
-        context["task_state_store"] = MagicMock()
+        context["task_state_store"] = MagicMock(spec=["get", "set"])
         pod = self.make_pod(phase, reason) if phase is not None else None
 
         with (
             patch(
                 f"{KPO_MODULE}.KubernetesPodOperator._get_pod_from_task_state_store",
                 return_value=pod if from_store else None,
+                autospec=True,
             ),
             patch(
                 f"{KPO_MODULE}.KubernetesPodOperator.find_pod",
                 return_value=None if from_store else pod,
+                autospec=True,
             ),
-            patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion"),
-            patch(self.PATCH) as incr,
+            patch(f"{KPO_MODULE}.KubernetesPodOperator.process_pod_deletion", autospec=True),
+            patch(self.PATCH, autospec=True) as incr,
         ):
             k.get_or_create_pod(pod_request_obj=self.make_pod_request(), context=context)
 
@@ -3259,15 +3378,19 @@ class TestKubernetesPodOperatorResumableMetrics:
     def test_counters_carry_task_instance_stats_tags(self):
         k = self.make_operator()
         context = create_context(k)
-        context["task_state_store"] = MagicMock()
-        ti = MagicMock()
+        context["task_state_store"] = MagicMock(spec=["get", "set"])
+        ti = MagicMock(spec=["stats_tags"])
         ti.stats_tags = {"dag_id": "dag", "task_id": "task", "run_type": "manual"}
         context["ti"] = ti
 
         with (
-            patch(f"{KPO_MODULE}.KubernetesPodOperator._get_pod_from_task_state_store", return_value=None),
-            patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", return_value=None),
-            patch(self.PATCH) as incr,
+            patch(
+                f"{KPO_MODULE}.KubernetesPodOperator._get_pod_from_task_state_store",
+                return_value=None,
+                autospec=True,
+            ),
+            patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", return_value=None, autospec=True),
+            patch(self.PATCH, autospec=True) as incr,
         ):
             k.get_or_create_pod(pod_request_obj=self.make_pod_request(), context=context)
 
@@ -3286,7 +3409,7 @@ class TestKubernetesPodOperatorResumableMetrics:
         k.reattach_on_restart = False
         context = create_context(k)
 
-        with patch(self.PATCH) as incr:
+        with patch(self.PATCH, autospec=True) as incr:
             k.get_or_create_pod(pod_request_obj=self.make_pod_request(), context=context)
 
         incr.assert_not_called()
@@ -3400,15 +3523,24 @@ class TestSuppress:
 class TestKubernetesPodOperatorAsync:
     @pytest.fixture(autouse=True)
     def setup(self, dag_maker):
-        self.create_pod_patch = patch(f"{POD_MANAGER_CLASS}.create_pod")
-        self.await_pod_patch = patch(f"{POD_MANAGER_CLASS}.await_pod_start")
-        self.await_pod_completion_patch = patch(f"{POD_MANAGER_CLASS}.await_pod_completion")
-        self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client")
-        self.await_pod_get_patch = patch(f"{HOOK_CLASS}.get_pod")
+        self.create_pod_patch = patch(f"{POD_MANAGER_CLASS}.create_pod", autospec=True)
+        self.await_pod_patch = patch(f"{POD_MANAGER_CLASS}.await_pod_start", autospec=True)
+        self.await_pod_completion_patch = patch(f"{POD_MANAGER_CLASS}.await_pod_completion", autospec=True)
+        self._default_client_patch = patch(f"{HOOK_CLASS}._get_default_client", autospec=True)
+        self.await_pod_get_patch = patch(f"{HOOK_CLASS}.get_pod", autospec=True)
         self.create_mock = self.create_pod_patch.start()
         self.await_start_mock = self.await_pod_patch.start()
         self.await_pod_mock = self.await_pod_completion_patch.start()
         self._default_client_mock = self._default_client_patch.start()
+        self._default_client_mock.return_value = MagicMock(
+            spec=[
+                "delete_namespaced_pod",
+                "list_namespaced_pod",
+                "read_namespaced_pod",
+                "read_namespaced_pod_log",
+            ]
+        )
+        self._default_client_mock.return_value = MagicMock(spec=CORE_V1_API_SPEC)
         patch("kubernetes.client.CoreV1Api.read_namespaced_pod", autospec=True).start()
         self.await_pod_get = self.await_pod_get_patch.start()
         self.dag_maker = dag_maker
@@ -3428,7 +3560,7 @@ class TestKubernetesPodOperatorAsync:
         context = get_template_context(ti, operator, session=self.dag_maker.session)
         self.dag_maker.session.commit()  # So 'execute' can read dr and ti.
 
-        remote_pod_mock = MagicMock()
+        remote_pod_mock = MagicMock(spec=k8s.V1Pod())
         remote_pod_mock.status.phase = "Succeeded"
         remote_pod_mock.metadata.name = TEST_NAME
         remote_pod_mock.metadata.namespace = TEST_NAMESPACE
@@ -3446,12 +3578,17 @@ class TestKubernetesPodOperatorAsync:
         return remote_pod_mock
 
     @pytest.mark.parametrize("do_xcom_push", [True, False])
-    @patch(KUB_OP_PATH.format("client"))
-    @patch(KUB_OP_PATH.format("find_pod"))
-    @patch(KUB_OP_PATH.format("build_pod_request_obj"))
-    @patch(KUB_OP_PATH.format("get_or_create_pod"))
-    @patch("airflow.providers.cncf.kubernetes.operators.pod.BaseHook.get_connection")
-    @patch(f"{TRIGGER_CLASS}.define_pod_container_state")
+    @patch(
+        KUB_OP_PATH.format("client"),
+        new_callable=lambda: MagicMock(
+            spec=["delete_namespaced_pod", "read_namespaced_pod", "read_namespaced_pod_log"]
+        ),
+    )
+    @patch(KUB_OP_PATH.format("find_pod"), autospec=True)
+    @patch(KUB_OP_PATH.format("build_pod_request_obj"), autospec=True)
+    @patch(KUB_OP_PATH.format("get_or_create_pod"), autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.pod.BaseHook.get_connection", autospec=True)
+    @patch(f"{TRIGGER_CLASS}.define_pod_container_state", autospec=True)
     def test_async_create_pod_should_execute_successfully(
         self,
         mocked_pod_container_state,
@@ -3494,7 +3631,7 @@ class TestKubernetesPodOperatorAsync:
         mocked_pod.return_value.metadata.namespace = TEST_NAMESPACE
 
         context = create_context(k)
-        ti_mock = MagicMock(**{"map_index": -1})
+        ti_mock = MagicMock(**{"map_index": -1}, spec=["map_index", "xcom_push"])
         context["ti"] = ti_mock
 
         with pytest.raises(TaskDeferred) as exc:
@@ -3508,13 +3645,16 @@ class TestKubernetesPodOperatorAsync:
         mocked_get_connection.assert_called_once_with(k.kubernetes_conn_id)
 
     @pytest.mark.parametrize("status", ["error", "failed", "timeout"])
-    @patch(KUB_OP_PATH.format("log"))
-    @patch(KUB_OP_PATH.format("cleanup"))
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("log"), autospec=True)
+    @patch(KUB_OP_PATH.format("cleanup"), autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
     def test_async_create_pod_should_throw_exception(self, mocked_hook, mocked_cleanup, mocked_log, status):
         """Tests that an AirflowException is raised in case of error event and event is logged"""
 
-        mocked_hook.return_value.get_pod.return_value = MagicMock()
+        mocked_hook.return_value.get_pod.return_value = MagicMock(spec=k8s.V1Pod())
+        mocked_hook.return_value.core_v1_client = MagicMock(
+            spec=["read_namespaced_pod_log", "read_namespaced_pod"]
+        )
         k = KubernetesPodOperator(
             task_id=TEST_TASK_ID,
             namespace=TEST_NAMESPACE,
@@ -3544,8 +3684,8 @@ class TestKubernetesPodOperatorAsync:
         log_message = "Trigger emitted an %s event, failing the task: %s"
         mocked_log.error.assert_called_once_with(log_message, status, message)
 
-    @patch(KUB_OP_PATH.format("convert_config_file_to_dict"))
-    @patch("airflow.providers.cncf.kubernetes.operators.pod.BaseHook.get_connection")
+    @patch(KUB_OP_PATH.format("convert_config_file_to_dict"), autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.pod.BaseHook.get_connection", autospec=True)
     def test_invoke_defer_method_passes_execution_deadline_when_execution_timeout_set(
         self, mocked_get_connection, mocked_convert_config
     ):
@@ -3570,11 +3710,11 @@ class TestKubernetesPodOperatorAsync:
             execution_timeout=execution_timeout,
         )
         # Skip the pod-creation path and pretend it's already running.
-        k.pod = MagicMock()
+        k.pod = MagicMock(spec=k8s.V1Pod())
         k.pod.metadata.name = TEST_NAME
         k.pod.metadata.namespace = TEST_NAMESPACE
 
-        ti_mock = MagicMock()
+        ti_mock = MagicMock(spec=["start_date"])
         ti_start = datetime.datetime(2026, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
         ti_mock.start_date = ti_start
         context = {"ti": ti_mock}
@@ -3585,7 +3725,11 @@ class TestKubernetesPodOperatorAsync:
         elapsed = datetime.timedelta(seconds=30)
         with (
             time_machine.travel(ti_start + elapsed, tick=False),
-            patch(f"{TRIGGER_CLASS}.define_pod_container_state", return_value=ContainerState.RUNNING),
+            patch(
+                f"{TRIGGER_CLASS}.define_pod_container_state",
+                return_value=ContainerState.RUNNING,
+                autospec=True,
+            ),
             pytest.raises(TaskDeferred) as exc,
         ):
             k.invoke_defer_method(context=context)
@@ -3596,8 +3740,8 @@ class TestKubernetesPodOperatorAsync:
         assert trigger.trigger_kwargs["_execution_deadline"] == expected_deadline
         assert exc.value.timeout == datetime.timedelta(seconds=270 + 60)
 
-    @patch(KUB_OP_PATH.format("convert_config_file_to_dict"))
-    @patch("airflow.providers.cncf.kubernetes.operators.pod.BaseHook.get_connection")
+    @patch(KUB_OP_PATH.format("convert_config_file_to_dict"), autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.pod.BaseHook.get_connection", autospec=True)
     def test_invoke_defer_method_pads_defer_timeout_for_slow_poll_interval(
         self, mocked_get_connection, mocked_convert_config
     ):
@@ -3621,11 +3765,11 @@ class TestKubernetesPodOperatorAsync:
             execution_timeout=execution_timeout,
             poll_interval=60,
         )
-        k.pod = MagicMock()
+        k.pod = MagicMock(spec=k8s.V1Pod())
         k.pod.metadata.name = TEST_NAME
         k.pod.metadata.namespace = TEST_NAMESPACE
 
-        ti_mock = MagicMock()
+        ti_mock = MagicMock(spec=["start_date"])
         ti_start = datetime.datetime(2026, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
         ti_mock.start_date = ti_start
         context = {"ti": ti_mock}
@@ -3634,15 +3778,19 @@ class TestKubernetesPodOperatorAsync:
         # remaining + max(60, poll_interval * 2) = 30 + 120 = 150s.
         with (
             time_machine.travel(ti_start, tick=False),
-            patch(f"{TRIGGER_CLASS}.define_pod_container_state", return_value=ContainerState.RUNNING),
+            patch(
+                f"{TRIGGER_CLASS}.define_pod_container_state",
+                return_value=ContainerState.RUNNING,
+                autospec=True,
+            ),
             pytest.raises(TaskDeferred) as exc,
         ):
             k.invoke_defer_method(context=context)
 
         assert exc.value.timeout == datetime.timedelta(seconds=30 + 120)
 
-    @patch(KUB_OP_PATH.format("convert_config_file_to_dict"))
-    @patch("airflow.providers.cncf.kubernetes.operators.pod.BaseHook.get_connection")
+    @patch(KUB_OP_PATH.format("convert_config_file_to_dict"), autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.pod.BaseHook.get_connection", autospec=True)
     def test_invoke_defer_method_floors_defer_timeout_when_deadline_already_past(
         self, mocked_get_connection, mocked_convert_config
     ):
@@ -3664,11 +3812,11 @@ class TestKubernetesPodOperatorAsync:
             deferrable=True,
             execution_timeout=execution_timeout,
         )
-        k.pod = MagicMock()
+        k.pod = MagicMock(spec=k8s.V1Pod())
         k.pod.metadata.name = TEST_NAME
         k.pod.metadata.namespace = TEST_NAMESPACE
 
-        ti_mock = MagicMock()
+        ti_mock = MagicMock(spec=["start_date"])
         ti_start = datetime.datetime(2026, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
         ti_mock.start_date = ti_start
         context = {"ti": ti_mock}
@@ -3677,15 +3825,19 @@ class TestKubernetesPodOperatorAsync:
         # so remaining is negative; floor + 60s default buffer = 60s.
         with (
             time_machine.travel(ti_start + datetime.timedelta(seconds=600), tick=False),
-            patch(f"{TRIGGER_CLASS}.define_pod_container_state", return_value=ContainerState.RUNNING),
+            patch(
+                f"{TRIGGER_CLASS}.define_pod_container_state",
+                return_value=ContainerState.RUNNING,
+                autospec=True,
+            ),
             pytest.raises(TaskDeferred) as exc,
         ):
             k.invoke_defer_method(context=context)
 
         assert exc.value.timeout == datetime.timedelta(seconds=60)
 
-    @patch(KUB_OP_PATH.format("convert_config_file_to_dict"))
-    @patch("airflow.providers.cncf.kubernetes.operators.pod.BaseHook.get_connection")
+    @patch(KUB_OP_PATH.format("convert_config_file_to_dict"), autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.pod.BaseHook.get_connection", autospec=True)
     def test_invoke_defer_method_passes_no_deadline_when_execution_timeout_not_set(
         self, mocked_get_connection, mocked_convert_config
     ):
@@ -3705,16 +3857,20 @@ class TestKubernetesPodOperatorAsync:
             in_cluster=True,
             deferrable=True,
         )
-        k.pod = MagicMock()
+        k.pod = MagicMock(spec=k8s.V1Pod())
         k.pod.metadata.name = TEST_NAME
         k.pod.metadata.namespace = TEST_NAMESPACE
 
-        ti_mock = MagicMock()
+        ti_mock = MagicMock(spec=["start_date"])
         ti_mock.start_date = datetime.datetime(2026, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
         context = {"ti": ti_mock}
 
         with (
-            patch(f"{TRIGGER_CLASS}.define_pod_container_state", return_value=ContainerState.RUNNING),
+            patch(
+                f"{TRIGGER_CLASS}.define_pod_container_state",
+                return_value=ContainerState.RUNNING,
+                autospec=True,
+            ),
             pytest.raises(TaskDeferred) as exc,
         ):
             k.invoke_defer_method(context=context)
@@ -3742,11 +3898,21 @@ class TestKubernetesPodOperatorAsync:
             ({"skip_on_exit_code": (100,)}, 101, AirflowException, "Failed", "error"),
         ],
     )
-    @patch(KUB_OP_PATH.format("pod_manager"))
-    @patch(HOOK_CLASS)
+    @patch(
+        KUB_OP_PATH.format("pod_manager"),
+        new_callable=lambda: MagicMock(spec=["await_pod_completion", "read_pod"]),
+    )
+    @patch(
+        KUB_OP_PATH.format("client"),
+        new_callable=lambda: MagicMock(
+            spec=["delete_namespaced_pod", "read_namespaced_pod", "read_namespaced_pod_log"]
+        ),
+    )
+    @patch(HOOK_CLASS, autospec=True)
     def test_async_create_pod_with_skip_on_exit_code_should_skip(
         self,
         mocked_hook,
+        mocked_client,
         mock_manager,
         kwargs,
         actual_exit_code,
@@ -3771,20 +3937,20 @@ class TestKubernetesPodOperatorAsync:
             **kwargs,
         )
 
-        base_container = MagicMock()
+        base_container = MagicMock(spec=["name", "state"])
         base_container.name = k.base_container_name
         base_container.state.terminated.exit_code = actual_exit_code
-        sidecar_container = MagicMock()
+        sidecar_container = MagicMock(spec=["name", "state"])
         sidecar_container.name = "airflow-xcom-sidecar"
         sidecar_container.state.terminated.exit_code = 0
-        remote_pod = MagicMock()
+        remote_pod = MagicMock(spec=k8s.V1Pod())
         remote_pod.status.phase = pod_status
         remote_pod.status.container_statuses = [base_container, sidecar_container]
         mocked_hook.return_value.get_pod.return_value = remote_pod
         mock_manager.await_pod_completion.return_value = remote_pod
 
         context = {
-            "ti": MagicMock(),
+            "ti": MagicMock(spec=["xcom_push"]),
         }
         event = {
             "status": event_status,
@@ -3800,15 +3966,19 @@ class TestKubernetesPodOperatorAsync:
             k.trigger_reentry(context=context, event=event)
 
     @pytest.mark.parametrize("do_xcom_push", [True, False])
-    @patch(KUB_OP_PATH.format("post_complete_action"))
-    @patch(KUB_OP_PATH.format("extract_xcom"))
-    @patch(POD_MANAGER_CLASS)
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+    @patch(KUB_OP_PATH.format("extract_xcom"), autospec=True)
+    @patch(
+        POD_MANAGER_CLASS,
+        new_callable=pod_manager_mock_factory,
+    )
+    @patch(HOOK_CLASS, autospec=True)
     def test_async_create_pod_xcom_push_should_execute_successfully(
         self, mocked_hook, mock_manager, mocked_extract, post_complete_action, do_xcom_push
     ):
-        mocked_hook.return_value.get_pod.return_value = MagicMock()
-        mock_manager.return_value.await_pod_completion.return_value = MagicMock()
+        mocked_hook.return_value.core_v1_client = MagicMock(spec=CORE_V1_API_SPEC)
+        mocked_hook.return_value.get_pod.return_value = MagicMock(spec=k8s.V1Pod())
+        mock_manager.return_value.await_pod_completion.return_value = MagicMock(spec=k8s.V1Pod())
         k = KubernetesPodOperator(
             task_id="task",
             do_xcom_push=do_xcom_push,
@@ -3817,7 +3987,7 @@ class TestKubernetesPodOperatorAsync:
         )
 
         context = create_context(k)
-        context["ti"] = MagicMock()
+        context["ti"] = MagicMock(spec=["xcom_push"])
         k.trigger_reentry(
             context=context,
             event={
@@ -3842,7 +4012,7 @@ class TestKubernetesPodOperatorAsync:
             deferrable=True,
         )
         pod = k.build_pod_request_obj(create_context(k))
-        assert pod.spec.containers[1].image == "alpine:3.25.0"
+        assert pod.spec.containers[1].image == "alpine:3.25.1"
 
     def test_async_xcom_sidecar_container_resources_default_should_execute_successfully(self):
         k = KubernetesPodOperator(
@@ -3860,15 +4030,19 @@ class TestKubernetesPodOperatorAsync:
         )
 
     @pytest.mark.parametrize("get_logs", [True, False])
-    @patch(KUB_OP_PATH.format("post_complete_action"))
-    @patch(KUB_OP_PATH.format("_write_logs"))
-    @patch(POD_MANAGER_CLASS)
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+    @patch(KUB_OP_PATH.format("_write_logs"), autospec=True)
+    @patch(
+        POD_MANAGER_CLASS,
+        new_callable=pod_manager_mock_factory,
+    )
+    @patch(HOOK_CLASS, autospec=True)
     def test_async_get_logs_should_execute_successfully(
         self, mocked_hook, mock_manager, mocked_write_logs, post_complete_action, get_logs
     ):
-        mocked_hook.return_value.get_pod.return_value = MagicMock()
-        mock_manager.return_value.await_pod_completion.return_value = MagicMock()
+        mocked_hook.return_value.core_v1_client = MagicMock(spec=CORE_V1_API_SPEC)
+        mocked_hook.return_value.get_pod.return_value = MagicMock(spec=k8s.V1Pod())
+        mock_manager.return_value.await_pod_completion.return_value = MagicMock(spec=k8s.V1Pod())
         k = KubernetesPodOperator(
             task_id="task",
             get_logs=get_logs,
@@ -3876,7 +4050,7 @@ class TestKubernetesPodOperatorAsync:
         )
 
         context = create_context(k)
-        context["ti"] = MagicMock()
+        context["ti"] = MagicMock(spec=["xcom_push"])
         k.trigger_reentry(
             context=context,
             event={
@@ -3894,11 +4068,19 @@ class TestKubernetesPodOperatorAsync:
             mocked_write_logs.assert_not_called()
 
     @pytest.mark.parametrize("get_logs", [True, False])
-    @patch(KUB_OP_PATH.format("post_complete_action"))
-    @patch(KUB_OP_PATH.format("client"))
-    @patch(KUB_OP_PATH.format("extract_xcom"))
-    @patch(HOOK_CLASS)
-    @patch(KUB_OP_PATH.format("pod_manager"))
+    @patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+    @patch(
+        KUB_OP_PATH.format("client"),
+        new_callable=lambda: MagicMock(
+            spec=["delete_namespaced_pod", "read_namespaced_pod", "read_namespaced_pod_log"]
+        ),
+    )
+    @patch(KUB_OP_PATH.format("extract_xcom"), autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
+    @patch(
+        KUB_OP_PATH.format("pod_manager"),
+        new_callable=lambda: MagicMock(spec=["await_pod_completion", "read_pod"]),
+    )
     def test_async_write_logs_should_execute_successfully(
         self,
         mock_manager,
@@ -3936,11 +4118,19 @@ class TestKubernetesPodOperatorAsync:
             # When get_logs=False, _write_logs should not be called, so client.read_namespaced_pod_log should not be called
             mocked_client.read_namespaced_pod_log.assert_not_called()
 
-    @patch(KUB_OP_PATH.format("post_complete_action"))
-    @patch(KUB_OP_PATH.format("client"))
-    @patch(KUB_OP_PATH.format("extract_xcom"))
-    @patch(HOOK_CLASS)
-    @patch(KUB_OP_PATH.format("pod_manager"))
+    @patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+    @patch(
+        KUB_OP_PATH.format("client"),
+        new_callable=lambda: MagicMock(
+            spec=["delete_namespaced_pod", "read_namespaced_pod", "read_namespaced_pod_log"]
+        ),
+    )
+    @patch(KUB_OP_PATH.format("extract_xcom"), autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
+    @patch(
+        KUB_OP_PATH.format("pod_manager"),
+        new_callable=lambda: MagicMock(spec=["await_pod_completion", "read_pod"]),
+    )
     def test_async_write_logs_handler_api_exception(
         self, mock_manager, mocked_hook, mock_extract_xcom, mocked_client, post_complete_action
     ):
@@ -3960,10 +4150,18 @@ class TestKubernetesPodOperatorAsync:
         self.run_pod_async(k)
         post_complete_action.assert_not_called()
 
-    @patch(KUB_OP_PATH.format("post_complete_action"))
-    @patch(KUB_OP_PATH.format("client"))
-    @patch(HOOK_CLASS)
-    @patch(KUB_OP_PATH.format("pod_manager"))
+    @patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+    @patch(
+        KUB_OP_PATH.format("client"),
+        new_callable=lambda: MagicMock(
+            spec=["delete_namespaced_pod", "read_namespaced_pod", "read_namespaced_pod_log"]
+        ),
+    )
+    @patch(HOOK_CLASS, autospec=True)
+    @patch(
+        KUB_OP_PATH.format("pod_manager"),
+        new_callable=lambda: MagicMock(spec=["await_pod_completion", "read_pod"]),
+    )
     def test_write_logs_retries_on_api_exception(
         self, mock_manager, mocked_hook, mocked_client, post_complete_action
     ):
@@ -3990,10 +4188,18 @@ class TestKubernetesPodOperatorAsync:
         assert mocked_client.read_namespaced_pod_log.call_count == 2
         post_complete_action.assert_called_once()
 
-    @patch(KUB_OP_PATH.format("post_complete_action"))
-    @patch(KUB_OP_PATH.format("client"))
-    @patch(HOOK_CLASS)
-    @patch(KUB_OP_PATH.format("pod_manager"))
+    @patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+    @patch(
+        KUB_OP_PATH.format("client"),
+        new_callable=lambda: MagicMock(
+            spec=["delete_namespaced_pod", "read_namespaced_pod", "read_namespaced_pod_log"]
+        ),
+    )
+    @patch(HOOK_CLASS, autospec=True)
+    @patch(
+        KUB_OP_PATH.format("pod_manager"),
+        new_callable=lambda: MagicMock(spec=["await_pod_completion", "read_pod"]),
+    )
     def test_write_logs_gives_up_after_max_retries(
         self, mock_manager, mocked_hook, mocked_client, post_complete_action, caplog
     ):
@@ -4019,8 +4225,13 @@ class TestKubernetesPodOperatorAsync:
         post_complete_action.assert_called_once()
         assert "Reading of logs interrupted with error" in caplog.text
 
-    @time_machine.travel("2026-01-01 00:00:00", tick=False)
-    @patch(KUB_OP_PATH.format("client"))
+    @time_machine.travel("2026-01-01T00:00:00+00:00", tick=False)
+    @patch(
+        KUB_OP_PATH.format("client"),
+        new_callable=lambda: MagicMock(
+            spec=["delete_namespaced_pod", "read_namespaced_pod", "read_namespaced_pod_log"]
+        ),
+    )
     def test_write_logs_with_valid_since_time(self, mocked_client):
         """Test that since_seconds is calculated correctly when since_time is a valid datetime."""
         pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name=TEST_NAME, namespace=TEST_NAMESPACE))
@@ -4032,13 +4243,18 @@ class TestKubernetesPodOperatorAsync:
         _, call_kwargs = mocked_client.read_namespaced_pod_log.call_args
         assert call_kwargs["since_seconds"] == 30
 
-    @patch(KUB_OP_PATH.format("client"))
+    @patch(
+        KUB_OP_PATH.format("client"),
+        new_callable=lambda: MagicMock(
+            spec=["delete_namespaced_pod", "read_namespaced_pod", "read_namespaced_pod_log"]
+        ),
+    )
     def test_write_logs_with_invalid_since_time_falls_back_to_none(self, mocked_client):
         """Test that an invalid since_time is caught, warns, and since_seconds is passed as None."""
         pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name=TEST_NAME, namespace=TEST_NAMESPACE))
         k = KubernetesPodOperator(task_id="task", get_logs=True)
 
-        with patch.object(k.log, "warning") as mock_warning:
+        with patch.object(k.log, "warning", autospec=True) as mock_warning:
             k._write_logs(pod, since_time="not-a-datetime")
 
         _, call_kwargs = mocked_client.read_namespaced_pod_log.call_args
@@ -4048,14 +4264,19 @@ class TestKubernetesPodOperatorAsync:
             "not-a-datetime",
         )
 
-    @time_machine.travel("2026-01-01 00:00:00", tick=False)
-    @patch(KUB_OP_PATH.format("client"))
+    @time_machine.travel("2026-01-01T00:00:00+00:00", tick=False)
+    @patch(
+        KUB_OP_PATH.format("client"),
+        new_callable=lambda: MagicMock(
+            spec=["delete_namespaced_pod", "read_namespaced_pod", "read_namespaced_pod_log"]
+        ),
+    )
     def test_write_logs_with_string_since_time_converts_to_datetime(self, mocked_client):
         """Test that a valid ISO string since_time is converted to datetime and since_seconds is calculated."""
         pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name=TEST_NAME, namespace=TEST_NAMESPACE))
         since_time = "2025-12-31T23:59:30Z"
         k = KubernetesPodOperator(task_id="task", get_logs=True)
-        with patch.object(k.log, "warning") as mock_warning:
+        with patch.object(k.log, "warning", autospec=True) as mock_warning:
             k._write_logs(pod, since_time=since_time)
         _, call_kwargs = mocked_client.read_namespaced_pod_log.call_args
         assert call_kwargs["since_seconds"] == 30
@@ -4075,26 +4296,27 @@ class TestKubernetesPodOperatorAsync:
         with pytest.raises(AirflowException, match=expect_match):
             k.cleanup(pod, pod)
 
-    @patch(KUB_OP_PATH.format("_write_logs"))
-    @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup")
-    @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.find_pod")
-    @patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.fetch_container_logs")
-    def test_get_logs_not_running(self, fetch_container_logs, find_pod, cleanup, mock_write_log):
-        pod = MagicMock()
-        find_pod.return_value = pod
+    @patch(KUB_OP_PATH.format("_write_logs"), autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup", autospec=True)
+    @patch(
+        "airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.fetch_container_logs", autospec=True
+    )
+    def test_get_logs_not_running(self, fetch_container_logs, cleanup, mock_write_log):
+        pod = MagicMock(spec=k8s.V1Pod())
+        self.await_pod_get.return_value = pod
         op = KubernetesPodOperator(task_id="test_task", name="test-pod", get_logs=True)
         fetch_container_logs.return_value = PodLoggingStatus(False, None)
         op.trigger_reentry(
             create_context(op), event={"name": TEST_NAME, "namespace": TEST_NAMESPACE, "status": "success"}
         )
-        fetch_container_logs.is_called_with(pod, "base")
+        mock_write_log.assert_called_once_with(op, pod, follow=True, since_time=None)
 
-    @patch(KUB_OP_PATH.format("_write_logs"))
-    @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup")
-    @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.find_pod")
+    @patch(KUB_OP_PATH.format("_write_logs"), autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup", autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.find_pod", autospec=True)
     def test_trigger_error(self, find_pod, cleanup, mock_write_log):
         """Assert that trigger_reentry raise exception in case of error"""
-        find_pod.return_value = MagicMock()
+        find_pod.return_value = MagicMock(spec=k8s.V1Pod())
         op = KubernetesPodOperator(task_id="test_task", name="test-pod", get_logs=True)
         context = create_context(op)
         with pytest.raises(AirflowException):
@@ -4108,19 +4330,21 @@ class TestKubernetesPodOperatorAsync:
                 },
             )
 
-    @patch(KUB_OP_PATH.format("invoke_defer_method"))
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("invoke_defer_method"), autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
     def test_redefer_when_pod_still_running(self, mocked_hook, mock_invoke_defer):
         """When trigger returns error but pod container is still running, re-defer the task."""
-        mock_invoke_defer.side_effect = TaskDeferred(trigger=MagicMock(), method_name="trigger_reentry")
+        mock_invoke_defer.side_effect = TaskDeferred(
+            trigger=MagicMock(spec=KubernetesPodTrigger), method_name="trigger_reentry"
+        )
 
-        base_container = MagicMock()
+        base_container = MagicMock(spec=["name", "state"])
         base_container.name = "base"
-        base_container.state.running = MagicMock()
+        base_container.state.running = MagicMock(spec=[])
         base_container.state.terminated = None
         base_container.state.waiting = None
 
-        remote_pod = MagicMock()
+        remote_pod = MagicMock(spec=k8s.V1Pod())
         remote_pod.status.phase = "Running"
         remote_pod.status.container_statuses = [base_container]
         mocked_hook.return_value.get_pod.return_value = remote_pod
@@ -4140,8 +4364,8 @@ class TestKubernetesPodOperatorAsync:
         mock_invoke_defer.assert_called_once()
         assert op.trigger_kwargs["_redefer_count"] == 1
 
-    @patch(KUB_OP_PATH.format("invoke_defer_method"))
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("invoke_defer_method"), autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
     def test_on_operator_resuming_fires_before_redefer(self, mocked_hook, mock_invoke_defer):
         """The resuming callback fires on re-entries that defer again, not only terminal ones."""
         from airflow.providers.cncf.kubernetes.callbacks import ExecutionMode
@@ -4153,15 +4377,17 @@ class TestKubernetesPodOperatorAsync:
 
         MockWrapper.reset()
         mock_callbacks = MockWrapper.mock_callbacks
-        mock_invoke_defer.side_effect = TaskDeferred(trigger=MagicMock(), method_name="trigger_reentry")
+        mock_invoke_defer.side_effect = TaskDeferred(
+            trigger=MagicMock(spec=KubernetesPodTrigger), method_name="trigger_reentry"
+        )
 
-        base_container = MagicMock()
+        base_container = MagicMock(spec=["name", "state"])
         base_container.name = "base"
-        base_container.state.running = MagicMock()
+        base_container.state.running = MagicMock(spec=[])
         base_container.state.terminated = None
         base_container.state.waiting = None
 
-        remote_pod = MagicMock()
+        remote_pod = MagicMock(spec=k8s.V1Pod())
         remote_pod.status.phase = "Running"
         remote_pod.status.container_statuses = [base_container]
         mocked_hook.return_value.get_pod.return_value = remote_pod
@@ -4196,13 +4422,15 @@ class TestKubernetesPodOperatorAsync:
         mock_callbacks.on_pod_completion.assert_not_called()
         mock_callbacks.on_pod_cleanup.assert_not_called()
 
-    @patch(KUB_OP_PATH.format("invoke_defer_method"))
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("invoke_defer_method"), autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
     def test_redefer_when_pod_pending(self, mocked_hook, mock_invoke_defer):
         """When trigger returns error but pod is still Pending (no container status yet), re-defer."""
-        mock_invoke_defer.side_effect = TaskDeferred(trigger=MagicMock(), method_name="trigger_reentry")
+        mock_invoke_defer.side_effect = TaskDeferred(
+            trigger=MagicMock(spec=KubernetesPodTrigger), method_name="trigger_reentry"
+        )
 
-        remote_pod = MagicMock()
+        remote_pod = MagicMock(spec=k8s.V1Pod())
         remote_pod.status.phase = "Pending"
         remote_pod.status.container_statuses = None
         remote_pod.status.init_container_statuses = None
@@ -4222,21 +4450,23 @@ class TestKubernetesPodOperatorAsync:
 
         mock_invoke_defer.assert_called_once()
 
-    @patch(KUB_OP_PATH.format("invoke_defer_method"))
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("invoke_defer_method"), autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
     def test_redefer_when_pod_waiting(self, mocked_hook, mock_invoke_defer):
         """When trigger returns error but container is in waiting state, re-defer."""
-        mock_invoke_defer.side_effect = TaskDeferred(trigger=MagicMock(), method_name="trigger_reentry")
+        mock_invoke_defer.side_effect = TaskDeferred(
+            trigger=MagicMock(spec=KubernetesPodTrigger), method_name="trigger_reentry"
+        )
 
-        base_container = MagicMock()
+        base_container = MagicMock(spec=["name", "state"])
         base_container.name = "base"
         base_container.state.running = None
         base_container.state.terminated = None
-        base_container.state.waiting = MagicMock()
+        base_container.state.waiting = MagicMock(spec=["reason", "message"])
         base_container.state.waiting.reason = "ContainerCreating"
         base_container.state.waiting.message = None
 
-        remote_pod = MagicMock()
+        remote_pod = MagicMock(spec=k8s.V1Pod())
         remote_pod.status.phase = "Pending"
         remote_pod.status.container_statuses = [base_container]
         remote_pod.status.init_container_statuses = None
@@ -4256,19 +4486,20 @@ class TestKubernetesPodOperatorAsync:
 
         mock_invoke_defer.assert_called_once()
 
-    @patch(KUB_OP_PATH.format("invoke_defer_method"))
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("invoke_defer_method"), autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
     def test_no_redefer_when_detect_pod_terminate_early_issues(self, mocked_hook, mock_invoke_defer):
         """When pod has fatal image pull error, do not re-defer even if container is waiting."""
-        base_container = MagicMock()
+        mocked_hook.return_value.core_v1_client = MagicMock(spec=CORE_V1_API_SPEC)
+        base_container = MagicMock(spec=["name", "state"])
         base_container.name = "base"
         base_container.state.running = None
         base_container.state.terminated = None
-        base_container.state.waiting = MagicMock()
+        base_container.state.waiting = MagicMock(spec=["reason", "message"])
         base_container.state.waiting.reason = "InvalidImageName"
         base_container.state.waiting.message = "invalid image"
 
-        remote_pod = MagicMock()
+        remote_pod = MagicMock(spec=k8s.V1Pod())
         remote_pod.status.phase = "Pending"
         remote_pod.status.container_statuses = [base_container]
         remote_pod.status.init_container_statuses = None
@@ -4288,17 +4519,18 @@ class TestKubernetesPodOperatorAsync:
 
         mock_invoke_defer.assert_not_called()
 
-    @patch(KUB_OP_PATH.format("invoke_defer_method"))
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("invoke_defer_method"), autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
     def test_no_redefer_when_max_attempts_exceeded(self, mocked_hook, mock_invoke_defer):
         """When re-defer attempts are exhausted, fail the task instead of re-deferring."""
-        base_container = MagicMock()
+        mocked_hook.return_value.core_v1_client = MagicMock(spec=CORE_V1_API_SPEC)
+        base_container = MagicMock(spec=["name", "state"])
         base_container.name = "base"
-        base_container.state.running = MagicMock()
+        base_container.state.running = MagicMock(spec=[])
         base_container.state.terminated = None
         base_container.state.waiting = None
 
-        remote_pod = MagicMock()
+        remote_pod = MagicMock(spec=k8s.V1Pod())
         remote_pod.status.phase = "Running"
         remote_pod.status.container_statuses = [base_container]
         mocked_hook.return_value.get_pod.return_value = remote_pod
@@ -4318,19 +4550,21 @@ class TestKubernetesPodOperatorAsync:
 
         mock_invoke_defer.assert_not_called()
 
-    @patch(KUB_OP_PATH.format("invoke_defer_method"))
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("invoke_defer_method"), autospec=True)
+    @patch(HOOK_CLASS, autospec=True)
     def test_redefer_increments_count(self, mocked_hook, mock_invoke_defer):
         """Re-defer count is incremented in trigger_kwargs for each re-defer."""
-        mock_invoke_defer.side_effect = TaskDeferred(trigger=MagicMock(), method_name="trigger_reentry")
+        mock_invoke_defer.side_effect = TaskDeferred(
+            trigger=MagicMock(spec=KubernetesPodTrigger), method_name="trigger_reentry"
+        )
 
-        base_container = MagicMock()
+        base_container = MagicMock(spec=["name", "state"])
         base_container.name = "base"
-        base_container.state.running = MagicMock()
+        base_container.state.running = MagicMock(spec=[])
         base_container.state.terminated = None
         base_container.state.waiting = None
 
-        remote_pod = MagicMock()
+        remote_pod = MagicMock(spec=k8s.V1Pod())
         remote_pod.status.phase = "Running"
         remote_pod.status.container_statuses = [base_container]
         mocked_hook.return_value.get_pod.return_value = remote_pod
@@ -4351,21 +4585,24 @@ class TestKubernetesPodOperatorAsync:
         assert op.trigger_kwargs["_redefer_count"] == 3
         mock_invoke_defer.assert_called_once()
 
-    @patch(KUB_OP_PATH.format("post_complete_action"))
-    @patch(KUB_OP_PATH.format("pod_manager"))
-    @patch(HOOK_CLASS)
+    @patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+    @patch(
+        KUB_OP_PATH.format("pod_manager"),
+        new_callable=lambda: MagicMock(spec=["await_pod_completion", "read_pod"]),
+    )
+    @patch(HOOK_CLASS, autospec=True)
     def test_error_event_treated_as_success_when_container_succeeded(
         self, mocked_hook, mock_manager, mock_post_complete
     ):
         """When trigger emits error but container actually exited 0, treat as success."""
-        base_container = MagicMock()
+        base_container = MagicMock(spec=["name", "state"])
         base_container.name = "base"
-        base_container.state.terminated = MagicMock()
+        base_container.state.terminated = MagicMock(spec=["exit_code"])
         base_container.state.terminated.exit_code = 0
         base_container.state.running = None
         base_container.state.waiting = None
 
-        remote_pod = MagicMock()
+        remote_pod = MagicMock(spec=k8s.V1Pod())
         remote_pod.status.phase = "Succeeded"
         remote_pod.status.container_statuses = [base_container]
         remote_pod.status.init_container_statuses = None
@@ -4374,7 +4611,7 @@ class TestKubernetesPodOperatorAsync:
 
         op = KubernetesPodOperator(task_id="test_task", name="test-pod", deferrable=True, get_logs=False)
         context = create_context(op)
-        context["ti"] = MagicMock()
+        context["ti"] = MagicMock(spec=["xcom_push"])
         event = {
             "status": "error",
             "message": "API timeout",
@@ -4387,7 +4624,7 @@ class TestKubernetesPodOperatorAsync:
 
         mock_post_complete.assert_called_once()
 
-    @patch(HOOK_CLASS)
+    @patch(HOOK_CLASS, autospec=True)
     def test_execute_async_callbacks(self, mocked_hook):
         from airflow.providers.cncf.kubernetes.callbacks import ExecutionMode
 
@@ -4397,8 +4634,9 @@ class TestKubernetesPodOperatorAsync:
         )
 
         MockWrapper.reset()
+        mocked_hook.return_value.core_v1_client = MagicMock(spec=CORE_V1_API_SPEC)
         mock_callbacks = MockWrapper.mock_callbacks
-        remote_pod_mock = MagicMock()
+        remote_pod_mock = MagicMock(spec=k8s.V1Pod())
         remote_pod_mock.status.phase = "Succeeded"
         self.await_pod_mock.return_value = remote_pod_mock
         mocked_hook.return_value.get_pod.return_value = remote_pod_mock
@@ -4454,11 +4692,16 @@ class TestKubernetesPodOperatorAsync:
             "context": context,
         }
 
-    @patch(KUB_OP_PATH.format("client"))
-    @patch(KUB_OP_PATH.format("find_pod"))
-    @patch(KUB_OP_PATH.format("build_pod_request_obj"))
-    @patch(KUB_OP_PATH.format("get_or_create_pod"))
-    @patch(KUB_OP_PATH.format("trigger_reentry"))
+    @patch(
+        KUB_OP_PATH.format("client"),
+        new_callable=lambda: MagicMock(
+            spec=["delete_namespaced_pod", "read_namespaced_pod", "read_namespaced_pod_log"]
+        ),
+    )
+    @patch(KUB_OP_PATH.format("find_pod"), autospec=True)
+    @patch(KUB_OP_PATH.format("build_pod_request_obj"), autospec=True)
+    @patch(KUB_OP_PATH.format("get_or_create_pod"), autospec=True)
+    @patch(KUB_OP_PATH.format("trigger_reentry"), autospec=True)
     def test_skip_deferral_on_terminated_pod(
         self,
         mocked_trigger_reentry,
@@ -4497,20 +4740,23 @@ class TestKubernetesPodOperatorAsync:
         ]
 
         context = create_context(k)
-        ti_mock = MagicMock(**{"map_index": -1})
+        ti_mock = MagicMock(**{"map_index": -1}, spec=["map_index", "xcom_push"])
         context["ti"] = ti_mock
 
         k.execute(context)
         mocked_trigger_reentry.assert_called_once()
 
-    @patch(POD_MANAGER_CLASS)
-    @patch(HOOK_CLASS)
+    @patch(
+        POD_MANAGER_CLASS,
+        new_callable=pod_manager_mock_factory,
+    )
+    @patch(HOOK_CLASS, autospec=True)
     def test_async_trigger_reentry_returns_when_pod_gcd_on_success(self, mocked_hook, mock_manager):
         """Pod GC'd between trigger firing and reentry should not fail a successful task (no XCom)."""
         mocked_hook.return_value.get_pod.side_effect = ApiException(status=404, reason="Not Found")
         k = KubernetesPodOperator(task_id="task", deferrable=True, do_xcom_push=False)
         context = create_context(k)
-        context["ti"] = MagicMock(spec=TaskInstance)
+        context["ti"] = MagicMock(spec=["xcom_push"])
 
         # Should return cleanly without raising
         result = k.trigger_reentry(
@@ -4527,8 +4773,11 @@ class TestKubernetesPodOperatorAsync:
         # await_pod_completion in _clean must not be called with self.pod=None
         mock_manager.return_value.await_pod_completion.assert_not_called()
 
-    @patch(POD_MANAGER_CLASS)
-    @patch(HOOK_CLASS)
+    @patch(
+        POD_MANAGER_CLASS,
+        new_callable=pod_manager_mock_factory,
+    )
+    @patch(HOOK_CLASS, autospec=True)
     def test_async_trigger_reentry_raises_pod_not_found_on_success_when_xcom_push(
         self, mocked_hook, mock_manager
     ):
@@ -4541,7 +4790,7 @@ class TestKubernetesPodOperatorAsync:
         mocked_hook.return_value.get_pod.side_effect = ApiException(status=404, reason="Not Found")
         k = KubernetesPodOperator(task_id="task", deferrable=True, do_xcom_push=True)
         context = create_context(k)
-        context["ti"] = MagicMock(spec=TaskInstance)
+        context["ti"] = MagicMock(spec=["xcom_push"])
 
         with pytest.raises(PodNotFoundException, match="not found after resuming from deferral"):
             k.trigger_reentry(
@@ -4554,14 +4803,17 @@ class TestKubernetesPodOperatorAsync:
                 },
             )
 
-    @patch(POD_MANAGER_CLASS)
-    @patch(HOOK_CLASS)
+    @patch(
+        POD_MANAGER_CLASS,
+        new_callable=pod_manager_mock_factory,
+    )
+    @patch(HOOK_CLASS, autospec=True)
     def test_async_trigger_reentry_raises_pod_not_found_on_failure(self, mocked_hook, mock_manager):
         """Pod GC'd before reentry on a failed event surfaces as PodNotFoundException."""
         mocked_hook.return_value.get_pod.side_effect = ApiException(status=404, reason="Not Found")
         k = KubernetesPodOperator(task_id="task", deferrable=True)
         context = create_context(k)
-        context["ti"] = MagicMock()
+        context["ti"] = MagicMock(spec=["xcom_push"])
 
         with pytest.raises(PodNotFoundException):
             k.trigger_reentry(
@@ -4574,14 +4826,17 @@ class TestKubernetesPodOperatorAsync:
                 },
             )
 
-    @patch(POD_MANAGER_CLASS)
-    @patch(HOOK_CLASS)
+    @patch(
+        POD_MANAGER_CLASS,
+        new_callable=pod_manager_mock_factory,
+    )
+    @patch(HOOK_CLASS, autospec=True)
     def test_async_trigger_reentry_propagates_non_404_api_exception(self, mocked_hook, mock_manager):
         """Non-404 ApiException from get_pod should propagate unchanged."""
         mocked_hook.return_value.get_pod.side_effect = ApiException(status=500, reason="Server Error")
         k = KubernetesPodOperator(task_id="task", deferrable=True)
         context = create_context(k)
-        context["ti"] = MagicMock()
+        context["ti"] = MagicMock(spec=["xcom_push"])
 
         with pytest.raises(ApiException) as exc_info:
             k.trigger_reentry(
@@ -4597,15 +4852,23 @@ class TestKubernetesPodOperatorAsync:
 
 
 @pytest.mark.parametrize("do_xcom_push", [True, False])
-@patch(KUB_OP_PATH.format("extract_xcom"))
-@patch(KUB_OP_PATH.format("post_complete_action"))
-@patch(HOOK_CLASS)
+@patch(KUB_OP_PATH.format("extract_xcom"), autospec=True)
+@patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+@patch(HOOK_CLASS, autospec=True)
 def test_async_kpo_wait_termination_before_cleanup_on_success(
     mocked_hook, post_complete_action, mock_extract_xcom, do_xcom_push
 ):
-    metadata = {"metadata.name": TEST_NAME, "metadata.namespace": TEST_NAMESPACE}
-    running_state = mock.MagicMock(**metadata, **{"status.phase": "Running"})
-    succeeded_state = mock.MagicMock(**metadata, **{"status.phase": "Succeeded"})
+    running_state = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name=TEST_NAME, namespace=TEST_NAMESPACE),
+        status=k8s.V1PodStatus(phase="Running"),
+        spec=k8s.V1PodSpec(containers=[]),
+    )
+    succeeded_state = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name=TEST_NAME, namespace=TEST_NAMESPACE),
+        status=k8s.V1PodStatus(phase="Succeeded"),
+        spec=k8s.V1PodSpec(containers=[]),
+    )
+    mocked_hook.return_value.core_v1_client = MagicMock(spec=CORE_V1_API_SPEC)
     mocked_hook.return_value.get_pod.return_value = running_state
     read_pod_mock = mocked_hook.return_value.core_v1_client.read_namespaced_pod
     read_pod_mock.side_effect = [
@@ -4623,7 +4886,7 @@ def test_async_kpo_wait_termination_before_cleanup_on_success(
 
     k = KubernetesPodOperator(task_id="task", deferrable=True, do_xcom_push=do_xcom_push)
     context = create_context(k)
-    context["ti"].xcom_push = MagicMock()
+    context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
     result = k.trigger_reentry(context, success_event)
 
@@ -4647,15 +4910,23 @@ def test_async_kpo_wait_termination_before_cleanup_on_success(
 
 
 @pytest.mark.parametrize("do_xcom_push", [True, False])
-@patch(KUB_OP_PATH.format("extract_xcom"))
-@patch(KUB_OP_PATH.format("post_complete_action"))
-@patch(HOOK_CLASS)
+@patch(KUB_OP_PATH.format("extract_xcom"), autospec=True)
+@patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+@patch(HOOK_CLASS, autospec=True)
 def test_async_kpo_wait_termination_before_cleanup_on_failure(
     mocked_hook, post_complete_action, mock_extract_xcom, do_xcom_push
 ):
-    metadata = {"metadata.name": TEST_NAME, "metadata.namespace": TEST_NAMESPACE}
-    running_state = mock.MagicMock(**metadata, **{"status.phase": "Running"})
-    failed_state = mock.MagicMock(**metadata, **{"status.phase": "Failed"})
+    running_state = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name=TEST_NAME, namespace=TEST_NAMESPACE),
+        status=k8s.V1PodStatus(phase="Running"),
+        spec=k8s.V1PodSpec(containers=[]),
+    )
+    failed_state = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name=TEST_NAME, namespace=TEST_NAMESPACE),
+        status=k8s.V1PodStatus(phase="Failed"),
+        spec=k8s.V1PodSpec(containers=[]),
+    )
+    mocked_hook.return_value.core_v1_client = MagicMock(spec=CORE_V1_API_SPEC)
     mocked_hook.return_value.get_pod.return_value = running_state
     read_pod_mock = mocked_hook.return_value.core_v1_client.read_namespaced_pod
     read_pod_mock.side_effect = [
@@ -4664,7 +4935,7 @@ def test_async_kpo_wait_termination_before_cleanup_on_failure(
         failed_state,
     ]
 
-    ti_mock = MagicMock()
+    ti_mock = MagicMock(spec=["xcom_push"])
 
     success_event = {"status": "failed", "message": "error", "name": TEST_NAME, "namespace": TEST_NAMESPACE}
 
@@ -4694,9 +4965,9 @@ def test_async_kpo_wait_termination_before_cleanup_on_failure(
     post_complete_action.assert_called_once()
 
 
-@patch(KUB_OP_PATH.format("extract_xcom"))
-@patch(KUB_OP_PATH.format("post_complete_action"))
-@patch(HOOK_CLASS)
+@patch(KUB_OP_PATH.format("extract_xcom"), autospec=True)
+@patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+@patch(HOOK_CLASS, autospec=True)
 def test_async_trigger_reentry_returns_sidecar_output_for_multiple_outputs(
     mocked_hook, post_complete_action, mock_extract_xcom
 ):
@@ -4704,8 +4975,12 @@ def test_async_trigger_reentry_returns_sidecar_output_for_multiple_outputs(
     sidecar dict and does not push ``return_value`` itself — the task runner's
     ``_push_xcom_if_needed`` handles both the ``return_value`` push and the per-key fan-out.
     """
-    metadata = {"metadata.name": TEST_NAME, "metadata.namespace": TEST_NAMESPACE}
-    succeeded_state = mock.MagicMock(**metadata, **{"status.phase": "Succeeded"})
+    succeeded_state = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name=TEST_NAME, namespace=TEST_NAMESPACE),
+        status=k8s.V1PodStatus(phase="Succeeded"),
+        spec=k8s.V1PodSpec(containers=[]),
+    )
+    mocked_hook.return_value.core_v1_client = MagicMock(spec=CORE_V1_API_SPEC)
     mocked_hook.return_value.get_pod.return_value = succeeded_state
     mocked_hook.return_value.core_v1_client.read_namespaced_pod.return_value = succeeded_state
 
@@ -4714,7 +4989,7 @@ def test_async_trigger_reentry_returns_sidecar_output_for_multiple_outputs(
 
     k = KubernetesPodOperator(task_id="task", deferrable=True, do_xcom_push=True, multiple_outputs=True)
     context = create_context(k)
-    context["ti"].xcom_push = MagicMock()
+    context["ti"].xcom_push = mock.create_autospec(context["ti"].xcom_push)
 
     success_event = {
         "status": "success",
@@ -4729,9 +5004,9 @@ def test_async_trigger_reentry_returns_sidecar_output_for_multiple_outputs(
     context["ti"].xcom_push.assert_not_called()
 
 
-@patch(KUB_OP_PATH.format("extract_xcom"))
-@patch(KUB_OP_PATH.format("post_complete_action"))
-@patch(HOOK_CLASS)
+@patch(KUB_OP_PATH.format("extract_xcom"), autospec=True)
+@patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+@patch(HOOK_CLASS, autospec=True)
 def test_async_trigger_reentry_failure_fans_out_for_multiple_outputs(
     mocked_hook, post_complete_action, mock_extract_xcom
 ):
@@ -4739,16 +5014,24 @@ def test_async_trigger_reentry_failure_fans_out_for_multiple_outputs(
     the partial sidecar dict out into per-key XComs before raising — matching the sync failure
     path so behaviour is consistent regardless of execution mode.
     """
-    metadata = {"metadata.name": TEST_NAME, "metadata.namespace": TEST_NAMESPACE}
-    failed_state = mock.MagicMock(**metadata, **{"status.phase": "Failed"})
+    failed_state = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name=TEST_NAME, namespace=TEST_NAMESPACE),
+        status=k8s.V1PodStatus(
+            phase="Failed",
+            container_statuses=[],
+            init_container_statuses=[],
+        ),
+        spec=k8s.V1PodSpec(containers=[]),
+    )
     mocked_hook.return_value.get_pod.return_value = failed_state
+    mocked_hook.return_value.core_v1_client = MagicMock(spec=CORE_V1_API_SPEC)
     mocked_hook.return_value.core_v1_client.read_namespaced_pod.return_value = failed_state
 
     sidecar_output = {"export_arn": "arn:aws:dynamodb:::export/x", "s3_uri": "s3://b/p"}
     mock_extract_xcom.return_value = sidecar_output
 
     k = KubernetesPodOperator(task_id="task", deferrable=True, do_xcom_push=True, multiple_outputs=True)
-    ti_mock = MagicMock()
+    ti_mock = MagicMock(spec=["xcom_push"])
     failure_event = {"status": "failed", "message": "error", "name": TEST_NAME, "namespace": TEST_NAMESPACE}
 
     with pytest.raises(AirflowException):
@@ -4767,14 +5050,25 @@ def test_default_container_logs():
     assert k.container_logs == "test-base-container"
 
 
-@patch(KUB_OP_PATH.format("post_complete_action"))
-@patch(HOOK_CLASS)
-@patch(KUB_OP_PATH.format("pod_manager"))
+@patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+@patch(HOOK_CLASS, autospec=True)
+@patch(
+    KUB_OP_PATH.format("pod_manager"),
+    new_callable=lambda: MagicMock(spec=["await_pod_completion", "read_pod"]),
+)
 def test_async_skip_kpo_wait_termination_with_timeout_event(mock_manager, mocked_hook, post_complete_action):
-    metadata = {"metadata.name": TEST_NAME, "metadata.namespace": TEST_NAMESPACE}
-    pending_state = mock.MagicMock(**metadata, **{"status.phase": "Pending"})
+    pending_state = k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(name=TEST_NAME, namespace=TEST_NAMESPACE),
+        status=k8s.V1PodStatus(
+            phase="Pending",
+            container_statuses=[],
+            init_container_statuses=[],
+        ),
+        spec=k8s.V1PodSpec(containers=[]),
+    )
+    mocked_hook.return_value.core_v1_client = MagicMock(spec=CORE_V1_API_SPEC)
     mocked_hook.return_value.get_pod.return_value = pending_state
-    ti_mock = MagicMock()
+    ti_mock = MagicMock(spec=["xcom_push"])
 
     event = {"status": "timeout", "message": "timeout", "name": TEST_NAME, "namespace": TEST_NAMESPACE}
 
@@ -4791,19 +5085,22 @@ def test_async_skip_kpo_wait_termination_with_timeout_event(mock_manager, mocked
     post_complete_action.assert_called_once()
 
 
-@patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.pod_manager")
-@patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.log")
+@patch(
+    "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.pod_manager",
+    new_callable=lambda: MagicMock(spec=["read_pod_events"]),
+)
+@patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.log", autospec=True)
 def test_read_pod_events(mock_log, mock_pod_manager):
     # Create a mock pod
     pod = V1Pod()
 
     # Create mock events
-    mock_event_normal = MagicMock()
+    mock_event_normal = MagicMock(spec=["type", "reason", "message"])
     mock_event_normal.type = PodEventType.NORMAL.value
     mock_event_normal.reason = "test-reason-normal"
     mock_event_normal.message = "test-message-normal"
 
-    mock_event_error = MagicMock()
+    mock_event_error = MagicMock(spec=["type", "reason", "message"])
     mock_event_error.type = PodEventType.WARNING.value
     mock_event_error.reason = "test-reason-error"
     mock_event_error.message = "test-message-error"

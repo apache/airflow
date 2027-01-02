@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -56,8 +57,8 @@ DESCRIBE_TUNING_STOPPING_RESPONSE = {
 
 
 class TestSageMakerTuningSensor:
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "describe_tuning_job")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_tuning_job", autospec=True)
     def test_sensor_with_failure(self, mock_describe_job, mock_client):
         mock_describe_job.side_effect = [DESCRIBE_TUNING_FAILED_RESPONSE]
         sensor = SageMakerTuningSensor(
@@ -65,11 +66,11 @@ class TestSageMakerTuningSensor:
         )
         with pytest.raises(AirflowException):
             sensor.execute(None)
-        mock_describe_job.assert_called_once_with("test_job_name")
+        mock_describe_job.assert_called_once_with(ANY, "test_job_name")
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "__init__")
-    @mock.patch.object(SageMakerHook, "describe_tuning_job")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "__init__", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_tuning_job", autospec=True)
     def test_sensor(self, mock_describe_job, hook_init, mock_client):
         hook_init.return_value = None
 
@@ -88,5 +89,5 @@ class TestSageMakerTuningSensor:
         assert mock_describe_job.call_count == 3
 
         # make sure the hook was initialized with the specific params
-        calls = [mock.call(aws_conn_id="aws_test", config=None, verify=None, region_name=None)]
+        calls = [mock.call(ANY, aws_conn_id="aws_test", config=None, verify=None, region_name=None)]
         hook_init.assert_has_calls(calls)

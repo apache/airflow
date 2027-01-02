@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import os
-from unittest.mock import Mock, PropertyMock, call, patch
+from unittest.mock import call, patch
 
 import pytest
 
@@ -51,17 +51,17 @@ class TestMsSqlToHiveTransfer:
     def teardown_method(self):
         self.cursor.execute(f"DROP TABLE {TEST_TABLE_ID}")
 
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.csv")
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.NamedTemporaryFile")
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.HiveCliHook")
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.csv", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.NamedTemporaryFile", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.HiveCliHook", autospec=True)
     def test_execute(self, mock_hive_hook, mock_tmp_file, mock_csv):
-        type(mock_tmp_file).name = PropertyMock(return_value="tmp_file")
-        mock_tmp_file.return_value.__enter__ = Mock(return_value=mock_tmp_file)
+        tmp_file = mock_tmp_file.return_value.__enter__.return_value
+        tmp_file.name = "tmp_file"
         mssql_to_hive_transfer = MsSqlToHiveOperator(**self.kwargs)
         mssql_to_hive_transfer.execute(context={})
 
         mock_tmp_file.assert_called_with(mode="w", encoding="utf-8")
-        mock_csv.writer.assert_called_once_with(mock_tmp_file, delimiter=mssql_to_hive_transfer.delimiter)
+        mock_csv.writer.assert_called_once_with(tmp_file, delimiter=mssql_to_hive_transfer.delimiter)
         mock_hive_hook.return_value.load_file.assert_has_calls(
             [
                 call(

@@ -25,6 +25,9 @@ from botocore.exceptions import ClientError
 from airflow.providers.amazon.aws.triggers.dynamodb import DynamoDBValueSensorTrigger
 from airflow.triggers.base import TriggerEvent
 
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 TEST_TABLE_NAME = "test-table"
 TEST_PK_NAME = "PK"
 TEST_PK_VALUE = "PKTest"
@@ -96,9 +99,10 @@ class TestDynamoDBValueSensorTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_success_when_value_matches(self, mock_async_conn):
-        client = AsyncMock()
+        client = mock.MagicMock(spec=get_client_class("dynamodb"))
+        client.get_item = AsyncMock(spec=["__call__"])
         mock_async_conn.return_value.__aenter__.return_value = client
         client.get_item.return_value = {
             "Item": {
@@ -117,11 +121,12 @@ class TestDynamoDBValueSensorTrigger:
         assert response == TriggerEvent({"status": "success"})
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep")
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn")
+    @mock.patch("asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_keeps_polling_until_value_matches(self, mock_async_conn, mock_sleep):
         mock_sleep.return_value = True
-        client = AsyncMock()
+        client = mock.MagicMock(spec=get_client_class("dynamodb"))
+        client.get_item = AsyncMock(spec=["__call__"])
         mock_async_conn.return_value.__aenter__.return_value = client
         client.get_item.side_effect = [
             {},  # item does not exist yet
@@ -137,12 +142,13 @@ class TestDynamoDBValueSensorTrigger:
         assert response == TriggerEvent({"status": "success"})
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep")
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn")
+    @mock.patch("asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_tolerates_client_error(self, mock_async_conn, mock_sleep):
         # Same tolerance as the sensor's poke: a ClientError means "not there yet", not failure.
         mock_sleep.return_value = True
-        client = AsyncMock()
+        client = mock.MagicMock(spec=get_client_class("dynamodb"))
+        client.get_item = AsyncMock(spec=["__call__"])
         mock_async_conn.return_value.__aenter__.return_value = client
         client.get_item.side_effect = [
             ClientError(
@@ -160,9 +166,10 @@ class TestDynamoDBValueSensorTrigger:
         assert response == TriggerEvent({"status": "success"})
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_success_with_multiple_expected_values(self, mock_async_conn):
-        client = AsyncMock()
+        client = mock.MagicMock(spec=get_client_class("dynamodb"))
+        client.get_item = AsyncMock(spec=["__call__"])
         mock_async_conn.return_value.__aenter__.return_value = client
         client.get_item.return_value = {
             "Item": {TEST_PK_NAME: {"S": TEST_PK_VALUE}, TEST_ATTRIBUTE_NAME: {"S": "Bar2"}}
@@ -173,3 +180,13 @@ class TestDynamoDBValueSensorTrigger:
         response = await generator.asend(None)
 
         assert response == TriggerEvent({"status": "success"})
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="AssetWatcher is only available in Airflow 3.0+")
+    def test_cannot_be_used_as_asset_watcher_trigger(self):
+        # Regression test for https://github.com/apache/airflow/issues/78935
+        from airflow.sdk.definitions.asset import AssetWatcher
+
+        trigger = _build_trigger()
+
+        with pytest.raises(ValueError, match="BaseEventTrigger"):
+            AssetWatcher(name="test-watcher", trigger=trigger)

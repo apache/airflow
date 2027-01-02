@@ -187,6 +187,7 @@ connection-types:
       - AWS Bedrock Mantle
       - Azure OpenAI
       - Cerebras
+      - Cloudflare Workers AI
       - Cohere
       - Crusoe
       - DeepSeek
@@ -624,6 +625,7 @@ toolsets:
   - integration-name: Common AI
     python-modules:
       - airflow.providers.common.ai.toolsets.hook
+      - airflow.providers.common.ai.toolsets.http
       - airflow.providers.common.ai.toolsets.sql
       - airflow.providers.common.ai.toolsets.datafusion
       - airflow.providers.common.ai.toolsets.logging

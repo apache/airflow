@@ -1362,7 +1362,7 @@ def doctor(ctx):
             shutil.rmtree(dirpath)
 
     given_answer = user_confirm(
-        "Proceed with breeze cleanup to remove all docker volumes, images and networks?"
+        "Proceed with breeze cleanup to remove unused breeze containers, images, networks and volumes?"
     )
     if given_answer == Answer.YES:
         console_print("\n[info]Executing breeze cleanup...\n")

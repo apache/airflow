@@ -18,10 +18,12 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import boto3
 import pytest
 from moto import mock_aws
+from paramiko import SFTPClient
 
 from airflow.models import DAG
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
@@ -356,9 +358,9 @@ class TestS3ToSFTPOperatorInit:
             ),
         ],
     )
-    @mock.patch.object(S3ToSFTPOperator, "_download_from_s3")
-    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.SSHHook")
-    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.S3Hook")
+    @mock.patch.object(S3ToSFTPOperator, "_download_from_s3", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.SSHHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.S3Hook", autospec=True)
     def test_execute_matches_the_prefix_on_the_file_name(
         self, mock_s3_hook_class, mock_ssh_hook_class, mock_download_from_s3, keys, expected, skipped
     ):
@@ -378,11 +380,11 @@ class TestS3ToSFTPOperatorInit:
             sftp_filenames="new_",
         )
 
-        with mock.patch.object(operator.log, "warning") as mock_log_warning:
+        with mock.patch.object(operator.log, "warning", autospec=True) as mock_log_warning:
             operator.execute(None)
 
         assert mock_download_from_s3.call_args_list == [
-            mock.call(sftp_client, mock_s3_hook, *call) for call in expected
+            mock.call(ANY, sftp_client, mock_s3_hook, *call) for call in expected
         ]
         mock_log_warning.assert_called_once_with(mock.ANY, len(skipped), "pre_", skipped, "")
 
@@ -433,15 +435,15 @@ class TestS3ToSFTPOperatorInit:
             sftp_conn_id=SFTP_CONN_ID,
             fail_on_file_not_exist=fail_on_file_not_exist,
         )
-        mock_s3_hook = MagicMock()
+        mock_s3_hook = MagicMock(spec=S3Hook)
         mock_s3_hook.check_for_key.return_value = False
 
         if fail_on_file_not_exist:
             with pytest.raises(FileNotFoundError):
-                op._download_from_s3(MagicMock(), mock_s3_hook, S3_KEY, SFTP_PATH)
+                op._download_from_s3(MagicMock(spec=SFTPClient), mock_s3_hook, S3_KEY, SFTP_PATH)
         else:
-            with patch.object(op.log, "info") as mock_log:
-                op._download_from_s3(MagicMock(), mock_s3_hook, S3_KEY, SFTP_PATH)
+            with patch.object(op.log, "info", autospec=True) as mock_log:
+                op._download_from_s3(MagicMock(spec=SFTPClient), mock_s3_hook, S3_KEY, SFTP_PATH)
             mock_log.assert_called_once()
 
     @pytest.mark.parametrize(

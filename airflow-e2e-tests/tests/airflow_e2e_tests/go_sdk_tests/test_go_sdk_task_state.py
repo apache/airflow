@@ -63,7 +63,7 @@ def completed_run() -> _CompletedRun:
 
 
 def _parse_timestamp(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 def test_task_succeeded(completed_run: _CompletedRun):

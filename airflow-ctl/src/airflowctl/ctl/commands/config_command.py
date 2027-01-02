@@ -115,7 +115,7 @@ class ConfigChange:
     def _removed_message(self) -> str:
         return (
             f"Removed{' deprecated' if self.was_deprecated else ''} `{self.config.option}` configuration parameter "
-            f"from `{self.config.section}` section."
+            f"from `{self.config.section}` section. "
             f"{self.suggestion}"
         )
 
@@ -660,9 +660,12 @@ CONFIGS_CHANGES = [
         renamed_to=ConfigParameter("dag_processor", "refresh_interval"),
         breaking=True,
     ),
+    # Unlike core, no rule for `task_instance_heartbeat_sec`: Airflow 3.0-3.4 servers return its default
+    # from /config, so lint would flag every one of them.
     ConfigChange(
         config=ConfigParameter("scheduler", "local_task_job_heartbeat_sec"),
-        renamed_to=ConfigParameter("scheduler", "task_instance_heartbeat_sec"),
+        was_deprecated=False,
+        suggestion="Set the task heartbeat interval with `min_heartbeat_interval` in the `workers` section.",
     ),
     ConfigChange(
         config=ConfigParameter("scheduler", "scheduler_zombie_task_threshold"),

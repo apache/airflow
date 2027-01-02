@@ -192,7 +192,9 @@ export const Triggers = () => {
   const { setTableURLState, tableURLState } = useTableURLState();
   const refetchInterval = useAutoRefresh({});
   const [searchParams] = useSearchParams();
-  const { filterConfigs, handleFiltersChange, initialValues } = useFiltersHandler(triggersFilterKeys);
+  const { filterConfigs, handleFiltersChange, initialValues } = useFiltersHandler(
+    multiTeamEnabled ? [...triggersFilterKeys, SearchParamsKeys.TEAMS] : triggersFilterKeys,
+  );
 
   const { formatRelative } = useDurationFormat();
   const columns = createColumns(translate, formatRelative, multiTeamEnabled);
@@ -204,6 +206,7 @@ export const Triggers = () => {
   const kinds = searchParams.getAll(SearchParamsKeys.TRIGGER_KIND) as Array<TriggerKind>;
   const statuses = searchParams.getAll(SearchParamsKeys.TRIGGER_STATUS) as Array<TriggerStatus>;
   const hostname = searchParams.get(SearchParamsKeys.TRIGGERER_HOSTNAME);
+  const teams = searchParams.getAll(SearchParamsKeys.TEAMS);
   const { data, error, isLoading } = useTriggerServiceGetTriggers(
     {
       kind: kinds.length > 0 ? kinds : undefined,
@@ -211,6 +214,7 @@ export const Triggers = () => {
       offset: pagination.pageIndex * pagination.pageSize,
       orderBy,
       status: statuses.length > 0 ? statuses : undefined,
+      teams: multiTeamEnabled && teams.length > 0 ? teams : undefined,
       triggererHostname: hostname ?? undefined,
     },
     undefined,

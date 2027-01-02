@@ -27,6 +27,142 @@
 Changelog
 ---------
 
+23.3.0
+......
+
+.. note::
+    The deprecated ``oracle`` extra installs ``apache-airflow-providers-oracle>=4.8.0``,
+    so existing imports from ``airflow.providers.oracle.hooks.oracle`` continue to work
+    with a deprecation warning. To migrate, use the ``oracle.oracledb`` extra and import
+    ``OracleHook`` from ``airflow.providers.oracle.oracledb.hooks.oracle``.
+
+.. note::
+    When a ``CloudRunExecuteJobOperator`` task is killed, Airflow now requests cancellation
+    if it can identify the running execution. For deferred tasks, this requires Airflow 3.3
+    or later. Grant the task's service account ``run.executions.cancel``. If the request
+    fails, Airflow logs the error and the execution may continue. Set ``cancel_on_kill=False``
+    to leave the execution running intentionally.
+
+.. note::
+    On Airflow 3.3 and later, clearing a deferred ``CreateCustomJobOperator`` task or
+    manually marking it as successful or failed now requests cancellation of the Vertex AI
+    job if the trigger has its ID. If the request fails, the job may continue running.
+    Non-deferred tasks already requested cancellation when killed. Set ``cancel_on_kill=False``
+    to disable cancellation in both modes.
+
+.. note::
+    Cloud Storage URLs now preserve literal ``#`` and ``?`` characters in object names.
+    For example, ``gs://bucket/report#123`` now selects the object ``report#123``.
+    To keep reading ``report``, use ``gs://bucket/report``.
+
+Features
+~~~~~~~~
+
+* ``Cancel the Cloud Run job execution by default when CloudRunExecuteJobOperator is killed (#77881)``
+* ``Add the 'oracle.oracledb' extra and support the new Oracle hook import in OracleToGCSOperator (#79957)``
+* ``Add 'cancel_on_kill' to CreateCustomJobOperator and cancel deferred Vertex AI custom jobs by default (#77842)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep legacy Oracle imports working with the deprecated 'oracle' extra (#80152)``
+* ``Keep # and ? in object names when parsing gs:// URLs (#79809)``
+* ``Fix GCSToBigQueryOperator max_id_key query table reference (#79282)``
+* ``Use regional Vertex AI endpoints on the configured universe domain (#79044)``
+
+Misc
+~~~~
+
+* ``Raise the minimum versions of google-api-python-client and Google Cloud client libraries (#78534)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix flaky Dataproc trigger execution deadline test (#79984)``
+   * ``Fix google provider dataproc SparkR system test (#79191)``
+
+23.2.0
+......
+
+.. warning::
+    The Cloud Logging remote log handler now writes asset watcher log lines as ``jsonPayload`` instead of
+    ``textPayload``. Log-based metrics, sinks and alerts that match a watcher's lines on ``textPayload``
+    need to match ``jsonPayload.event`` instead.
+
+.. warning::
+    ``CloudMonitoringHook`` now uses credentials from its configured Google Cloud connection for alert
+    policy and notification channel operations instead of Application Default Credentials. Deployments
+    that relied on the previous identity must grant the required permissions to the connection identity.
+
+.. warning::
+    ``GCSToBigQueryOperator`` no longer adds an implicit ``timePartitioning`` of type ``DAY`` when
+    ``destination_project_dataset_table`` contains a partition decorator (``$``). Loads into existing
+    partitioned tables are unaffected. Jobs that create a new partitioned table from a ``$`` destination
+    must pass ``time_partitioning`` (including ``type``) explicitly.
+
+.. note::
+    ``CreateBatchPredictionJobOperator`` now fails the task when Vertex AI reports a batch
+    prediction job as succeeded but every input row failed. Set
+    ``fail_on_empty_predictions=False`` to keep the previous behavior.
+
+Features
+~~~~~~~~
+
+* ``Add durable execution to 'DataflowStartFlexTemplateOperator' (#79049)``
+* ``Read asset watcher logs back from Google Cloud Logging (#78463)``
+* ``Prevent Firestore export retry failures and add deferrable mode (#74664)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Forward log_events_on_startup to GKE and EKS deferrable triggers (#75479)``
+* ``Fail batch prediction task when every row fails prediction (#75968)``
+* ``Fix Cloud Batch deferrable trigger handling of transient grpc errors (#77112)``
+* ``Pass location to job status polling in BigQuery check triggers (#78197)``
+* ``Make GenAI hooks honour the configured universe domain (#78370)``
+* ``Fix GCSToBigQueryOperator loads into non-daily table partitions (#78646)``
+* ``Fix exception messages that showed unformatted '%s' placeholders instead of the values (#73827)``
+* ``Download ADLSToGCSOperator files through ADLS Gen2 and keep empty folders (#77964)``
+* ``Use the BigQuery job's location in transfer operators (#76704)``
+* ``Retry transient Dataproc batch trigger errors (#74602)``
+* ``Fix OpenLineage Facet Schema URLs for the Google Provider (#78676)``
+* ``Fix 'EndpointServiceHook' host for the 'us' and 'eu' multi-regions (#77532)``
+* ``Fix the Managed Kafka token provider returning no credentials when they are still valid (#77387)``
+* ``Guard and mask Google Cloud IdP extra request parameters (#72954)``
+* ``Use the Airflow connection credentials instead of Application Default Credentials in 'CloudMonitoringHook' (#77462)``
+* ``Stop Dataprep creating a resource again when the 200 body is invalid JSON (#78434)``
+* ``Fix GCS, HDFS, S3, WASB, and OSS delete_local_logs deleting shared attempt directory on retry (#78955)``
+
+Misc
+~~~~
+
+* ``Drop vestigial stacklevel from GCS deprecation warnings (#79310)``
+* ``Use the shared Dag bundle logging context in GCS Dag bundles (#69859)``
+* ``Declare the 'deprecated' dependency the provider imports directly (#78925)``
+* ``Rename BiqQueryDataTransferServiceHook to BigQueryDataTransferServiceHook with deprecated aliases (#78703)``
+* ``Bump minimum versions of google-api-python-client and google-cloud-* client libraries (#78151)``
+* ``Deprecate app_profile_id in BigtableDeleteTableOperator (#75630)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix typos and grammar errors across documentation (#78438)``
+* ``Restore missing code examples in Google and MSSQL provider docs (#79423)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Use Python 3.11 features outside airflow-core and task-sdk (#77721)``
+   * ``Add Cloud Build handler for Google resource cleanup cli (#76829)``
+   * ``Add Bigtable handler for Google resource cleanup cli (#76830)``
+   * ``Fix Dataflow system test job leaks and worker scaling (#78110)``
+   * ``Fix Cloud SQL handler in Google resource cleanup script (#76832)``
+   * ``Use a public busybox mirror in the Cloud Batch system test (#78984)``
+   * ``Fix main CI failure in compat tests with google-cloud-build 3.44.0 (#79008)``
+   * ``Fix main static checks failing on unspecced Firestore mocks (#78797)``
+   * ``Fix typo in google tests (#78792)``
+   * ``Use spec for Managed Kafka confluent token test mocks (#78730)``
+   * ``Use autospec for Google IdP extra parameter test mocks (#78690)``
+   * ``[main] Upgrade important CI environment (#78321)``
+
 23.1.0
 ......
 

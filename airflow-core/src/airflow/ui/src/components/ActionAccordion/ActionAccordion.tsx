@@ -84,11 +84,11 @@ const ActionAccordion = ({ affectedTasks, groupByRunId = false, note, selection,
 
     const map = new Map<string, Array<TaskInstanceResponse>>();
 
-    for (const ti of affectedTasks.task_instances) {
-      const group = map.get(ti.dag_run_id) ?? [];
+    for (const taskInstance of affectedTasks.task_instances) {
+      const group = map.get(taskInstance.dag_run_id) ?? [];
 
-      group.push(ti);
-      map.set(ti.dag_run_id, group);
+      group.push(taskInstance);
+      map.set(taskInstance.dag_run_id, group);
     }
 
     return map;

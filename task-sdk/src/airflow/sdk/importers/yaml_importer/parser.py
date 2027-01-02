@@ -23,16 +23,16 @@ import collections.abc
 from typing import TYPE_CHECKING, Any
 
 import yaml
-from pydantic import ValidationError
 
 from airflow.sdk.importers.yaml_importer import migrator
-from airflow.sdk.importers.yaml_importer.models import DagDocument
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Iterator
     from typing import IO
 
     from yaml.nodes import MappingNode
+
+    from airflow.sdk.importers.yaml_importer.models import DagDocument
 
 
 class _UniqueKeySafeLoader(yaml.SafeLoader):
@@ -71,8 +71,8 @@ class YamlDagParseError(ValueError):
     """A document could not be parsed or did not conform to the format."""
 
 
-def _resolve_and_migrate(raw: dict[str, Any], *, source: str) -> dict[str, Any]:
-    """Resolve the ``$schema`` version and migrate to the head shape."""
+def _resolve_and_migrate(raw: dict[str, Any], *, source: str) -> DagDocument:
+    """Resolve the ``$schema`` version, migrate to the head shape, and validate."""
     if not isinstance(raw, collections.abc.Mapping):
         raise YamlDagParseError(f"{source}: a Dag document must be a mapping, got {type(raw).__name__}")
     if "$schema" not in raw:
@@ -82,7 +82,7 @@ def _resolve_and_migrate(raw: dict[str, Any], *, source: str) -> dict[str, Any]:
         raise YamlDagParseError(f"{source}: '$schema' must be a non-empty string, got {schema!r}")
     try:
         return migrator.get_migrator().resolve_and_migrate(raw)
-    except ValueError as exc:  # unresolvable $schema version; bundle-config errors are not ValueError
+    except ValueError as exc:  # bad $schema or invalid document; bundle-config errors are not ValueError
         raise YamlDagParseError(f"{source}: {exc}") from exc
 
 
@@ -93,10 +93,6 @@ def parse_documents(stream: str | IO[str], *, source: str = "<string>") -> Itera
             if raw is None:  # empty document between --- separators
                 continue
             where = source if pos == 0 else f"{source}[doc {pos}]"
-            migrated = _resolve_and_migrate(raw, source=where)
-            try:
-                yield DagDocument.model_validate(migrated)
-            except ValidationError as exc:
-                raise YamlDagParseError(f"{where}: {exc}") from exc
+            yield _resolve_and_migrate(raw, source=where)
     except yaml.YAMLError as exc:  # a syntax error surfaced while streaming a document
         raise YamlDagParseError(f"{source}: invalid YAML: {exc}") from exc

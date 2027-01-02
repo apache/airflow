@@ -180,6 +180,8 @@ it kills, and this is not a hard guarantee). To keep the old per-attempt headroo
 scale each limit by ``retries + 1`` or set ``usage_limits=None``. See
 :ref:`the cross-attempt usage budget <agent-usage-budget>` for how that budget is
 persisted and how to reset it.
+A retry after a request, token or cost limit trips fails before its first model request;
+:ref:`retry-policy-spent-usage-budget` shows how to fail the task without those retries.
 
 Clearing and rerunning a *finished* (failed or succeeded) task instance gets a
 fresh budget automatically; clearing a *running* task instance does not bump
@@ -293,9 +295,11 @@ Parameters
   for structured output.
 - ``decision_policy``: A ``DecisionPolicy(min_confidence=..., on_uncertain=...)``.
   ``min_confidence`` is the confidence the least confident reporting field needs for
-  the operator to return the output without a person, from 0 to 1; no reported
-  confidence counts as uncertain. ``on_uncertain`` is ``"review"`` (default) or
-  ``"fail"``. Default ``None``: no gate.
+  the operator to return the output without a person, from 0 to 1. ``on_uncertain``
+  is ``"review"`` (default), ``"fail"``, or ``"fallback"`` to ask the next connection
+  (see :ref:`provider-fallback-uncertain`). No reported confidence counts as
+  uncertain with ``"review"`` or ``"fail"``; with ``"fallback"``, a later connection
+  that reports no confidence is accepted. Default ``None``: no gate.
 - ``model_settings``: Pydantic AI ``ModelSettings`` for the model call, such as
   ``temperature`` or ``max_tokens``. Supports Jinja templating.
 - ``output_retries``: How many times the model is asked again when its output fails

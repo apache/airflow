@@ -64,19 +64,35 @@ convenience_artefacts:
 
 Both are built by the second command of the build invocation above.
 
+They declare no `version_scheme`. Each provider has its own version, and an artefact without a
+`version` takes the release version, which for a wave is its date: `version_scheme: python` would
+then reject `<YYYY-MM-DD>` as a package version. Pre-flight warns that the versions are not
+validated; the version check of each provider is the SVN check in
+[release-verify-rc override, Step 1a](release-verify-rc.md#step-1a--svn-check-against-the-vote-required),
+which compares every staged file with the PyPI links in the vote email.
+
 ## Source-tree validators
 
 None configured.
 
 ## Expected artefact list
 
-Under `https://dist.apache.org/repos/dist/dev/airflow/providers/<YYYY-MM-DD>/`:
+- `apache_airflow_providers-*-source.tar.gz`, canonical source artefact (required, signed, checksummed).
+- `apache_airflow_providers_*.tar.gz`, convenience sdist, one per provider (required, signed, checksummed).
+- `apache_airflow_providers_*-py3-none-any.whl`, convenience wheel, one per provider (required, signed, checksummed).
 
-- `apache_airflow_providers-<YYYY-MM-DD>-source.tar.gz` — canonical source artefact.
-- `apache_airflow_providers_<provider>-<version>.tar.gz` — sdist per provider.
-- `apache_airflow_providers_<provider>-<version>-py3-none-any.whl` — wheel per provider.
+The list comes first because the loader reads the section's first block as the list. The files are
+uploaded to the wave's ATR candidate, or staged in the wave's folder under `dev/airflow/providers/`
+on dist.apache.org for an SVN wave. Step 1 matches each entry as an `fnmatch` glob, so entries carry
+no placeholders.
 
-Each with a detached `.asc` signature and a `.sha512` checksum.
+Because the source entry is a glob, pass the real unpacked directory to
+`release-management verify-rc args`, e.g.
+`--unpacked-dir apache_airflow_providers-2026-11-10-source`.
+
+The globs only prove that one sdist and one wheel are staged. That every
+provider in the vote has both is the SVN check in
+[release-verify-rc override, Step 1a](release-verify-rc.md#step-1a--svn-check-against-the-vote-required).
 
 ## Digest set
 
@@ -99,5 +115,14 @@ Baseline only; no additional globs or accepted exceptions.
 ## Apache RAT configuration
 
 - **RAT excludes file:** `.rat-excludes` at the repository root.
-- **RAT invocation:** standalone Apache RAT jar, per
-  [`README_RELEASE_PROVIDERS.md` § Licence check](../dev/README_RELEASE_PROVIDERS.md#licence-check).
+- **RAT config file:** none. RAT runs as the standalone jar, not through Maven, per
+  [README_RELEASE_PROVIDERS.md § Licence check](../dev/README_RELEASE_PROVIDERS.md#licence-check):
+  download the apache-rat-0.18 binary tarball from archive.apache.org, check its sha512, unpack the
+  source tarball, and run:
+
+```bash
+java -jar apache-rat-0.18/apache-rat-0.18.jar --input-exclude-file <unpacked-source>/.rat-excludes <unpacked-source>/
+```
+
+The list above names no other file on purpose: the loader takes the first backticked token that is
+not the excludes file as the RAT config path.

@@ -27,6 +27,7 @@ permissions:
 jobs:
   verify-release-calendar:
     name: "Verify release calendar"
+    environment: slack-notify
     if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
     runs-on: ["ubuntu-slim"]
     timeout-minutes: 10
@@ -46,6 +47,7 @@ jobs:
         if: failure()
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           payload: |

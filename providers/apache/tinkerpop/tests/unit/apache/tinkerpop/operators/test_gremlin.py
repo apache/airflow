@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from unittest import mock
 
+from gremlin_python.driver.client import Client
+
 from airflow.models import Connection
 from airflow.providers.apache.tinkerpop.operators.gremlin import GremlinOperator
 from airflow.providers.common.compat.sdk import timezone
@@ -28,7 +30,7 @@ TEST_DAG_ID = "unit_test_dag"
 
 
 class TestGremlinOperator:
-    @mock.patch("airflow.providers.apache.tinkerpop.operators.gremlin.GremlinHook")
+    @mock.patch("airflow.providers.apache.tinkerpop.operators.gremlin.GremlinHook", autospec=True)
     def test_gremlin_operator(self, mock_hook):
         """
         Test that the GremlinOperator instantiates the hook with the proper connection id
@@ -38,7 +40,7 @@ class TestGremlinOperator:
         op = GremlinOperator(task_id="basic_gremlin", query=query, gremlin_conn_id="gremlin_default")
 
         # Create a dummy context
-        context = mock.MagicMock()
+        context = {}
 
         # Create a dummy connection
         dummy_conn = Connection(
@@ -54,8 +56,7 @@ class TestGremlinOperator:
         mock_hook_instance = mock_hook.return_value
         mock_hook_instance.get_connection.return_value = dummy_conn
         mock_hook_instance.run.return_value = None
-        mock_hook_instance.client = mock.MagicMock()  # Mock client attribute
-        mock_hook_instance.client.close = mock.MagicMock()  # Mock close method
+        mock_hook_instance.client = mock.MagicMock(spec=Client)
 
         # Execute the operator
         op.execute(context)

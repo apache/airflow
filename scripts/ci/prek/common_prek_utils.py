@@ -157,7 +157,7 @@ def _read_global_constants_assignment(name: str) -> Any:
 def read_allowed_kubernetes_versions() -> list[str]:
     """Parse ALLOWED_KUBERNETES_VERSIONS from global_constants.py (single source of truth).
 
-    Returns versions without the ``v`` prefix, e.g. ``["1.30.13", "1.31.12", ...]``.
+    Returns versions without the ``v`` prefix, e.g. ``["1.32.11", "1.33.12", ...]``.
     """
     versions: list[str] = _read_global_constants_assignment("ALLOWED_KUBERNETES_VERSIONS")
     return [v.lstrip("v") for v in versions]
@@ -963,6 +963,32 @@ def get_remote_for_main() -> str:
                 origin_remote = name
 
     return apache_remote or origin_remote or "origin"
+
+
+def get_target_branch() -> str:
+    """Branch to compare against. GITHUB_BASE_REF for PRs, DEFAULT_BRANCH in CI, else main."""
+    return os.environ.get("GITHUB_BASE_REF") or os.environ.get("DEFAULT_BRANCH") or "main"
+
+
+def get_changed_files(filenames: list[str]) -> list[str]:
+    """Get changed files. Uses filenames from prek when provided, else staged files for local runs."""
+    if filenames:
+        return filenames
+    result = subprocess.run(
+        ["git", "diff", "--cached", "--name-only"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [f for f in result.stdout.splitlines() if f.strip()]
+
+
+def fetch_target_branch_ref() -> str:
+    """Fetch and return the target-branch ref to compare against."""
+    remote = get_remote_for_main()
+    target_branch = get_target_branch()
+    subprocess.run(["git", "fetch", remote, target_branch], capture_output=True, check=False)
+    return f"{remote}/{target_branch}"
 
 
 def get_commit_base_ref(*paths: str) -> str | None:
