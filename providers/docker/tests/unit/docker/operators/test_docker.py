@@ -838,6 +838,11 @@ class TestDockerOperator:
                 ],
                 id="should-handle-mid-line-chunk-splits",
             ),
+            pytest.param(
+                [b"first \xe0\xa4", b"\xa8\nlast \xe0\xa4"],
+                ["first न", "last \ufffd"],
+                id="should-handle-chunk-splits-inside-a-character",
+            ),
         ],
     )
     @mock.patch("logging.Logger", autospec=True)
