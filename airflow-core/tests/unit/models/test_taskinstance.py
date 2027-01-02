@@ -856,7 +856,7 @@ class TestTaskInstance:
                 retries=3,
                 retry_delay=datetime.timedelta(seconds=30),
                 retry_exponential_backoff=multiplier,
-                max_retry_delay=datetime.timedelta(seconds=max_delay) if max_delay else None,
+                max_retry_delay=datetime.timedelta(seconds=max_delay) if max_delay is not None else None,
             )
         ti = dag_maker.create_dagrun(session=session).task_instances[0]
         ti.task = task
@@ -1182,6 +1182,26 @@ class TestTaskInstance:
         ti.try_number = 50
         date = ti.next_retry_datetime()
         assert date == ti.end_date + max_delay
+
+
+    def test_next_retry_datetime_with_zero_max_retry_delay(self, dag_maker):
+        with dag_maker(dag_id="fail_dag"):
+            task = BashOperator(
+                task_id="task_with_zero_max_retry_delay",
+                bash_command="exit 1",
+                retries=3,
+                retry_delay=datetime.timedelta(seconds=30),
+                retry_exponential_backoff=2.0,
+                max_retry_delay=datetime.timedelta(0),
+            )
+
+        ti = dag_maker.create_dagrun().task_instances[0]
+        ti.task = task
+        ti.try_number = 1
+        ti.end_date = pendulum.instance(timezone.utcnow())
+
+        assert ti.next_retry_datetime() == ti.end_date
+
 
     def test_next_retry_datetime_returns_max_for_overflow(self, dag_maker):
         delay = datetime.timedelta(seconds=30)
