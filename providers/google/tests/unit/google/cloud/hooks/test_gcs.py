@@ -2079,6 +2079,32 @@ class TestSyncGcsHook:
         assert f"Downloading dag_03.py to {sync_local_dir}/dag_03.py" in logs_string
         self.gcs_hook.download.assert_called_once()
 
+    @pytest.mark.parametrize(
+        ("size", "updated_offset", "expect_download"),
+        [
+            pytest.param(9, -60, False, id="unchanged"),
+            pytest.param(9, 60, True, id="newer"),
+            pytest.param(15, -60, True, id="different-size"),
+        ],
+    )
+    @mock.patch(GCS_STRING.format("GCSHook.download"), autospec=True)
+    @mock.patch(GCS_STRING.format("GCSHook.get_bucket"), autospec=True)
+    def test_sync_to_local_dir_compares_listed_metadata(
+        self, mock_get_bucket, mock_download, tmp_path, size, updated_offset, expect_download
+    ):
+        local_file = tmp_path / "dag_01.py"
+        local_file.write_text("test data")
+        updated = datetime.fromtimestamp(local_file.stat().st_mtime + updated_offset, tz=timezone.utc)
+        bucket = self._create_bucket(name="test_bucket")
+        blob = self._create_blob("dag_01.py", "C1", bucket, size=size, updated=updated)
+        bucket.list_blobs.return_value = [blob]
+        mock_get_bucket.return_value = bucket
+
+        self.gcs_hook.sync_to_local_dir(bucket_name="test_bucket", local_dir=tmp_path)
+
+        blob.reload.assert_not_called()
+        assert mock_download.called is expect_download
+
     @mock.patch(GCS_STRING.format("GCSHook.get_conn"))
     def test_sync_to_local_dir_rejects_path_traversal(self, mock_get_conn, tmp_path):
         """A blob name that resolves outside ``local_dir`` must be refused.
