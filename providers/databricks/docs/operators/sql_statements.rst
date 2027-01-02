@@ -118,7 +118,7 @@ operator does not read table names from rendered SQL.
 DatabricksSQLStatementsSensor
 ===============================
 
-Use the :class:`~airflow.providers.databricks.sensor.databricks.DatabricksSQLStatementsSensor` to either submit a
+Use the :class:`~airflow.providers.databricks.sensors.databricks.DatabricksSQLStatementsSensor` to either submit a
 Databricks SQL Statement to Databricks using the
 `Databricks SQL Statement Execution API <https://docs.databricks.com/api/workspace/statementexecution>`_, or pass
 a Statement ID to the Sensor and await for the query to terminate execution.
