@@ -233,8 +233,8 @@ potentially increasing worker memory usage.
 
     source.copy_to(
         destination,
-        "SELECT id, payload FROM events",
-        "public.events_staging",
+        sql="SELECT id, payload FROM events",
+        table="public.events_staging",
     )
 
 Use ``target_fields`` to specify destination columns when the
@@ -244,8 +244,8 @@ destination table contains additional columns populated by defaults.
 
     source.copy_to(
         destination,
-        "SELECT id, payload FROM events",
-        "public.events_staging",
+        sql="SELECT id, payload FROM events",
+        table="public.events_staging",
         target_fields=["id", "payload"],
     )
 

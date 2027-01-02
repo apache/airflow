@@ -472,7 +472,7 @@ class PostgresHook(DbApiHook):
         send_sql_hook_lineage(context=self, sql=sql, sql_parameters=parameters)
         return result
 
-    def can_copy_to(self, destination: DbApiHook) -> bool:
+    def can_copy_to(self, destination: DbApiHook, **options: Any) -> bool:
         """Return whether PostgreSQL streaming COPY is supported."""
         if not USE_PSYCOPG3 or not isinstance(destination, PostgresHook):
             return False
@@ -487,11 +487,11 @@ class PostgresHook(DbApiHook):
     def copy_to(
         self,
         destination: PostgresHook,
+        *,
         sql: str,
         table: str,
-        *,
         target_fields: Sequence[str] | None = None,
-    ) -> None:
+    ) -> dict[str, int]:
         """
         Stream a PostgreSQL query into a table using the COPY protocol.
 
@@ -515,6 +515,8 @@ class PostgresHook(DbApiHook):
             Names are quoted as provided and are case-sensitive; omit quote characters.
         :param target_fields: Optional ordered destination column names. Identifiers
             are safely quoted and must match the source query column order.
+
+        :return: ``rows_read`` from the source and ``rows_written`` to the destination.
 
         An unsupported destination hook raises TypeError.
         """
@@ -603,6 +605,7 @@ class PostgresHook(DbApiHook):
             rows_written,
             table,
         )
+        return {"rows_read": rows_read, "rows_written": rows_written}
 
     def copy_expert(self, sql: str, filename: str) -> None:
         """

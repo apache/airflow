@@ -1575,7 +1575,7 @@ class TestPostgresHookCopyTo:
         chunks = [b"1\talpha\n", b"2\t\\N\n", b"3\tomega\n"]
         reader.__iter__.return_value = iter(chunks)
 
-        source.copy_to(destination, "SELECT id, name FROM events", "public.events")
+        source.copy_to(destination, sql="SELECT id, name FROM events", table="public.events")
 
         writer.write.assert_has_calls([call(chunk) for chunk in chunks])
         assert writer.write.call_count == len(chunks)
@@ -1583,6 +1583,32 @@ class TestPostgresHookCopyTo:
         destination.get_conn.assert_called_once_with()
         source_conn.__exit__.assert_called_once()
         destination_conn.__exit__.assert_called_once()
+
+    def test_copy_to_returns_row_counts(self, streaming_setup, mocker):
+        source, destination, source_conn, destination_conn, reader, _ = streaming_setup
+        mocker.patch.object(postgres_module, "send_sql_hook_lineage", autospec=True)
+        reader.__iter__.return_value = iter([b"1\n"])
+        source_conn.cursor.return_value.rowcount = 3
+        destination_conn.cursor.return_value.rowcount = 2
+
+        result = source.copy_to(destination, sql="SELECT 1", table="public.events")
+
+        assert result == {"rows_read": 3, "rows_written": 2}
+
+    def test_copy_to_requires_sql_and_table_by_name(self, streaming_setup):
+        source, destination, *_ = streaming_setup
+
+        with pytest.raises(TypeError, match="positional"):
+            source.copy_to(destination, "SELECT 1", "public.events")
+
+        source.get_conn.assert_not_called()
+        destination.get_conn.assert_not_called()
+
+    def test_can_copy_to_accepts_copy_options(self, mocker):
+        mocker.patch.object(postgres_module, "USE_PSYCOPG3", True)
+        mocker.patch.object(PostgresHook, "connection", mocker.Mock(extra_dejson={}))
+
+        assert PostgresHook().can_copy_to(PostgresHook(), sql="SELECT 1", table="events")
 
     def test_copy_to_propagates_failure_for_transaction_rollback(self, streaming_setup):
         source, destination, source_conn, destination_conn, reader, writer = streaming_setup
@@ -1594,7 +1620,7 @@ class TestPostgresHookCopyTo:
         reader.__iter__.return_value = failing_reader()
 
         with pytest.raises(RuntimeError, match="Source COPY failed"):
-            source.copy_to(destination, "SELECT * FROM events", "public.events")
+            source.copy_to(destination, sql="SELECT * FROM events", table="public.events")
 
         writer.write.assert_called_once_with(b"first chunk\n")
         assert destination_conn.__exit__.call_args.args[0] is RuntimeError
@@ -1605,14 +1631,14 @@ class TestPostgresHookCopyTo:
         source, destination, *_ = streaming_setup
 
         with pytest.raises(ValueError, match="table"):
-            source.copy_to(destination, "SELECT 1", table)
+            source.copy_to(destination, sql="SELECT 1", table=table)
 
     @pytest.mark.parametrize("query", ["", "  ", ";", " ; "])
     def test_copy_to_rejects_invalid_query(self, streaming_setup, query):
         source, destination, *_ = streaming_setup
 
         with pytest.raises(ValueError, match="sql"):
-            source.copy_to(destination, query, "public.events")
+            source.copy_to(destination, sql=query, table="public.events")
 
     @pytest.mark.parametrize(
         ("query", "expected"),
@@ -1627,7 +1653,7 @@ class TestPostgresHookCopyTo:
         source, destination, source_conn, _, reader, _ = streaming_setup
         reader.__iter__.return_value = iter([b"1\n"])
 
-        source.copy_to(destination, query, "public.events")
+        source.copy_to(destination, sql=query, table="public.events")
 
         statement = source_conn.cursor.return_value.copy.call_args.args[0]
 
@@ -1639,8 +1665,8 @@ class TestPostgresHookCopyTo:
 
         source.copy_to(
             destination,
-            "SELECT 1, 'alpha'",
-            "public.Events",
+            sql="SELECT 1, 'alpha'",
+            table="public.Events",
             target_fields=["EventID", "Payload"],
         )
 
@@ -1660,8 +1686,8 @@ class TestPostgresHookCopyTo:
         with pytest.raises(ValueError, match="target_fields"):
             source.copy_to(
                 destination,
-                "SELECT 1",
-                "public.events",
+                sql="SELECT 1",
+                table="public.events",
                 target_fields=target_fields,
             )
 
@@ -1674,8 +1700,8 @@ class TestPostgresHookCopyTo:
         with pytest.raises(TypeError, match="target_fieds"):
             source.copy_to(
                 destination,
-                "SELECT 1",
-                "public.events",
+                sql="SELECT 1",
+                table="public.events",
                 target_fieds=["id"],
             )
 
@@ -1704,8 +1730,8 @@ class TestPostgresHookCopyTo:
 
         source.copy_to(
             destination,
-            "SELECT id FROM events",
-            "public.events",
+            sql="SELECT id FROM events",
+            table="public.events",
             target_fields=["id"],
         )
 
@@ -1737,7 +1763,7 @@ class TestPostgresHookCopyTo:
         writer.write.side_effect = RuntimeError("COPY failed")
 
         with pytest.raises(RuntimeError, match="COPY failed"):
-            source.copy_to(destination, "SELECT 1", "public.events")
+            source.copy_to(destination, sql="SELECT 1", table="public.events")
 
         lineage.assert_not_called()
 
@@ -1762,7 +1788,7 @@ class TestPostgresHookCopyTo:
 
         with caplog.at_level("INFO"):
             with pytest.raises(RuntimeError, match="Commit failed"):
-                source.copy_to(destination, "SELECT 1", "public.events")
+                source.copy_to(destination, sql="SELECT 1", table="public.events")
 
         lineage.assert_not_called()
         assert "PostgreSQL streaming COPY completed" not in caplog.text
@@ -1778,7 +1804,7 @@ class TestPostgresHookCopyTo:
 
         reader.__iter__.return_value = iter([b"1\n"])
 
-        source.copy_to(destination, "SELECT 1", "public.events")
+        source.copy_to(destination, sql="SELECT 1", table="public.events")
 
         expected = [
             call("SET LOCAL DateStyle TO ISO, YMD"),
@@ -1795,13 +1821,13 @@ class TestPostgresHookCopyTo:
         monkeypatch.setattr(postgres_module, "USE_PSYCOPG3", False)
 
         with pytest.raises(AirflowOptionalProviderFeatureException, match="psycopg 3"):
-            source.copy_to(destination, "SELECT 1", "public.events")
+            source.copy_to(destination, sql="SELECT 1", table="public.events")
 
     def test_copy_to_rejects_non_postgres_destination(self, streaming_setup):
         source, _, *_ = streaming_setup
 
         with pytest.raises(TypeError, match="PostgresHook"):
-            source.copy_to(object(), "SELECT 1", "public.events")
+            source.copy_to(object(), sql="SELECT 1", table="public.events")
 
     def test_can_copy_to_supports_postgres(self, streaming_setup):
         source, destination, *_ = streaming_setup
@@ -1837,7 +1863,7 @@ class TestPostgresHookCopyTo:
         assert not source.can_copy_to(destination)
 
         with pytest.raises(AirflowOptionalProviderFeatureException, match="Redshift"):
-            source.copy_to(destination, "SELECT 1", "public.events")
+            source.copy_to(destination, sql="SELECT 1", table="public.events")
 
         source.get_conn.assert_not_called()
         destination.get_conn.assert_not_called()
@@ -1851,7 +1877,7 @@ class TestPostgresHookCopyTo:
         source_conn.__exit__.side_effect = lambda *args: events.append("source")
         destination_conn.__exit__.side_effect = lambda *args: events.append("destination")
 
-        source.copy_to(destination, "SELECT 1", "public.events")
+        source.copy_to(destination, sql="SELECT 1", table="public.events")
 
         assert events == ["source", "destination"]
         assert source_conn.autocommit is False
@@ -1865,7 +1891,7 @@ class TestPostgresHookCopyTo:
         source_conn.__exit__.side_effect = RuntimeError("Source transaction finalization failed")
 
         with pytest.raises(RuntimeError, match="Source transaction finalization failed"):
-            source.copy_to(destination, "SELECT 1", "public.events")
+            source.copy_to(destination, sql="SELECT 1", table="public.events")
 
         assert destination_conn.__exit__.call_args.args[0] is RuntimeError
 
@@ -1876,7 +1902,7 @@ class TestPostgresHookCopyTo:
         writer.write.side_effect = RuntimeError("Destination COPY failed")
 
         with pytest.raises(RuntimeError, match="Destination COPY failed"):
-            source.copy_to(destination, "SELECT 1", "public.events")
+            source.copy_to(destination, sql="SELECT 1", table="public.events")
 
         writer.write.assert_called_once_with(b"1\n")
         assert source_conn.__exit__.call_args.args[0] is RuntimeError
@@ -1892,7 +1918,7 @@ class TestPostgresHookCopyTo:
 
         reader.__iter__.return_value = chunks()
 
-        source.copy_to(destination, "SELECT 1", "public.events")
+        source.copy_to(destination, sql="SELECT 1", table="public.events")
 
         assert writer.write.call_args_list == [
             call(b"first\n"),
@@ -1930,8 +1956,8 @@ class TestPostgresHookCopyTo:
 
             source.copy_to(
                 destination,
-                "SELECT id, payload FROM airflow_stream_copy_source ORDER BY id",
-                "public.airflow_stream_copy_target",
+                sql="SELECT id, payload FROM airflow_stream_copy_source ORDER BY id",
+                table="public.airflow_stream_copy_target",
             )
 
             with destination.get_conn() as conn:
@@ -1975,8 +2001,8 @@ class TestPostgresHookCopyTo:
             with pytest.raises(postgres_module.psycopg.errors.UniqueViolation):
                 source.copy_to(
                     destination,
-                    "SELECT id, payload FROM airflow_stream_copy_source ORDER BY id",
-                    "public.airflow_stream_copy_target",
+                    sql="SELECT id, payload FROM airflow_stream_copy_source ORDER BY id",
+                    table="public.airflow_stream_copy_target",
                 )
 
             with destination.get_conn() as conn:
@@ -1990,8 +2016,8 @@ class TestPostgresHookCopyTo:
 
             source.copy_to(
                 destination,
-                "SELECT id, payload FROM airflow_stream_copy_source ORDER BY id",
-                "public.airflow_stream_copy_target",
+                sql="SELECT id, payload FROM airflow_stream_copy_source ORDER BY id",
+                table="public.airflow_stream_copy_target",
             )
 
             with destination.get_conn() as conn:
@@ -2038,8 +2064,8 @@ class TestPostgresHookCopyTo:
 
             source.copy_to(
                 destination,
-                query + suffix,
-                "public.AirflowCopyFidelity",
+                sql=query + suffix,
+                table="public.AirflowCopyFidelity",
                 target_fields=[
                     "EventDate",
                     "EventTime",
