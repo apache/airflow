@@ -20,6 +20,8 @@ import asyncio
 import gzip
 import io
 import json
+import sys
+import types
 import uuid
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -76,6 +78,29 @@ def object_store(monkeypatch):
     fs.pipe(f"{bucket}/reports/..%2Fsecret.txt", b"a key inside the root\n")
     yield ObjectStorageToolset(f"memory:/{bucket}/reports", conn_id=conn_id)
     fs.rm(bucket, recursive=True)
+
+
+@pytest.fixture
+def pdf_pages(monkeypatch):
+    """Stand in for pypdf: a PDF's pages are the lines of its bytes, and ``corrupt`` cannot be read."""
+
+    class Page:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def extract_text(self) -> str:
+            return self.text
+
+    class PdfReader:
+        def __init__(self, stream: io.BytesIO) -> None:
+            content = stream.read().decode()
+            if content == "corrupt":
+                raise KeyError("/Root")
+            self.pages = [Page(text) for text in content.split("\n")]
+
+    pypdf = types.ModuleType("pypdf")
+    pypdf.PdfReader = PdfReader  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pypdf", pypdf)
 
 
 def _call(toolset: ObjectStorageToolset, name: str, arguments: dict[str, Any]) -> Any:
@@ -367,6 +392,61 @@ class TestReadFile:
     def test_refuses_what_it_cannot_read_as_text(self, storage, path, match):
         with pytest.raises(ToolFailed, match=match):
             _call(ObjectStorageToolset(f"file://{storage}"), "read_file", {"path": path})
+
+    def test_reads_a_pdf_as_the_text_of_its_pages(self, storage, pdf_pages):
+        (storage / "report.pdf").write_text("Revenue up 4%.\n\nSee appendix.")
+        toolset = ObjectStorageToolset(f"file://{storage}")
+
+        result = _call(toolset, "read_file", {"path": "report.pdf"})
+        window = _call(toolset, "read_file", {"path": "report.pdf", "offset": 5, "limit": 2})
+
+        assert result == "[page 1]\nRevenue up 4%.\n[page 2]\n\n[page 3]\nSee appendix."
+        assert window == "[page 3]\nSee appendix."
+
+    def test_reads_a_real_pdf(self, storage):
+        pypdf = pytest.importorskip("pypdf")
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        content = DecodedStreamObject()
+        content.set_data(b"BT /F1 12 Tf 10 100 Td (Revenue up 4%.) Tj ET")
+        font = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+        writer = pypdf.PdfWriter()
+        page = writer.add_blank_page(width=200, height=200)
+        page[NameObject("/Contents")] = content
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        writer.write(storage / "report.pdf")
+
+        result = _call(ObjectStorageToolset(f"file://{storage}"), "read_file", {"path": "report.pdf"})
+
+        assert result == "[page 1]\nRevenue up 4%."
+
+    @pytest.mark.parametrize(
+        ("content", "match"),
+        [
+            pytest.param(" \n", "has no text layer", id="scanned"),
+            pytest.param("corrupt", "cannot be read: ValueError: not a readable PDF: '/Root'", id="corrupt"),
+        ],
+    )
+    def test_refuses_a_pdf_it_cannot_get_text_from(self, storage, pdf_pages, content, match):
+        (storage / "scan.pdf").write_text(content)
+
+        with pytest.raises(ToolFailed, match=match):
+            _call(ObjectStorageToolset(f"file://{storage}"), "read_file", {"path": "scan.pdf"})
+
+    def test_refuses_a_pdf_without_the_pdf_extra(self, storage, monkeypatch):
+        monkeypatch.setitem(sys.modules, "pypdf", None)
+        (storage / "report.pdf").write_text("text")
+
+        with pytest.raises(ToolFailed, match="cannot be read: AirflowOptionalProviderFeatureException"):
+            _call(ObjectStorageToolset(f"file://{storage}"), "read_file", {"path": "report.pdf"})
 
     def test_refuses_a_file_over_the_read_limit(self, storage):
         with pytest.raises(ToolFailed, match="larger than the 8B"):
