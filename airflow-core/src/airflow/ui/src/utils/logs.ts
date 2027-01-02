@@ -65,14 +65,21 @@ export const parseStreamingLogContent = (
   }
 
   if (typeof data === "string") {
-    try {
-      return (data as string)
-        .split("\n")
-        .filter((line) => line.trim() !== "")
-        .map((line) => JSON.parse(line) as string);
-    } catch {
-      return [];
+    const records: Array<TaskInstancesLogResponse["content"][number]> = [];
+
+    for (const line of (data as string).split("\n")) {
+      if (line.trim() === "") {
+        continue;
+      }
+      try {
+        records.push(JSON.parse(line) as TaskInstancesLogResponse["content"][number]);
+      } catch {
+        // A malformed or truncated record does not invalidate the rest of the stream.
+        continue;
+      }
     }
+
+    return records as TaskInstancesLogResponse["content"];
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
