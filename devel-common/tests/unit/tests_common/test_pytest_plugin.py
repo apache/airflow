@@ -18,8 +18,10 @@
 
 from __future__ import annotations
 
+import gc
 import sys
 import types
+import weakref
 from contextlib import contextmanager
 from typing import Any
 
@@ -602,3 +604,35 @@ class TestCollectionModifyItems:
         pytest_plugin.pytest_collection_modifyitems(config, items)
         assert [item.name for item in items] == ["test_quarantined"]
         assert [item.name for item in config.hook.deselected] == ["test_db"]
+
+
+def test_finished_item_frees_instance_and_exception_frames():
+    class Resource:
+        def method(self): ...
+
+    def raise_with_local(error):
+        resource = Resource()
+        refs.append(weakref.ref(resource))
+        raise error
+
+    refs = []
+    error = ValueError("raised")
+    with pytest.raises(ValueError, match="raised"):
+        raise_with_local(error)
+    instance = Resource()
+    refs.append(weakref.ref(instance))
+    item = types.SimpleNamespace(
+        _instance=instance,
+        _obj=instance.method,
+        callspec=types.SimpleNamespace(params={"error": error, "value": 1}),
+    )
+    del instance
+
+    hook = pytest_plugin.pytest_runtest_protocol(item)
+    next(hook)
+    gc.collect()
+    assert None not in [ref() for ref in refs]
+    next(hook, None)
+    gc.collect()
+
+    assert [ref() for ref in refs] == [None, None]
