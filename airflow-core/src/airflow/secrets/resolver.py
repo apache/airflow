@@ -25,7 +25,11 @@ from typing import TYPE_CHECKING, Any
 
 from starlette.concurrency import run_in_threadpool
 
-from airflow._shared.secrets_backend.base import accepts_kwarg, call_secrets_backend_method
+from airflow._shared.secrets_backend.base import (
+    accepts_kwarg,
+    call_secrets_backend_method,
+    returns_none_for_missing_secret,
+)
 from airflow._shared.secrets_masker import mask_secret
 from airflow.configuration import conf, ensure_secrets_loaded
 from airflow.crypto import get_fernet
@@ -139,6 +143,7 @@ async def resolve_variable(
 
     await _load_fernet()
     value = None
+    database_error: Exception | None = None
     for backend in await _load_backends():
         try:
             async_method = _get_native_async_method(
@@ -163,12 +168,16 @@ async def resolve_variable(
                 break
         except AirflowSecretsBackendAccessDenied:
             raise
-        except Exception:
+        except Exception as error:
+            if returns_none_for_missing_secret(backend):
+                database_error = error
             log.exception(
                 "Unable to retrieve variable from secrets backend (%s). Checking subsequent secrets backend.",
                 type(backend).__name__,
             )
 
+    if value is None and database_error is not None:
+        raise database_error
     await _call_secret_cache(SecretCache.save_variable, key, value, team_name=team_name)
     if value is None:
         raise KeyError(f"Variable {key} does not exist.")
@@ -193,6 +202,7 @@ async def resolve_connection(
             return await run_in_threadpool(Connection, conn_id=conn_id, uri=uri)
         return Connection(conn_id=conn_id, uri=uri)
 
+    database_error: Exception | None = None
     for backend in await _load_backends():
         try:
             async_method = _get_native_async_method(
@@ -228,7 +238,9 @@ async def resolve_connection(
                 return connection
         except AirflowSecretsBackendAccessDenied:
             raise
-        except Exception:
+        except Exception as error:
+            if returns_none_for_missing_secret(backend):
+                database_error = error
             log.debug(
                 "Unable to retrieve connection from secrets backend (%s). "
                 "Checking subsequent secrets backend.",
@@ -236,4 +248,6 @@ async def resolve_connection(
                 exc_info=True,
             )
 
+    if database_error is not None:
+        raise database_error
     raise AirflowNotFoundException(f"The conn_id `{conn_id}` isn't defined")

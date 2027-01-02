@@ -27,6 +27,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import event
 from sqlalchemy.engine import MappingResult, Result
+from sqlalchemy.exc import OperationalError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from airflow import crypto, settings
@@ -204,6 +205,99 @@ async def test_broken_native_method_falls_through_without_sync_retry(mock_ensure
     else:
         assert await resolve_connection("next") is expected
     assert succeeding.calls == ["next"]
+
+
+class FailingMetastore(MetastoreBackend):
+    """The metadata database backend while the database is down."""
+
+    def __init__(self, error: Exception):
+        self.error = error
+        self.calls = 0
+
+    async def aget_variable(
+        self, key: str, team_name: str | None = None, *, session: AsyncSession | None = None
+    ) -> str | None:
+        self.calls += 1
+        raise self.error
+
+    async def aget_connection(
+        self, conn_id: str, team_name: str | None = None, *, session: AsyncSession | None = None
+    ) -> Connection | None:
+        self.calls += 1
+        raise self.error
+
+
+DATABASE_ERRORS = [
+    pytest.param(
+        OperationalError("SELECT", {}, RuntimeError("database unavailable")), id="operational-error"
+    ),
+    pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
+    # SQLAlchemy's asyncio adapter lets an error that is not one of the driver's own through unchanged.
+    pytest.param(ConnectionRefusedError("connection refused"), id="connection-refused"),
+    pytest.param(TimeoutError("connection timed out"), id="driver-timeout"),
+]
+
+
+@mock.patch("airflow.secrets.resolver.ensure_secrets_loaded", autospec=True)
+@pytest.mark.parametrize("error", DATABASE_ERRORS)
+@pytest.mark.parametrize("resource", ["variable", "connection"])
+@pytest.mark.asyncio
+async def test_database_error_is_not_reported_as_missing(mock_ensure_secrets_loaded, resource, error):
+    enable_secret_cache()
+    metastore = FailingMetastore(error)
+    later = LegacyVariableBackend(None) if resource == "variable" else LegacyConnectionBackend(None)
+    mock_ensure_secrets_loaded.return_value = [metastore, later]
+    resolve = resolve_variable if resource == "variable" else resolve_connection
+
+    for _ in range(2):
+        with pytest.raises(type(error)) as raised:
+            await resolve("target")
+        assert raised.value is error
+    # A failed lookup is not cached, so the next one asks the database again.
+    assert metastore.calls == 2
+    assert later.calls == ["target", "target"]
+
+
+@mock.patch("airflow.secrets.resolver.ensure_secrets_loaded", autospec=True)
+@pytest.mark.parametrize("error", DATABASE_ERRORS)
+@pytest.mark.parametrize("resource", ["variable", "connection"])
+@pytest.mark.asyncio
+async def test_database_error_does_not_stop_later_backends(mock_ensure_secrets_loaded, resource, error):
+    expected = Connection(conn_id="next", uri="http://example.com")
+    succeeding = (
+        LegacyVariableBackend("next") if resource == "variable" else LegacyConnectionBackend(expected)
+    )
+    mock_ensure_secrets_loaded.return_value = [FailingMetastore(error), succeeding]
+
+    if resource == "variable":
+        assert await resolve_variable("next") == "next"
+    else:
+        assert await resolve_connection("next") is expected
+    assert succeeding.calls == ["next"]
+
+
+@mock.patch("airflow.secrets.resolver.ensure_secrets_loaded", autospec=True)
+@pytest.mark.parametrize("error", DATABASE_ERRORS)
+@pytest.mark.parametrize("resource", ["variable", "connection"])
+@pytest.mark.asyncio
+async def test_database_error_from_another_backend_still_reports_missing(
+    mock_ensure_secrets_loaded, resource, error
+):
+    class CustomDatabaseBackend(NativeOnlyBackend):
+        async def aget_variable(self, key: str) -> str | None:
+            raise error
+
+        async def aget_connection(self, conn_id: str) -> Connection | None:
+            raise error
+
+    mock_ensure_secrets_loaded.return_value = [CustomDatabaseBackend()]
+
+    if resource == "variable":
+        with pytest.raises(KeyError):
+            await resolve_variable("missing")
+    else:
+        with pytest.raises(AirflowNotFoundException, match="isn't defined"):
+            await resolve_connection("missing")
 
 
 @mock.patch("airflow.secrets.resolver.ensure_secrets_loaded", autospec=True)
@@ -462,7 +556,7 @@ async def test_failed_fernet_key_load_does_not_stop_resolution(mock_ensure_secre
     [
         ("cache", AirflowConfigException),
         ("sync-backend", AirflowNotFoundException),
-        ("metastore-connection", AirflowNotFoundException),
+        ("metastore-connection", AirflowConfigException),
         ("metastore-variable", KeyError),
     ],
 )

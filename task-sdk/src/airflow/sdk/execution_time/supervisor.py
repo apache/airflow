@@ -1250,14 +1250,7 @@ class WatchedSubprocess:
                 with suppress(Exception):
                     self.send_msg(
                         msg=None,
-                        error=ErrorResponse(
-                            error=ErrorType.API_SERVER_ERROR,
-                            detail={
-                                "status_code": None,
-                                "message": str(e),
-                                "exception_type": type(e).__name__,
-                            },
-                        ),
+                        error=ErrorResponse.from_request_error(e),
                         request_id=request.id,
                     )
             finally:

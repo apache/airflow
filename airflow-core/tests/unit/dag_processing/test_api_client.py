@@ -44,8 +44,10 @@ from airflow.dag_processing.api_client import (
 )
 from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
 from airflow.dag_processing.bundles.local import LocalDagBundle
+from airflow.sdk import Variable
 from airflow.sdk.api.client import API_RETRIES, Client
 from airflow.sdk.api.datamodels import _generated
+from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
 from airflow.sdk.execution_time import task_runner
 from airflow.sdk.execution_time.comms import GetVariable, GetXCom, MaskSecret, VariableResult
 from airflow.sdk.execution_time.secrets.execution_api import ExecutionAPISecretsBackend
@@ -816,6 +818,39 @@ def test_secrets_comms_answers_async_lookups(make_client, make_registration_resp
         value = asyncio.run(ExecutionAPISecretsBackend().aget_variable("my_key"))
 
     assert value == "my_value"
+
+
+@pytest.mark.parametrize(
+    ("lookup", "failure"),
+    [
+        pytest.param(Variable.get, httpx2.ConnectError("unavailable"), id="sync-connect"),
+        pytest.param(
+            lambda key: asyncio.run(Variable.aget(key)),
+            httpx2.ReadTimeout("no response"),
+            id="async-read-timeout",
+        ),
+    ],
+)
+@mock.patch.object(DagProcessorAPIClient, "get", autospec=True)
+@mock.patch("airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded", autospec=True)
+def test_secrets_comms_reports_transport_failure(
+    load_backends, get, make_client, monkeypatch, lookup, failure
+):
+    client, _ = make_client()
+    get.side_effect = failure
+    load_backends.return_value = [ExecutionAPISecretsBackend()]
+    monkeypatch.setattr(task_runner, "SUPERVISOR_COMMS", DagProcessorSecretsComms(client), raising=False)
+
+    with pytest.raises(AirflowRuntimeError) as raised:
+        lookup("my_key")
+
+    assert raised.value.error.error == ErrorType.API_SERVER_ERROR
+    assert raised.value.error.detail == {
+        "status_code": None,
+        "message": str(failure),
+        "exception_type": type(failure).__name__,
+    }
+    assert raised.value.__cause__ is failure
 
 
 @pytest.mark.parametrize(
