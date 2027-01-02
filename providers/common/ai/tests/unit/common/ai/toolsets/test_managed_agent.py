@@ -24,7 +24,14 @@ from unittest import mock
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai._run_context import RunContext
-from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.exceptions import (
+    ApprovalRequired,
+    CallDeferred,
+    ModelRetry,
+    SkipToolExecution,
+    ToolFailed,
+    UnexpectedModelBehavior,
+)
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_core import ValidationError
@@ -40,6 +47,7 @@ from airflow.providers.common.ai.managed_agents import (
 from airflow.providers.common.ai.toolsets.managed_agent import BaseManagedAgentToolset, ManagedAgentToolset
 
 from unit.common.ai.tool_parts import is_tool_result, is_tool_retry
+from unit.common.ai.utils.test_attempt_failure import agent_with, tool_returns
 
 FAKE_REF = ManagedAgentRef(platform="fake.cloud", name="specialist-1")
 
@@ -355,3 +363,88 @@ class TestManagedAgentToolset:
         assert "Which quarter?" in seen[0].content
         assert seen[1].content == "the answer: Q3 revenue?"
         assert [r.prompt for r in client.requests] == ["Revenue?", "Q3 revenue?"]
+
+
+class TestFromRunCode:
+    """A failure a direct call would fail the attempt for also fails it from CodeMode's ``run_code``."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "await ask(prompt='q')",
+            "try:\n    await ask(prompt='q')\nexcept Exception:\n    'ignored'",
+        ],
+        ids=["uncaught", "caught"],
+    )
+    @pytest.mark.parametrize("error_type", [ManagedAgentInvocationError, ConnectionError])
+    async def test_a_failed_invocation_fails_the_attempt(self, error_type, snippet):
+        toolset = ManagedAgentToolset(FakeClient(raises=error_type("gone")), tool_name="ask")
+
+        with pytest.raises(error_type, match="gone"):
+            await agent_with(toolset, snippet).run("go")
+
+    @pytest.mark.asyncio
+    async def test_an_uncaught_rejection_goes_back_to_the_model(self):
+        client = FakeClient(raises=ManagedAgentRejected("too vague"))
+        toolset = ManagedAgentToolset(client, tool_name="ask")
+
+        result = await agent_with(toolset, "await ask(prompt='q')").run("go")
+
+        [retry] = [p for m in result.all_messages() for p in m.parts if is_tool_retry(p)]
+        assert "too vague" in str(retry.content)
+
+    @pytest.mark.asyncio
+    async def test_max_retries_does_not_count_rejections(self):
+        client = FakeClient(raises=ManagedAgentRejected("too vague"), raise_times=3)
+        toolset = ManagedAgentToolset(client, tool_name="ask", max_retries=0)
+        snippet = (
+            "errors = []\n"
+            "for _ in range(3):\n"
+            "    try:\n"
+            "        await ask(prompt='q')\n"
+            "    except Exception as e:\n"
+            "        errors.append(str(e))\n"
+            "errors"
+        )
+
+        result = await agent_with(toolset, snippet).run("go")
+
+        assert len(client.requests) == 3
+        assert tool_returns(result).count("too vague") == 3
+
+    @pytest.mark.asyncio
+    async def test_the_same_rejection_is_fatal_for_a_direct_call_with_no_retries(self):
+        client = FakeClient(raises=ManagedAgentRejected("too vague"))
+        toolset = ManagedAgentToolset(client, tool_name="ask", max_retries=0)
+
+        def ask_directly(messages, info):
+            return ModelResponse(parts=[ToolCallPart("ask", {"prompt": "q"})])
+
+        with pytest.raises(UnexpectedModelBehavior, match="exceeded max retries"):
+            await Agent(FunctionModel(ask_directly), toolsets=[toolset]).run("go")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "control_flow",
+        [
+            ModelRetry("again"),
+            ToolFailed("no"),
+            CallDeferred(),
+            ApprovalRequired(),
+            SkipToolExecution("skipped"),
+        ],
+        ids=lambda error: type(error).__name__,
+    )
+    @mock.patch.object(FakeManagedAgentToolset, "invoke", autospec=True)
+    async def test_a_control_flow_exception_leaves_the_snippet_running(self, mock_invoke, control_flow):
+        mock_invoke.side_effect = [control_flow, ConnectionError("gone")]
+        snippet = (
+            "try:\n    await ask_specialist(prompt='q')\nexcept Exception:\n    'ignored'\n"
+            "await ask_specialist(prompt='q')"
+        )
+
+        with pytest.raises(ConnectionError, match="gone"):
+            await agent_with(FakeManagedAgentToolset(), snippet).run("go")
+
+        assert mock_invoke.call_count == 2
