@@ -23,7 +23,7 @@ import org.apache.airflow.sdk.execution.ArgBinding
 import org.apache.airflow.sdk.execution.Client
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.decodeArgBindings
-import org.apache.airflow.sdk.internal.ArgValues
+import org.apache.airflow.sdk.internal.bindXCom
 import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -186,21 +186,37 @@ class Client internal constructor(
       ).value
 
   /**
-   * Reads an XCom value as the untyped [getXCom] does, decoded into [type] as a
-   * task argument is.
+   * Reads an XCom value that another task pushed, and converts it into an
+   * instance of [type].
    *
-   * @param type The class to decode the value into.
+   * ```java
+   * public static class Stats {
+   *   public long rowCount; // set from the "row_count" key
+   * }
+   *
+   * Stats stats = client.getXCom(Stats.class, "extract");
+   * Long rows = client.getXCom(Long.class, "count_rows");
+   * ```
+   *
+   * Keys match fields as they do for [DagRun.getConf], and a key that matches
+   * no field is ignored.
+   *
+   * When [mapIndex] is `null`, a mapped task's result is a list, so read it into
+   * an array class such as `Stats[].class`.
+   *
+   * @param type Class to read the value into.
    * @param key XCom key to read; defaults to [XCOM_RETURN_KEY].
    * @param dagId Dag that owns the XCom; defaults to the current Dag.
    * @param taskId Task that pushed the XCom.
    * @param runId Run that produced the XCom; defaults to the current run.
    * @param mapIndex Map index of the task instance to read, or `null` to read
-   *    the task's result, as the untyped [getXCom] reads it.
+   *    the task's result.
    * @param includePriorDates If `true`, also search earlier Dag-run dates.
-   * @return The value, or `null` if none was pushed.
+   * @return The converted value, or `null` if none was pushed.
    * @throws ApiError if the API call fails.
+   * @throws IllegalArgumentException if the value cannot be converted to [type].
    */
-  @JvmOverloads fun <T> getXCom(
+  @JvmOverloads fun <T : Any> getXCom(
     type: Class<T>,
     key: String = XCOM_RETURN_KEY,
     dagId: String = details.ti.dagId,
@@ -208,29 +224,28 @@ class Client internal constructor(
     runId: String = details.ti.runId,
     mapIndex: Int? = null,
     includePriorDates: Boolean = false,
-  ): T? {
-    val value = getXCom(key, dagId, taskId, runId, mapIndex, includePriorDates)
-    @Suppress("UNCHECKED_CAST")
-    return ArgValues.decode(value, type) as T?
-  }
+  ): T? = getXCom(key, dagId, taskId, runId, mapIndex, includePriorDates)?.let { bindXCom(it, type) }
 
   /**
-   * Every value that task [taskId] stored under [key] in a Dag run, each decoded
-   * into [elementType] when it is read: every iteration of a task in a loop's
-   * body, read from outside the loop. Nothing is fetched until the sequence is
-   * read.
+   * Every value that task [taskId] stored under [key] in a Dag run, each
+   * converted into [elementType] when it is read: every iteration of a task in a
+   * loop's body, read from outside the loop. Nothing is fetched until the
+   * sequence is read.
+   *
+   * Keys match fields as they do for [DagRun.getConf], and a key that matches
+   * no field is ignored.
    *
    * It takes [getXCom]'s parameters but `mapIndex` and `includePriorDates`: a
    * sequence holds every value of one run, so it has neither one instance nor
    * earlier runs to pick.
    *
-   * @param elementType The class to decode each value into.
+   * @param elementType Class to read each value into.
    * @param key XCom key to read; defaults to [XCOM_RETURN_KEY].
    * @param dagId Dag that owns the values; defaults to the current Dag.
    * @param taskId Task that pushed the values.
    * @param runId Run that produced the values; defaults to the current run.
    */
-  @JvmOverloads fun <E> getXComSequence(
+  @JvmOverloads fun <E : Any> getXComSequence(
     elementType: Class<E>,
     key: String = XCOM_RETURN_KEY,
     dagId: String = details.ti.dagId,
@@ -245,7 +260,7 @@ class Client internal constructor(
       key,
       previousIteration = false,
       elementType = elementType,
-    )
+    ) { value -> value?.let { bindXCom(it, elementType) } }
 
   /**
    * Pushes an XCom value for downstream tasks to read.

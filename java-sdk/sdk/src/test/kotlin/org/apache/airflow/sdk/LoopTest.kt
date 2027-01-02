@@ -41,6 +41,10 @@ class LoopMetrics {
   @JvmField var estimate: Double = 0.0
 }
 
+private class LoopStats {
+  @JvmField var meanError: Double = 0.0
+}
+
 class LoopUntil : UntilTask {
   override fun check(
     context: Context,
@@ -482,6 +486,15 @@ class LoopTest {
     Assertions.assertEquals(listOf(1.5, null, 1.4), sequence.toList().map { it?.estimate })
     Assertions.assertEquals(3, sequence.length())
     Assertions.assertEquals(listOf("slice refine.evaluate previous=false"), transport.requests)
+  }
+
+  @Test
+  fun `getXComSequence matches keys as the typed getXCom does`() {
+    val transport = LoopTransport(sequence = listOf(mapOf("mean_error" to 0.25, "rank" to 2L)))
+    val sequence = Client(details(null), transport).getXComSequence(LoopStats::class.java, taskId = "refine.evaluate")
+
+    Assertions.assertEquals(0.25, sequence.get(0)!!.meanError)
+    Assertions.assertEquals(listOf(0.25), sequence.toList().map { it?.meanError })
   }
 
   @Test

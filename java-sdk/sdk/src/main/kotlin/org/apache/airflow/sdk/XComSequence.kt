@@ -68,6 +68,7 @@ internal class LazyXComSequence<E>(
   private val key: String,
   private val previousIteration: Boolean,
   private val elementType: Type,
+  private val decode: (Any?) -> Any? = { ArgValues.decode(it, elementType) },
 ) : XComSequence<E> {
   // Every producer that the reading task reads has finished, so the count cannot
   // change while it runs. A failed count is not kept.
@@ -80,17 +81,17 @@ internal class LazyXComSequence<E>(
       transport.getXComSequenceItem(dagId, runId, taskId, key, offset, previousIteration)
         ?: throw IndexOutOfBoundsException("Task '$taskId' has no '$key' value at offset $offset")
     @Suppress("UNCHECKED_CAST")
-    return ArgValues.decode(item.root, elementType) as E?
+    return decode(item.root) as E?
   }
 
   override fun toList(): List<E?> {
     val values = values()
     length = values.size
     @Suppress("UNCHECKED_CAST")
-    return values.map { ArgValues.decode(it, elementType) as E? }
+    return values.map { decode(it) as E? }
   }
 
-  /** The same values, each decoded into [type] as it is read. */
+  /** The same values as this sequence, each decoded into [type] as a task argument is decoded. */
   fun <F> withElementType(type: Type): LazyXComSequence<F> = LazyXComSequence(transport, dagId, runId, taskId, key, previousIteration, type)
 
   /** What a pushed sequence is stored as. */

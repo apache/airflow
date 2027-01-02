@@ -114,6 +114,14 @@ private class CreatorConf
     val storedLimit = rowLimit
   }
 
+private class EmptyAsNullConf private constructor() {
+  companion object {
+    @JvmStatic
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    fun of(conf: Map<String, Any?>): EmptyAsNullConf? = if (conf.isEmpty()) null else EmptyAsNullConf()
+  }
+}
+
 private class CountsConf {
   @JvmField
   var counts: IntArray? = null
@@ -421,7 +429,7 @@ class ContextTest {
 
     Assertions.assertEquals(
       "Fields FoldClash.targetTable and FoldClash.targettable differ only in case or underscores, so the SDK " +
-        "cannot tell which one a Dag run conf key should go to. Rename one of them.",
+        "cannot tell which one a key should go to. Rename one of them.",
       error.message,
     )
   }
@@ -438,6 +446,19 @@ class ContextTest {
       message
     }
     Assertions.assertInstanceOf(IllegalArgumentException::class.java, error.cause)
+  }
+
+  @Test
+  fun getConfFailsOnConfThatConvertsToNull() {
+    val error =
+      Assertions.assertThrows(IllegalArgumentException::class.java) {
+        dagRunWithConf(emptyMap()).getConf(EmptyAsNullConf::class.java)
+      }
+
+    Assertions.assertEquals(
+      "Cannot convert the Dag run conf to org.apache.airflow.sdk.EmptyAsNullConf: the value converts to null.",
+      error.message,
+    )
   }
 
   @Test
