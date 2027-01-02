@@ -37,6 +37,7 @@ from airflow._shared.secrets_masker import redact, should_hide_value_for_key
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
 from airflow.api_fastapi.core_api.datamodels.dag_run import TriggerDAGRunPostBody
+from airflow.models.asset import check_asset_event_extra_depth
 from airflow.models.base import ID_LEN
 from airflow.models.trigger import TriggerStatus
 from airflow.utils.types import DagRunType
@@ -300,6 +301,7 @@ class CreateAssetEventsBody(StrictBaseModel):
 
     @field_validator("extra", mode="after")
     def set_from_rest_api(cls, v: dict) -> dict:
+        check_asset_event_extra_depth(v)
         v["from_rest_api"] = True
         return v
 
