@@ -19,12 +19,15 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+from google.api_core.gapic_v1.method import DEFAULT
 from google.cloud.language_v1 import (
     AnalyzeEntitiesResponse,
     AnalyzeEntitySentimentResponse,
     AnalyzeSentimentResponse,
     ClassifyTextResponse,
     Document,
+    EncodingType,
 )
 
 from airflow.providers.google.cloud.operators.natural_language import (
@@ -43,7 +46,7 @@ ANALYZE_ENTITIES_RESPONSE = AnalyzeEntitiesResponse()
 ANALYZE_ENTITY_SENTIMENT_RESPONSE = AnalyzeEntitySentimentResponse()
 ANALYZE_SENTIMENT_RESPONSE = AnalyzeSentimentResponse()
 
-ENCODING_TYPE = "UTF32"
+ENCODING_TYPE = EncodingType.UTF32
 
 
 class TestCloudLanguageAnalyzeEntitiesOperator:
@@ -80,3 +83,32 @@ class TestCloudLanguageClassifyTextOperator:
         op = CloudNaturalLanguageClassifyTextOperator(task_id="task-id", document=DOCUMENT)
         resp = op.execute({})
         assert resp == {}
+
+
+@pytest.mark.parametrize(
+    ("operator_class", "hook_method", "response"),
+    [
+        pytest.param(
+            CloudNaturalLanguageAnalyzeEntitiesOperator,
+            "analyze_entities",
+            ANALYZE_ENTITIES_RESPONSE,
+            id="entities",
+        ),
+        pytest.param(
+            CloudNaturalLanguageAnalyzeSentimentOperator,
+            "analyze_sentiment",
+            ANALYZE_SENTIMENT_RESPONSE,
+            id="sentiment",
+        ),
+    ],
+)
+@patch("airflow.providers.google.cloud.operators.natural_language.CloudNaturalLanguageHook", autospec=True)
+def test_encoding_type_is_passed_to_hook(hook_mock, operator_class, hook_method, response):
+    method_mock = getattr(hook_mock.return_value, hook_method)
+    method_mock.return_value = response
+
+    operator_class(task_id="task-id", document=DOCUMENT, encoding_type=ENCODING_TYPE).execute({})
+
+    method_mock.assert_called_once_with(
+        document=DOCUMENT, encoding_type=ENCODING_TYPE, retry=DEFAULT, timeout=None, metadata=()
+    )
