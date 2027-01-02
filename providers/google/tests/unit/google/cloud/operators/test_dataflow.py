@@ -288,8 +288,37 @@ class TestDataflowTemplatedJobStartOperator:
         operator.execute(mock_context)
         assert dataflow_mock.called
         _, kwargs = dataflow_mock.call_args_list[0]
-        assert kwargs["variables"]["region"] == TEST_REGION
-        assert kwargs["location"] == DEFAULT_DATAFLOW_LOCATION
+        assert "region" not in kwargs["variables"]
+        assert kwargs["location"] == TEST_REGION
+        assert operator.dataflow_default_options["region"] == TEST_REGION
+
+    @pytest.mark.parametrize("deferrable", [False, True])
+    @pytest.mark.parametrize("options_key", ["options", "dataflow_default_options"])
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowJobLink.persist")
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowTemplatedJobStartOperator.defer")
+    @mock.patch("airflow.providers.google.cloud.hooks.dataflow._DataflowJobsController")
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook.get_conn")
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook.send_launch_template_request")
+    def test_region_in_options_reaches_the_hook(
+        self, mock_send, mock_get_conn, mock_controller, mock_defer, mock_persist, options_key, deferrable
+    ):
+        """A region in the options is used as the location by the real hook methods, not rejected."""
+        mock_send.return_value = {"id": "test-job-id", "projectId": TEST_PROJECT, "location": TEST_REGION}
+        user_options = {"region": TEST_REGION}
+        operator = DataflowTemplatedJobStartOperator(
+            task_id=TASK_ID,
+            template=TEMPLATE,
+            job_name=JOB_NAME,
+            project_id=TEST_PROJECT,
+            deferrable=deferrable,
+            **{options_key: user_options},
+        )
+        operator.execute({"task_instance": mock.MagicMock()})
+
+        _, kwargs = mock_send.call_args
+        assert kwargs["location"] == TEST_REGION
+        assert operator.location == TEST_REGION
+        assert user_options == {"region": TEST_REGION}
 
     @pytest.mark.db_test
     @mock.patch(f"{DATAFLOW_PATH}.DataflowHook.start_template_dataflow")
