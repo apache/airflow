@@ -299,6 +299,129 @@ class TestCloudFirestoreHookWithPassedProjectId:
                 id="filters_completed_by_min_start_time",
             ),
             pytest.param(
+                {**EXPORT_DOCUMENT_BODY, "snapshotTime": "2026-12-23T10:00:00Z"},
+                [
+                    {
+                        "name": "op-different-snapshot-time",
+                        "done": False,
+                        "metadata": {
+                            "operationState": "PROCESSING",
+                            "outputUriPrefix": "gs://test-bucket/test-namespace",
+                            "collectionIds": ["test-collection"],
+                            "snapshotTime": "2026-12-23T09:30:00Z",
+                        },
+                    },
+                    {
+                        "name": "op-same-snapshot-time",
+                        "done": False,
+                        "metadata": {
+                            "operationState": "PROCESSING",
+                            "outputUriPrefix": "gs://test-bucket/test-namespace",
+                            "collectionIds": ["test-collection"],
+                            "snapshotTime": "2026-12-23T11:00:00+01:00",
+                        },
+                    },
+                ],
+                False,
+                None,
+                "op-same-snapshot-time",
+                id="skips_operation_with_different_snapshot_time",
+            ),
+            pytest.param(
+                {**EXPORT_DOCUMENT_BODY, "snapshotTime": "2026-12-23T10:00:00Z"},
+                [
+                    {
+                        "name": "op-different-snapshot-time",
+                        "done": False,
+                        "metadata": {
+                            "operationState": "PROCESSING",
+                            "outputUriPrefix": "gs://test-bucket/test-namespace",
+                            "collectionIds": ["test-collection"],
+                            "snapshotTime": "2026-12-23T09:30:00Z",
+                        },
+                    },
+                    {
+                        "name": "op-missing-snapshot-time",
+                        "done": False,
+                        "metadata": {
+                            "operationState": "PROCESSING",
+                            "outputUriPrefix": "gs://test-bucket/test-namespace",
+                            "collectionIds": ["test-collection"],
+                        },
+                    },
+                ],
+                False,
+                None,
+                None,
+                id="returns_none_when_no_operation_has_requested_snapshot_time",
+            ),
+            pytest.param(
+                {**EXPORT_DOCUMENT_BODY, "snapshotTime": "2026-12-23T10:00:00Z"},
+                [
+                    {
+                        "name": "op-completed-different-snapshot-time",
+                        "done": True,
+                        "metadata": {
+                            "operationState": "SUCCESSFUL",
+                            "outputUriPrefix": "gs://test-bucket/test-namespace",
+                            "collectionIds": ["test-collection"],
+                            "snapshotTime": "2026-12-23T09:30:00Z",
+                        },
+                    },
+                ],
+                True,
+                None,
+                None,
+                id="ignores_completed_operation_with_different_snapshot_time",
+            ),
+            pytest.param(
+                EXPORT_DOCUMENT_BODY,
+                [
+                    {
+                        "name": "op-explicit-snapshot-time",
+                        "done": False,
+                        "metadata": {
+                            "operationState": "PROCESSING",
+                            "outputUriPrefix": "gs://test-bucket/test-namespace",
+                            "collectionIds": ["test-collection"],
+                            "snapshotTime": "2026-12-23T09:30:00Z",
+                        },
+                    },
+                    {
+                        "name": "op-no-snapshot-time",
+                        "done": False,
+                        "metadata": {
+                            "operationState": "PROCESSING",
+                            "outputUriPrefix": "gs://test-bucket/test-namespace",
+                            "collectionIds": ["test-collection"],
+                        },
+                    },
+                ],
+                False,
+                None,
+                "op-no-snapshot-time",
+                id="unset_snapshot_time_only_matches_unset_operation",
+            ),
+            pytest.param(
+                {**EXPORT_DOCUMENT_BODY, "snapshotTime": "not-a-timestamp"},
+                [
+                    {
+                        "name": "op-valid-snapshot-time",
+                        "done": False,
+                        "metadata": {
+                            "operationState": "PROCESSING",
+                            "outputUriPrefix": "gs://test-bucket/test-namespace",
+                            "collectionIds": ["test-collection"],
+                            "snapshotTime": "2026-12-23T09:30:00Z",
+                        },
+                    },
+                ],
+                False,
+                None,
+                None,
+                id="invalid_snapshot_time_does_not_match",
+            ),
+            pytest.param(
                 {"collectionIds": ["test-collection"]},
                 [
                     {

@@ -57,7 +57,7 @@ You can also run the operator in deferrable mode by setting ``deferrable=True``:
 
 By default, ``reattach_on_restart=True`` allows retried tasks to reattach to an in-progress export
 operation or recover if an export with the same explicit ``outputUriPrefix`` path, ``collectionIds``,
-and ``namespaceIds`` started during the current Dag run has already completed.
+``namespaceIds``, and ``snapshotTime`` started during the current Dag run has already completed.
 
 You can use :ref:`Jinja templating <concepts:jinja-templating>` with
 :template-fields:`airflow.providers.google.firebase.operators.firestore.CloudFirestoreExportDatabaseOperator`
