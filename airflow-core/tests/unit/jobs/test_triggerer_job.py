@@ -7775,7 +7775,8 @@ async def test_shutdown_retries_cancellation_while_other_triggers_finish(mocker,
     mocker.patch.object(runner, "sync_state_to_supervisor", autospec=True)
     runner.comms_decoder = mocker.Mock(spec=TriggerCommsDecoder)
     runner.comms_decoder._reader_task = asyncio.create_task(asyncio.Event().wait())
-    started = asyncio.Barrier(4)
+    # Released by each trigger once it reaches the point where the test expects it to be cancelled.
+    running = asyncio.Semaphore(0)
     blocked = asyncio.Event()
     killing = asyncio.Event()
     cleaning = asyncio.Event()
@@ -7810,12 +7811,12 @@ async def test_shutdown_retries_cancellation_while_other_triggers_finish(mocker,
             return Producer()
 
         async def filter_shared_stream(self, shared_stream):
-            await started.wait()
+            running.release()
             async for item in shared_stream:
                 yield TriggerEvent(item)
 
         async def run(self):
-            await started.wait()
+            running.release()
             if self.role == "cleanup":
                 return
             try:
@@ -7850,7 +7851,8 @@ async def test_shutdown_retries_cancellation_while_other_triggers_finish(mocker,
     tasks = [details["task"] for details in runner.triggers.values()]
     run = asyncio.create_task(runner.arun())
     try:
-        await asyncio.wait_for(started.wait(), 5)
+        for _ in tasks:
+            await asyncio.wait_for(running.acquire(), 5)
         await asyncio.wait_for(cleaning.wait(), 5)
         runner.to_cancel.append(1)
         if case != "shutdown":
