@@ -17,9 +17,12 @@
 
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 
 from airflow_breeze.params.build_ci_params import BuildCiParams
+from airflow_breeze.params.build_prod_params import BuildProdParams
 
 INLINE_CACHE_FLAG = "--build-arg=BUILDKIT_INLINE_CACHE=1"
 
@@ -55,3 +58,15 @@ def test_cache_from_image_added_when_registry_cache_is_not_used():
 def test_no_cache_from_image_flag_when_unset():
     flags = BuildCiParams(docker_cache="registry").common_docker_build_flags
     assert not any(flag.startswith("--cache-from=localhost") for flag in flags)
+
+
+@pytest.mark.parametrize("params_class", [BuildCiParams, BuildProdParams])
+@mock.patch.dict(
+    "os.environ",
+    {"HTTPS_PROXY": "http://user:secret@proxy:3128", "no_proxy": "localhost", "HTTP_PROXY": ""},
+    clear=True,
+)
+def test_proxy_variables_forwarded_by_name(params_class):
+    flags = params_class().common_docker_build_flags
+    proxy_flags = [flag for flag in flags if "proxy" in flag.lower()]
+    assert proxy_flags == ["--build-arg=HTTPS_PROXY", "--build-arg=no_proxy"]

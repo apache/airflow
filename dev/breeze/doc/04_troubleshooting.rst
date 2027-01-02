@@ -226,6 +226,28 @@ issue. You may try running the below commands in the same terminal and then try 
     set HTTP_PROXY=null
     set HTTPS_PROXY=null
 
+Using Breeze behind a proxy
+---------------------------
+
+When your workstation needs a proxy to reach the internet, export the proxy variables before you run Breeze:
+
+.. code-block:: bash
+
+    export HTTP_PROXY=http://proxy.example.com:3128
+    export HTTPS_PROXY=http://proxy.example.com:3128
+    export NO_PROXY=localhost,127.0.0.1
+
+Breeze passes ``HTTP_PROXY``, ``HTTPS_PROXY``, ``FTP_PROXY``, ``NO_PROXY`` and ``ALL_PROXY`` (in upper or lower
+case) to the CI and PROD image builds. The build runs in a container, so the proxy address must be reachable from
+there: ``localhost`` points to the container and not to your workstation. Docker does not store these values in
+the image.
+
+The variables are not passed to the containers that Breeze starts, for example by ``breeze build-docs`` or
+``breeze shell``. If those need the proxy as well, configure it in ``~/.docker/config.json`` as described in
+`Use a proxy server with the Docker CLI <https://docs.docker.com/engine/cli/proxy/>`_. Add the names of the
+services your containers talk to, such as ``postgres``, to ``noProxy``. Pulling base images is done by the Docker
+daemon, which has `its own proxy settings <https://docs.docker.com/engine/daemon/proxy/>`_.
+
 ----
 
 Next step: Follow the `Test commands <05_test_commands.rst>`_ guide to running tests using Breeze.
