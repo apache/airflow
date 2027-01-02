@@ -22,24 +22,15 @@ Deferred vs Async Operators
 
 .. versionadded:: 3.2.0
 
-Airflow 3.2 introduces Python-native async support for tasks, allowing concurrent I/O within a single worker slot.
+Airflow 3.2 introduces async support for tasks (python sdk), allowing concurrent I/O within a single worker slot.
 This page explains how async operators differ from deferred operators and when to use each.
 
-.. versionchanged:: 3.3.0
-
-   Airflow 3.3 adds a third pattern for long-running tasks: resumable tasks, which use the
-   task state store to checkpoint progress across retries. For guidance on when to use
-   resumable tasks versus deferrable operators, see
-   :ref:`apache-airflow:concepts-resumable-tasks`. For details on the
-   :class:`~airflow.sdk.ResumableJobMixin` for external job crash recovery, see
-   :doc:`resumable-job-mixin`.
 
 Deferred Operators
 ------------------
 
 A deferred operator is an operator that can pause its execution until an external trigger event occurs,
 without holding a worker slot. For more details see :doc:`apache-airflow:authoring-and-scheduling/deferring`.
-Examples include the HttpOperator in deferrable mode, sensors or operators integrated with triggers.
 
 Key characteristics:
 
@@ -243,7 +234,7 @@ This allows multiple paginated requests to be performed efficiently within a sin
 
    async_msgraph_dag()
 
-When **not** to use Deferred vs Async Operators
+When **not** to use Deferred or Async Operators
 -----------------------------------------------
 
 While the previous sections explain when to prefer deferred or async operators,
