@@ -61,7 +61,6 @@ from airflow.providers.cncf.kubernetes.exceptions import KubernetesApiPermission
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import (
     AsyncKubernetesHook,
     KubernetesHook,
-    _split_log_bytes,
     _TimeoutAsyncK8sApiClient,
     _TimeoutK8sApiClient,
 )
@@ -1199,6 +1198,21 @@ class TestAsyncKubernetesHook:
         f.set_result(return_value)
         return f
 
+    @staticmethod
+    def mock_log_response(*chunks: bytes, record_pulls: list[bytes] | None = None, status: int = 200):
+        """Stand in for the streamed ``ClientResponse``: ``MagicMock``, since ``close()`` is sync."""
+
+        async def iter_chunked(_chunk_size):
+            for chunk in chunks:
+                if record_pulls is not None:
+                    record_pulls.append(chunk)
+                yield chunk
+
+        resp = MagicMock(spec=ClientResponse)
+        resp.content.iter_chunked = iter_chunked
+        resp.status = status
+        return resp
+
     @pytest_asyncio.fixture
     async def kube_config_loader(self):
         with mock.patch(self.KUBE_LOADER_CONFIG, autospec=True) as kube_config_loader:
@@ -2076,8 +2090,7 @@ class TestAsyncKubernetesHook:
     @pytest.mark.asyncio
     @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
     async def test_read_logs(self, lib_method, kube_config_loader, hook):
-        mock_raw_resp = mock.create_autospec(ClientResponse, instance=True)
-        mock_raw_resp.read.return_value = b"2023-01-11 Some string logs..."
+        mock_raw_resp = self.mock_log_response(b"2023-01-11 Some string logs...")
         lib_method.return_value = self.mock_await_result(mock_raw_resp)
 
         logs = await hook.read_logs(
@@ -2096,16 +2109,20 @@ class TestAsyncKubernetesHook:
             "timestamps": True,
             "since_seconds": 10,
             "_preload_content": False,
+            "_request_timeout": (API_TIMEOUT, API_TIMEOUT),
         }
         assert len(logs) == 1
         assert "2023-01-11 Some string logs..." in logs
+        mock_raw_resp.read.assert_not_awaited()
 
     @pytest.mark.asyncio
     @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
     async def test_read_logs_handles_non_utf8_bytes(self, lib_method, kube_config_loader, hook):
         """Non-UTF-8 bytes in pod logs are replaced instead of raising UnicodeDecodeError."""
-        mock_raw_resp = mock.create_autospec(ClientResponse, instance=True)
-        mock_raw_resp.read.return_value = b"2023-01-11 valid line\n2023-01-11 broken \x80\x81 bytes"
+        # Split mid-line to cover a line that spans two chunks as well.
+        mock_raw_resp = self.mock_log_response(
+            b"2023-01-11 first \x80 line\r\n2023-01-11 bro", b"ken \x80\x81 bytes\r"
+        )
         lib_method.return_value = self.mock_await_result(mock_raw_resp)
 
         logs = await hook.read_logs(
@@ -2114,32 +2131,62 @@ class TestAsyncKubernetesHook:
             container_name=CONTAINER_NAME,
         )
 
-        assert len(logs) == 2
-        assert "valid line" in logs[0]
-        # Non-UTF-8 bytes replaced with U+FFFD
-        assert "\ufffd" in logs[1]
-        mock_raw_resp.read.assert_awaited_once_with()
+        assert logs == ["2023-01-11 first \ufffd line", "2023-01-11 broken \ufffd\ufffd bytes"]
         lib_method.assert_called_once()
         assert lib_method.call_args.kwargs.get("_preload_content") is False
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.to_thread", autospec=True)
+    @pytest.mark.parametrize(
+        ("status", "expected_exception"),
+        [
+            pytest.param(403, KubernetesApiPermissionError, id="403_permission_error"),
+            pytest.param(500, async_client.ApiException, id="500_api_exception"),
+        ],
+    )
     @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
-    async def test_read_logs_decodes_off_the_event_loop(
-        self, lib_method, mock_to_thread, kube_config_loader, hook
+    async def test_stream_logs_raises_on_error_status(
+        self, lib_method, status, expected_exception, kube_config_loader, hook
     ):
-        """The CPU-bound decode/splitlines is offloaded to a worker thread, not run on the loop."""
-        raw_bytes = b"2023-01-11 Some string logs..."
-        mock_raw_resp = mock.create_autospec(ClientResponse, instance=True)
-        mock_raw_resp.read.return_value = raw_bytes
+        """``_preload_content=False`` skips the client's own status check, so the stream must do it."""
+        mock_raw_resp = self.mock_log_response(b"Forbidden\n", status=status)
         lib_method.return_value = self.mock_await_result(mock_raw_resp)
-        mock_to_thread.return_value = ["decoded line"]
 
-        logs = await hook.read_logs(name=POD_NAME, namespace=NAMESPACE, container_name=CONTAINER_NAME)
+        with pytest.raises(expected_exception):
+            await hook.stream_logs(name=POD_NAME, namespace=NAMESPACE).__anext__()
 
-        assert logs == ["decoded line"]
-        mock_raw_resp.read.assert_awaited_once_with()
-        mock_to_thread.assert_awaited_once_with(_split_log_bytes, raw_bytes)
+        mock_raw_resp.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
+    async def test_stream_logs_closes_response_when_consumer_stops_early(
+        self, lib_method, kube_config_loader, hook
+    ):
+        pulled: list[bytes] = []
+        mock_raw_resp = self.mock_log_response(
+            b"line one\n", b"line two\n", b"line three\n", record_pulls=pulled
+        )
+        lib_method.return_value = self.mock_await_result(mock_raw_resp)
+
+        stream = hook.stream_logs(name=POD_NAME, namespace=NAMESPACE)
+        first_batch = await stream.__anext__()
+        await stream.aclose()
+
+        assert first_batch == ["line one"]
+        mock_raw_resp.close.assert_called_once()
+        assert pulled == [b"line one\n"], "remaining chunks should never be fetched"
+
+    @pytest.mark.asyncio
+    @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
+    async def test_stream_logs_reassembles_a_line_split_across_chunks(
+        self, lib_method, kube_config_loader, hook
+    ):
+        fragments = [b"x" * 1024 for _ in range(50)]
+        lib_method.return_value = self.mock_await_result(
+            self.mock_log_response(*fragments, b"tail\nsecond line\n")
+        )
+        batches = [lines async for lines in hook.stream_logs(name=POD_NAME, namespace=NAMESPACE)]
+
+        assert batches == [["x" * (50 * 1024) + "tail", "second line"]]
 
     # The async hook talks to kubernetes_asyncio, whose ApiException does not derive from urllib3's
     # HTTPError, so these statuses only reach the handlers through the async exception type.

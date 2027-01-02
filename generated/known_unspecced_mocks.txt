@@ -320,7 +320,7 @@ providers/google/tests/unit/google/cloud/hooks/test_gcs.py::172
 providers/google/tests/unit/google/cloud/hooks/test_gdm.py::4
 providers/google/tests/unit/google/cloud/hooks/test_gen_ai.py::53
 providers/google/tests/unit/google/cloud/hooks/test_kms.py::7
-providers/google/tests/unit/google/cloud/hooks/test_kubernetes_engine.py::78
+providers/google/tests/unit/google/cloud/hooks/test_kubernetes_engine.py::77
 providers/google/tests/unit/google/cloud/hooks/test_looker.py::7
 providers/google/tests/unit/google/cloud/hooks/test_managed_kafka.py::14
 providers/google/tests/unit/google/cloud/hooks/test_natural_language.py::9

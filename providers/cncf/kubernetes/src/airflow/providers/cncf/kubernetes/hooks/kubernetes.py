@@ -40,7 +40,7 @@ from airflow.providers.cncf.kubernetes.kube_client import (
     _TimeoutAsyncK8sApiClient,
     _TimeoutK8sApiClient,
 )
-from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import generic_api_retry
+from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import API_TIMEOUT, generic_api_retry
 from airflow.providers.cncf.kubernetes.utils.container import (
     container_is_completed,
     container_is_running,
@@ -65,6 +65,8 @@ JOB_FINAL_STATUS_CONDITION_TYPES = {
 }
 
 JOB_STATUS_CONDITION_TYPES = JOB_FINAL_STATUS_CONDITION_TYPES | {"Suspended"}
+
+_LOG_STREAM_CHUNK_SIZE = 64 * 1024
 
 
 def _load_body_to_dict(body: str) -> dict:
@@ -828,8 +830,9 @@ def _get_bool(val) -> bool | None:
     return None
 
 
-def _split_log_bytes(raw_bytes: bytes) -> list[str]:
-    return raw_bytes.decode("utf-8", errors="replace").splitlines()
+def _decode_log_line(line: bytes) -> str:
+    """Decode a pod log line, replacing invalid UTF-8 (e.g. binary data) instead of raising."""
+    return line.removesuffix(b"\r").decode("utf-8", errors="replace")
 
 
 class AsyncKubernetesHook(KubernetesHook):
@@ -1173,30 +1176,58 @@ class AsyncKubernetesHook(KubernetesHook):
         :param container_name: Name of the container inside the pod.
         :param since_seconds: Only return logs newer than a relative duration in seconds.
         """
-        async with self.get_conn() as connection:
-            try:
-                v1_api = async_client.CoreV1Api(connection)
-                # Always retrieve raw bytes and decode with 'replace' to avoid
-                # UnicodeDecodeError when pod output contains non-UTF-8 bytes
-                # (e.g. binary data, truncated multi-byte sequences).
-                # kubernetes_asyncio's default decoding uses strict UTF-8 which
-                # crashes the task in those cases.
-                kwargs: dict[str, Any] = {
-                    "name": name,
-                    "namespace": namespace,
-                    "follow": False,
-                    "timestamps": True,
-                    "_preload_content": False,
-                }
-                if container_name is not None:
-                    kwargs["container"] = container_name
-                if since_seconds is not None:
-                    kwargs["since_seconds"] = since_seconds
+        return [
+            line
+            async for lines in self.stream_logs(
+                name=name, namespace=namespace, container_name=container_name, since_seconds=since_seconds
+            )
+            for line in lines
+        ]
 
+    async def stream_logs(
+        self, name: str, namespace: str, container_name: str | None = None, since_seconds: int | None = None
+    ) -> AsyncGenerator[list[str], None]:
+        """
+        Yield pod log lines in batches as they arrive, without buffering the whole window.
+
+        :param name: Name of the pod.
+        :param namespace: Name of the pod's namespace.
+        :param container_name: Name of the container inside the pod.
+        :param since_seconds: Only return logs newer than a relative duration in seconds.
+        """
+        async with self.get_conn() as connection:
+            v1_api = async_client.CoreV1Api(connection)
+            kwargs: dict[str, Any] = {
+                "name": name,
+                "namespace": namespace,
+                "follow": False,
+                "timestamps": True,
+                "_preload_content": False,
+                "_request_timeout": (API_TIMEOUT, API_TIMEOUT),
+            }
+            if container_name is not None:
+                kwargs["container"] = container_name
+            if since_seconds is not None:
+                kwargs["since_seconds"] = since_seconds
+
+            try:
                 raw_resp: ClientResponse = await v1_api.read_namespaced_pod_log(**kwargs)  # type: ignore  # _preload_content=False makes returning ClientResponse instead of str!
-                raw_bytes = await raw_resp.read()
-                # CPU-bound decode/split, offloaded so it can't block the triggerer event loop.
-                return await asyncio.to_thread(_split_log_bytes, raw_bytes)
+                with contextlib.closing(raw_resp):
+                    # ``_preload_content=False`` skips kubernetes_asyncio's own status check.
+                    if not 200 <= raw_resp.status <= 299:
+                        raise async_client.ApiException(status=raw_resp.status, reason=raw_resp.reason)
+                    pending: list[bytes] = []
+                    # ``async for line in raw_resp.content`` raises ``LineTooLong`` past 4 MiB.
+                    async for chunk in raw_resp.content.iter_chunked(_LOG_STREAM_CHUNK_SIZE):
+                        *lines, tail = chunk.split(b"\n")
+                        if lines:
+                            lines[0] = b"".join([*pending, lines[0]])
+                            pending.clear()
+                            yield [_decode_log_line(line) for line in lines]
+                        if tail:
+                            pending.append(tail)
+                    if pending:
+                        yield [_decode_log_line(b"".join(pending))]
             except async_client.ApiException as e:
                 if e.status == 403:
                     raise KubernetesApiPermissionError("Permission denied (403) from Kubernetes API.") from e

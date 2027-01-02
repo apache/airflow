@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+import threading
 from datetime import UTC, datetime, timedelta
 from json.decoder import JSONDecodeError
 from typing import TYPE_CHECKING, cast
@@ -28,6 +29,7 @@ from unittest.mock import MagicMock, PropertyMock, create_autospec, patch
 import pendulum
 import pytest
 import time_machine
+from aiohttp import ClientPayloadError
 from kubernetes.client import (
     ApiClient,
     Configuration,
@@ -48,11 +50,12 @@ from kubernetes.client import (
 )
 from kubernetes.client.rest import ApiException
 from kubernetes.stream.ws_client import STDOUT_CHANNEL, WSClient
+from kubernetes_asyncio.client.exceptions import ApiException as AsyncApiException
 from urllib3.exceptions import HTTPError as BaseHTTPError
 from urllib3.response import HTTPResponse
 from websocket import ABNF, WebSocket
 
-from airflow.providers.cncf.kubernetes.exceptions import KubernetesApiError
+from airflow.providers.cncf.kubernetes.exceptions import KubernetesApiError, KubernetesApiPermissionError
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import AsyncKubernetesHook
 from airflow.providers.cncf.kubernetes.utils.pod_manager import (
     AsyncPodManager,
@@ -1768,6 +1771,16 @@ class TestPodManager:
         assert mock_sleep.call_count == 1
 
 
+def _fake_stream_logs(batches, error=None):
+    async def stream_logs(**kwargs):
+        for batch in batches:
+            yield batch
+        if error:
+            raise error
+
+    return stream_logs
+
+
 class TestAsyncPodManager:
     @pytest.fixture
     def mock_log_info(self):
@@ -2154,7 +2167,7 @@ class TestAsyncPodManager:
         container_name = "base"
         since_time = now.subtract(minutes=1)
         mock_async_hook = mock.AsyncMock(spec=AsyncKubernetesHook)
-        mock_async_hook.read_logs.return_value = log_lines
+        mock_async_hook.stream_logs = _fake_stream_logs([[line] for line in log_lines])
 
         with mock.patch(
             "airflow.providers.cncf.kubernetes.utils.pod_manager.pendulum.now",
@@ -2185,38 +2198,192 @@ class TestAsyncPodManager:
         container_name = "base"
         since_time = pendulum.now().subtract(minutes=1)
 
-        async def fake_read_logs(**kwargs):
-            raise KubernetesApiError("error")
-
-        self.async_pod_manager._hook.read_logs = fake_read_logs
+        self.mock_async_hook.stream_logs = _fake_stream_logs([], error=KubernetesApiError("error"))
         with pytest.raises(KubernetesApiError):
             await self.async_pod_manager.fetch_container_logs_before_current_sec(
                 pod=pod, container_name=container_name, since_time=since_time
             )
 
-    @pytest.mark.asyncio
-    @mock.patch("asyncio.to_thread", new_callable=lambda: mock.AsyncMock(spec=asyncio.to_thread))
-    async def test_fetch_container_logs_offloads_parse_off_the_event_loop(self, mock_to_thread):
-        """The CPU-bound per-line parse/emit loop is offloaded to a worker thread, not run on the loop."""
+    @pytest.fixture
+    def now(self):
         now = pendulum.datetime(2024, 1, 1, 12, 0, 0)
-        pod = mock.MagicMock(spec=POD_SPEC_ATTRS)
-        container_name = "base"
-        log_lines = [f"{now.subtract(seconds=2).to_iso8601_string()} hello"]
-        self.mock_async_hook.read_logs.return_value = log_lines
-
         with mock.patch(
             "airflow.providers.cncf.kubernetes.utils.pod_manager.pendulum.now",
             return_value=now,
             autospec=True,
         ):
+            yield now
+
+    @pytest.mark.asyncio
+    async def test_fetch_container_logs_consumes_the_stream_incrementally(self, now):
+        """Lines are emitted as they arrive, so a large window is never held in memory at once."""
+        stamp = now.subtract(seconds=2).to_iso8601_string()
+        log_lines = [f"{stamp} line {i}" for i in range(5)]
+
+        produced: list[str] = []
+        emitted_after: list[int] = []
+
+        async def stream_logs(**kwargs):
+            for line in log_lines:
+                produced.append(line)
+                yield [line]
+
+        self.mock_async_hook.stream_logs = stream_logs
+
+        def record(level, fmt, container, message):
+            emitted_after.append(len(produced))
+
+        with mock.patch.object(self.async_pod_manager.log, "log", side_effect=record, autospec=True):
             result = await self.async_pod_manager.fetch_container_logs_before_current_sec(
-                pod=pod, container_name=container_name, since_time=now.subtract(minutes=1)
+                pod=mock.MagicMock(spec=POD_SPEC_ATTRS),
+                container_name="base",
+                since_time=now.subtract(minutes=1),
             )
 
         assert result == now
-        mock_to_thread.assert_awaited_once_with(
-            self.async_pod_manager._emit_container_logs, log_lines, now, container_name
+        assert emitted_after[0] < len(log_lines)
+
+    @pytest.mark.asyncio
+    async def test_fetch_container_logs_closes_the_stream_at_the_current_second(self, now):
+        stamp = now.subtract(seconds=2).to_iso8601_string()
+        log_lines = [
+            f"{stamp} old line",
+            f"{now.to_iso8601_string()} line of the current second",
+            f"{stamp} never pulled",
+        ]
+
+        pulled: list[str] = []
+        closed: list[bool] = []
+
+        async def stream_logs(**kwargs):
+            try:
+                for line in log_lines:
+                    pulled.append(line)
+                    yield [line]
+            finally:
+                closed.append(True)
+
+        self.mock_async_hook.stream_logs = stream_logs
+
+        with mock.patch.object(self.async_pod_manager.log, "log", autospec=True):
+            await self.async_pod_manager.fetch_container_logs_before_current_sec(
+                pod=mock.MagicMock(spec=POD_SPEC_ATTRS),
+                container_name="base",
+                since_time=now.subtract(minutes=1),
+            )
+
+        assert closed == [True]
+        assert pulled == log_lines[:2]
+
+    @pytest.mark.asyncio
+    async def test_fetch_container_logs_emits_off_the_event_loop(self, now):
+        """The log socket can block, so neither a batch nor the last message is logged on the loop."""
+        stamp = now.subtract(seconds=2).to_iso8601_string()
+        self.mock_async_hook.stream_logs = _fake_stream_logs([[f"{stamp} first", f"{stamp} last"]])
+        emitting_threads: list[int] = []
+
+        def record(level, fmt, container, message):
+            emitting_threads.append(threading.get_ident())
+
+        with mock.patch.object(self.async_pod_manager.log, "log", side_effect=record, autospec=True):
+            await self.async_pod_manager.fetch_container_logs_before_current_sec(
+                pod=mock.MagicMock(spec=POD_SPEC_ATTRS), container_name="base"
+            )
+
+        assert len(emitting_threads) == 2
+        assert threading.get_ident() not in emitting_threads
+
+    @pytest.mark.asyncio
+    @mock.patch("builtins.print", autospec=True)
+    async def test_fetch_container_logs_keeps_messages_whole_and_in_order_across_batches(
+        self, mock_print, now
+    ):
+        stamp = now.subtract(seconds=2).to_iso8601_string()
+        self.mock_async_hook.stream_logs = _fake_stream_logs(
+            [
+                [f"{stamp} ::group::g", f"{stamp} a"],
+                ["more a", f"{stamp} b"],
+                [f"{stamp} ::endgroup::"],
+            ]
         )
+        emitted: list[str] = []
+        mock_print.side_effect = emitted.append
+
+        def record(level, fmt, container, message):
+            emitted.append(message)
+
+        with mock.patch.object(self.async_pod_manager.log, "log", side_effect=record, autospec=True):
+            await self.async_pod_manager.fetch_container_logs_before_current_sec(
+                pod=mock.MagicMock(spec=POD_SPEC_ATTRS), container_name="base"
+            )
+
+        assert emitted == ["::group::g", "a\nmore a", "b", "::endgroup::"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("line_offsets", "error", "expected_logged", "expected_offset"),
+        [
+            pytest.param([-9, -8], ClientPayloadError("cut"), ["-9"], -9, id="connection_breaks"),
+            pytest.param([], AsyncApiException(status=500), [], -60, id="500"),
+            pytest.param([], KubernetesApiPermissionError("403"), [], -60, id="403"),
+        ],
+    )
+    async def test_fetch_container_logs_continues_near_a_failed_read(
+        self, now, line_offsets, error, expected_logged, expected_offset
+    ):
+        self.mock_async_hook.stream_logs = _fake_stream_logs(
+            [[f"{now.add(seconds=offset).to_iso8601_string()} {offset}"] for offset in line_offsets],
+            error=error,
+        )
+
+        with (
+            mock.patch.object(self.async_pod_manager.log, "log", autospec=True) as mock_log,
+            mock.patch.object(self.async_pod_manager.log, "warning", autospec=True) as mock_warning,
+        ):
+            result = await self.async_pod_manager.fetch_container_logs_before_current_sec(
+                pod=mock.MagicMock(spec=POD_SPEC_ATTRS),
+                container_name="base",
+                since_time=now.subtract(seconds=60),
+            )
+
+        # The message at -8 was buffered but not logged, so the next read has to include it.
+        assert result == now.add(seconds=expected_offset)
+        assert [call.args[-1] for call in mock_log.call_args_list] == expected_logged
+        mock_warning.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_fetch_container_logs_stops_emitting_when_cancelled(self, now):
+        stamp = now.subtract(seconds=2).to_iso8601_string()
+        started, release = threading.Event(), threading.Event()
+        emitted: list[str] = []
+
+        def record(level, fmt, container, message):
+            emitted.append(message)
+            started.set()
+            release.wait(5)
+
+        async def stream_logs(**kwargs):
+            try:
+                yield [f"{stamp} m{i}" for i in range(5)]
+            finally:
+                # Let the thread finish here, so a missing or late signal shows up as extra messages.
+                release.set()
+                await asyncio.get_running_loop().shutdown_default_executor()
+
+        self.mock_async_hook.stream_logs = stream_logs
+
+        with mock.patch.object(self.async_pod_manager.log, "log", side_effect=record, autospec=True):
+            task = asyncio.create_task(
+                self.async_pod_manager.fetch_container_logs_before_current_sec(
+                    pod=mock.MagicMock(spec=POD_SPEC_ATTRS), container_name="base"
+                )
+            )
+            assert await asyncio.to_thread(started.wait, 5)
+            task.cancel("user action")
+            with pytest.raises(asyncio.CancelledError, match="user action"):
+                await task
+
+        assert emitted == ["m0"]
 
 
 class TestPodLogsConsumer:
