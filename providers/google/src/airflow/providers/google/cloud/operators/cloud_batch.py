@@ -18,22 +18,25 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from functools import cached_property
+from typing import TYPE_CHECKING, cast
 
-from google.cloud.batch_v1 import Job, Task
+from google.api_core.exceptions import NotFound
+from google.cloud.batch_v1 import Job, JobStatus, Task
 
-from airflow.providers.common.compat.sdk import AirflowException, conf
+from airflow.providers.common.compat.sdk import AirflowException, ResumableJobMixin, conf
 from airflow.providers.google.cloud.hooks.cloud_batch import CloudBatchHook
 from airflow.providers.google.cloud.operators.cloud_base import GoogleCloudBaseOperator
 from airflow.providers.google.cloud.triggers.cloud_batch import CloudBatchJobFinishedTrigger
 
 if TYPE_CHECKING:
     from google.api_core import operation
+    from pydantic import JsonValue
 
     from airflow.providers.common.compat.sdk import Context
 
 
-class CloudBatchSubmitJobOperator(GoogleCloudBaseOperator):
+class CloudBatchSubmitJobOperator(ResumableJobMixin, GoogleCloudBaseOperator):
     """
     Submit a job and wait for its completion.
 
@@ -55,9 +58,15 @@ class CloudBatchSubmitJobOperator(GoogleCloudBaseOperator):
         Service Account Token Creator IAM role to the directly preceding identity, with first
         account from the list granting this role to the originating account (templated).
     :param deferrable: Run operator in the deferrable mode
+    :param durable: In synchronous mode, when ``True`` (the default), the submitted Batch job name is
+        persisted to task state before polling begins. On retry, the operator uses the saved name to
+        reconnect to the existing job rather than submitting it again.
+        Set to ``False`` to always submit on retry.
+        Requires Airflow 3.3+; no-op on earlier versions.
 
     """
 
+    external_id_key = "cloud_batch_job_name"
     template_fields = ("project_id", "region", "gcp_conn_id", "impersonation_chain", "job_name", "job")
     template_fields_renderers = {"job": "json"}
 
@@ -72,8 +81,13 @@ class CloudBatchSubmitJobOperator(GoogleCloudBaseOperator):
         gcp_conn_id: str = "google_cloud_default",
         impersonation_chain: str | Sequence[str] | None = None,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
+        durable: bool | None = None,
         **kwargs,
     ) -> None:
+        # Named here (not left to **kwargs) so default_args reaches it on every
+        # supported Airflow version.
+        if durable is not None:
+            kwargs["durable"] = durable
         super().__init__(**kwargs)
         self.project_id = project_id
         self.region = region
@@ -85,6 +99,11 @@ class CloudBatchSubmitJobOperator(GoogleCloudBaseOperator):
         self.impersonation_chain = impersonation_chain
         self.deferrable = deferrable
         self.polling_period_seconds = polling_period_seconds
+        self._batch_job: Job | None = None
+
+    @cached_property
+    def hook(self) -> CloudBatchHook:
+        return CloudBatchHook(self.gcp_conn_id, self.impersonation_chain)
 
     def prepare_template(self) -> None:
         # Normalize Job protobuf to dict so Airflow's template renderer can descend
@@ -93,20 +112,14 @@ class CloudBatchSubmitJobOperator(GoogleCloudBaseOperator):
             self.job = Job.to_dict(self.job)
 
     def execute(self, context: Context):
-        hook: CloudBatchHook = CloudBatchHook(self.gcp_conn_id, self.impersonation_chain)
-        job = hook.submit_batch_job(
+        if not self.deferrable:
+            # A reconnect returns what poll_until_complete returns, so read the job from self._batch_job.
+            self.execute_resumable(context)
+            return Job.to_dict(cast("Job", self._batch_job))
+
+        job = self.hook.submit_batch_job(
             job_name=self.job_name, job=self.job, region=self.region, project_id=self.project_id
         )
-
-        if not self.deferrable:
-            completed_job = hook.wait_for_job(
-                job_name=job.name,
-                polling_period_seconds=self.polling_period_seconds,
-                timeout=self.timeout_seconds,
-            )
-
-            return Job.to_dict(completed_job)
-
         self.defer(
             trigger=CloudBatchJobFinishedTrigger(
                 job_name=job.name,
@@ -119,6 +132,38 @@ class CloudBatchSubmitJobOperator(GoogleCloudBaseOperator):
             ),
             method_name="execute_complete",
         )
+
+    def submit_job(self, context: Context) -> JsonValue:
+        job = self.hook.submit_batch_job(
+            job_name=self.job_name, job=self.job, region=self.region, project_id=self.project_id
+        )
+        return job.name
+
+    def get_job_status(self, external_id: JsonValue, context: Context) -> str:
+        """Query the job state; a missing job degrades to a not_found sentinel."""
+        try:
+            self._batch_job = self.hook.get_job(job_name=str(external_id))
+        except NotFound:
+            return "not_found"
+        state = self._batch_job.status.state
+        # proto-plus returns a state newer than the installed client as a plain int.
+        return state.name if isinstance(state, JobStatus.State) else str(state)
+
+    def is_job_active(self, status: str) -> bool:
+        return status in ("QUEUED", "SCHEDULED", "RUNNING")
+
+    def is_job_succeeded(self, status: str) -> bool:
+        return status == "SUCCEEDED"
+
+    def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:
+        self._batch_job = self.hook.wait_for_job(
+            job_name=str(external_id),
+            polling_period_seconds=self.polling_period_seconds,
+            timeout=self.timeout_seconds,
+        )
+
+    def get_job_result(self, external_id: JsonValue, context: Context) -> Job | None:
+        return self._batch_job
 
     def execute_complete(self, context: Context, event: dict):
         job_status = event["status"]

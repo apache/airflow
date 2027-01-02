@@ -369,7 +369,7 @@ providers/google/tests/unit/google/cloud/operators/test_alloy_db.py::249
 providers/google/tests/unit/google/cloud/operators/test_bigquery.py::229
 providers/google/tests/unit/google/cloud/operators/test_bigquery_dts.py::30
 providers/google/tests/unit/google/cloud/operators/test_bigtable.py::59
-providers/google/tests/unit/google/cloud/operators/test_cloud_batch.py::18
+providers/google/tests/unit/google/cloud/operators/test_cloud_batch.py::16
 providers/google/tests/unit/google/cloud/operators/test_cloud_build.py::32
 providers/google/tests/unit/google/cloud/operators/test_cloud_composer.py::50
 providers/google/tests/unit/google/cloud/operators/test_cloud_logging_sink.py::31
