@@ -16,22 +16,33 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
+import threading
+
 import pytest
+from confluent_kafka import KafkaError
+from structlog.contextvars import bound_contextvars, merge_contextvars
+from structlog.testing import capture_logs
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
 
 if not AIRFLOW_V_3_3_PLUS:
     pytest.skip("Kafka shared-stream triggers need Airflow 3.3+", allow_module_level=True)
 
-from airflow.providers.apache.kafka.hooks.consume import KafkaConsumerHook
+from airflow.providers.apache.kafka.hooks.consume import (
+    KafkaAuthenticationError,
+    KafkaConsumerHook,
+    error_callback,
+)
 from airflow.providers.apache.kafka.hooks.produce import KafkaProducerHook
 from airflow.providers.apache.kafka.triggers.shared_stream import (
+    MAX_DIAGNOSTIC_QUEUE_SIZE,
     KafkaBrokerPayload,
     KafkaSharedStreamProducer,
     KafkaSharedStreamTrigger,
 )
 from airflow.triggers.base import TriggerEvent
-from airflow.triggers.shared_stream import AdvanceItem, AdvanceOutcome
+from airflow.triggers.shared_stream import AdvanceItem, AdvanceOutcome, SharedStreamManager
 
 
 class _FakeMessage:
@@ -70,6 +81,10 @@ class _FakeConsumer:
         self.committed: list = []
         self.seeks: list = []
         self.closed = False
+        self.subscriptions: list[list[str]] = []
+
+    def subscribe(self, topics):
+        self.subscriptions.append(list(topics))
 
     def poll(self, timeout):
         return self._messages.pop(0) if self._messages else None
@@ -475,3 +490,247 @@ class TestKafkaSharedStreamTrigger:
         trigger = KafkaSharedStreamTrigger(topics=["orders"])
         with pytest.raises(NotImplementedError, match="shared-stream manager"):
             await anext(trigger.run())
+
+
+class TestKafkaBrokerDiagnostics:
+    @pytest.mark.asyncio
+    async def test_outage_logging_and_recovery_with_shared_watchers(self, mocker):
+        """Report broker errors during empty polls without disrupting acknowledgments."""
+        loop = asyncio.get_running_loop()
+        outage_observed = asyncio.Event()
+        commit_observed = asyncio.Event()
+        recovered = threading.Event()
+
+        consumer = _FakeConsumer()
+        unrelated_consumer = _FakeConsumer()
+
+        _patch_connection(mocker)
+        mocker.patch.object(
+            KafkaConsumerHook,
+            "_build_config",
+            autospec=True,
+            side_effect=lambda hook: {
+                "bootstrap.servers": "localhost:9092",
+                "group.id": hook.kafka_config_id,
+                "enable.auto.commit": False,
+            },
+        )
+
+        poll_count = 0
+        delivered = False
+
+        def create_consumer(config):
+            if config["group.id"] == "unrelated":
+                return unrelated_consumer
+
+            def poll(timeout):
+                nonlocal poll_count, delivered
+                poll_count += 1
+
+                if poll_count == 1:
+                    config["error_cb"](KafkaError(KafkaError._ALL_BROKERS_DOWN, "broker outage"))
+                    return None
+
+                if poll_count == 2:
+                    loop.call_soon_threadsafe(outage_observed.set)
+
+                if recovered.is_set() and not delivered:
+                    delivered = True
+                    return _FakeMessage(b"recovered", offset=42)
+
+                return None
+
+            consumer.poll = poll
+            return consumer
+
+        factory = mocker.patch(
+            "airflow.providers.apache.kafka.hooks.consume.Consumer",
+            spec=True,
+            side_effect=create_consumer,
+        )
+
+        original_commit = consumer.commit
+
+        def commit(offsets, asynchronous):
+            original_commit(offsets, asynchronous)
+            loop.call_soon_threadsafe(commit_observed.set)
+
+        consumer.commit = commit
+
+        trigger = KafkaSharedStreamTrigger(topics=["orders"])
+        unrelated = KafkaSharedStreamTrigger(topics=["other"], kafka_config_id="unrelated")
+        key = trigger.shared_stream_key()
+        unrelated_key = unrelated.shared_stream_key()
+        pending = []
+
+        with capture_logs(processors=[merge_contextvars]) as logs:
+            manager = SharedStreamManager()
+
+            try:
+                with bound_contextvars(trigger_id=1):
+                    raw1 = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+                raw2 = manager.subscribe(trigger_id=2, trigger=trigger, key=key)
+
+                manager.subscribe(trigger_id=3, trigger=trigger, key=key)
+                await manager.unsubscribe(3, key)
+
+                manager.subscribe(trigger_id=4, trigger=unrelated, key=unrelated_key)
+
+                group = manager._groups[key]
+
+                await asyncio.wait_for(outage_observed.wait(), timeout=10)
+
+                diagnostics = [
+                    record for record in logs if record.get("event") == "Shared stream broker diagnostic"
+                ]
+
+                assert sorted(record["trigger_id"] for record in diagnostics) == [1, 2]
+                assert all("broker outage" in record["diagnostic"] for record in diagnostics)
+                assert all(record["log_level"] == "warning" for record in diagnostics)
+
+                assert manager._groups[key] is group
+                assert not consumer.closed
+                assert not group._terminated
+                assert not group._failed_subscribers
+                assert not group._outstanding
+                assert all(q.empty() for q in group._subscribers.values())
+                assert not consumer.committed
+                assert not consumer.seeks
+
+                # Recover without replacing the consumer or shared group.
+                recovered.set()
+
+                events1 = trigger.filter_shared_stream(raw1)
+                events2 = trigger.filter_shared_stream(raw2)
+
+                event1, event2 = await asyncio.wait_for(
+                    asyncio.gather(anext(events1), anext(events2)),
+                    timeout=10,
+                )
+
+                assert event1.payload == "recovered"
+                assert event2.payload == "recovered"
+
+                seq1 = manager.bind_pending_event(trigger_id=1, key=key)
+                seq2 = manager.bind_pending_event(trigger_id=2, key=key)
+
+                assert seq1 is not None
+                assert seq2 is not None
+                assert seq1 != seq2
+
+                # Resume the iterators to close their binding windows.
+                pending = [
+                    asyncio.create_task(anext(events1)),
+                    asyncio.create_task(anext(events2)),
+                ]
+                await asyncio.sleep(0)
+
+                assert not consumer.committed
+
+                manager.confirm_persisted([seq1])
+                await asyncio.sleep(0)
+                assert not consumer.committed
+
+                manager.confirm_persisted([seq2])
+                await asyncio.wait_for(commit_observed.wait(), timeout=10)
+
+                assert len(consumer.committed) == 1
+                committed = consumer.committed[0]
+                assert len(committed) == 1
+                assert committed[0].topic == "orders"
+                assert committed[0].partition == 0
+                assert committed[0].offset == 43
+
+                assert not consumer.seeks
+                assert manager._groups[key] is group
+                assert factory.call_count == 2
+                assert consumer.subscriptions == [["orders"]]
+
+            finally:
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+                await manager.stop_all()
+
+        assert consumer.closed
+
+    @pytest.mark.asyncio
+    async def test_without_diagnostics_logger_preserves_default_callback(self, mocker, capsys):
+        """Older cores retain the original broker error reporting behavior."""
+        consumer = _FakeConsumer()
+        _patch_connection(mocker)
+
+        mocker.patch.object(
+            KafkaConsumerHook,
+            "_build_config",
+            autospec=True,
+            return_value={
+                "bootstrap.servers": "localhost:9092",
+                "enable.auto.commit": False,
+            },
+        )
+
+        def create_consumer(config):
+            assert config["error_cb"] is error_callback
+
+            def poll(timeout):
+                config["error_cb"](KafkaError(KafkaError._TRANSPORT, "broker unavailable"))
+                return _FakeMessage(b"message")
+
+            consumer.poll = poll
+            return consumer
+
+        mocker.patch(
+            "airflow.providers.apache.kafka.hooks.consume.Consumer",
+            spec=True,
+            side_effect=create_consumer,
+        )
+
+        producer = KafkaSharedStreamProducer(topics=["orders"])
+        stream = producer.open_stream()
+
+        try:
+            value, _ = await asyncio.wait_for(anext(stream), timeout=10)
+            assert value == b"message"
+            assert "broker unavailable" in capsys.readouterr().out
+        finally:
+            await stream.aclose()
+            await producer.aclose()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("diagnostic_count", [1, MAX_DIAGNOSTIC_QUEUE_SIZE])
+    async def test_poll_failure_flushes_diagnostics(self, mocker, diagnostic_count):
+        consumer = _FakeConsumer()
+        diagnostics: list[str] = []
+        _patch_connection(mocker)
+        mocker.patch.object(
+            KafkaConsumerHook,
+            "_build_config",
+            autospec=True,
+            return_value={"bootstrap.servers": "localhost:9092", "enable.auto.commit": False},
+        )
+        broker_errors = [KafkaError(i + 1, f"broker unavailable {i}") for i in range(diagnostic_count)]
+
+        def create_consumer(config):
+            def poll(timeout):
+                for broker_error in broker_errors:
+                    config["error_cb"](broker_error)
+                config["error_cb"](KafkaError(KafkaError._AUTHENTICATION))
+
+            consumer.poll = poll
+            return consumer
+
+        mocker.patch(
+            "airflow.providers.apache.kafka.hooks.consume.Consumer", spec=True, side_effect=create_consumer
+        )
+        producer = KafkaSharedStreamProducer(topics=["orders"])
+        producer.set_diagnostics_logger(diagnostics.extend)
+        stream = producer.open_stream()
+        try:
+            with pytest.raises(KafkaAuthenticationError, match="Authentication failed"):
+                await asyncio.wait_for(anext(stream), timeout=10)
+            assert diagnostics == [f"Kafka broker error: {error}" for error in broker_errors]
+        finally:
+            await stream.aclose()
+            await producer.aclose()

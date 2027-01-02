@@ -469,6 +469,17 @@ class SharedStreamProducer(ABC):
         default implementation does nothing.
         """
 
+    def set_diagnostics_logger(self, logger: Callable[[list[str]], None]) -> None:
+        """
+        Set the callback for logging diagnostic messages from the broker.
+
+        Producers should invoke the callback on the event-loop thread when
+        diagnostic messages are available, including during empty polls.
+        The default implementation does nothing.
+
+        :param logger: A callable accepting a batch of diagnostic messages.
+        """
+
 
 @dataclass(slots=True)
 class _SubscriberBinding:
@@ -727,6 +738,7 @@ class _SharedStreamGroup:
                 # A factory failure flows through the terminal broadcast
                 # path below, like any other poll failure.
                 producer = self.trigger_class.create_shared_stream_producer(self.kwargs)
+                producer.set_diagnostics_logger(self._handle_diagnostics)
                 # Non-Optional alias for the fan-out section below; ``producer``
                 # itself stays Optional for the ``finally`` aclose.
                 ack_producer: SharedStreamProducer = producer
@@ -1184,6 +1196,20 @@ class _SharedStreamGroup:
             except asyncio.QueueEmpty:
                 break
         queue.put_nowait(failure)
+
+    def _handle_diagnostics(self, diagnostics: list[str]) -> None:
+        """Log broker diagnostics for each active subscriber."""
+        if self._terminated:
+            return
+
+        snapshot = set(self._subscribers) - self._failed_subscribers
+        for trigger_id in snapshot:
+            for diagnostic in diagnostics:
+                self.log.warning(
+                    "Shared stream broker diagnostic",
+                    trigger_id=trigger_id,
+                    diagnostic=diagnostic,
+                )
 
     def is_empty(self) -> bool:
         return not self._subscribers
