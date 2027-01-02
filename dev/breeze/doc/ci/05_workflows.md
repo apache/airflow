@@ -641,6 +641,12 @@ has a timeout, so a stuck job never holds an EC2 instance for hours. The Windows
 RunsOn's `windows25-full-x64` image where it is a RunsOn label, `windows-2025` where it
 is a public one.
 
+The [two runner priorities](04_selective_checks.md#self-hosted-runson-vs-public-runners) also apply
+to the PR checks above. Bookkeeping jobs can read the PR label before selective checks run. On branch
+runs they retain normal priority while selective checks identify release branches for the build and
+test jobs. Docker release builds, release constraints and Java SDK tag and dispatch verification
+request release priority directly. Ordinary Java SDK PRs keep normal priority.
+
 ### Dependency upgrade diagnostics
 
 Scheduled and manually dispatched AMD canaries on `main` keep the dependency freshness

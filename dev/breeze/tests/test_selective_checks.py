@@ -6104,6 +6104,7 @@ HEAD_SHA = "a" * 40
 @pytest.fixture(autouse=True)
 def _no_runner_variables(monkeypatch):
     monkeypatch.delenv("USE_PUBLIC_RUNNERS", raising=False)
+    monkeypatch.delenv("RUNS_ON_RELEASE_ENABLED", raising=False)
     monkeypatch.delenv("USE_IN_MEMORY_DOCKER", raising=False)
 
 
@@ -6124,6 +6125,94 @@ def _pull_request_context(
             }
         },
     }
+
+
+@pytest.mark.parametrize(
+    ("event", "context", "labels", "priority"),
+    [
+        (
+            GithubEvents.PULL_REQUEST,
+            _pull_request_context("apache/airflow"),
+            ("priority:release",),
+            "release",
+        ),
+        (GithubEvents.PULL_REQUEST, _pull_request_context("apache/airflow"), ("priority:high",), "normal"),
+        (
+            GithubEvents.PULL_REQUEST,
+            _pull_request_context("other/airflow"),
+            ("priority:release", "use self-hosted runners"),
+            "normal",
+        ),
+        (GithubEvents.PUSH, {"ref_type": "branch", "ref_name": "v3-2-test"}, (), "release"),
+        (
+            GithubEvents.WORKFLOW_DISPATCH,
+            {"ref_type": "branch", "ref_name": "providers-amazon/v1-2"},
+            (),
+            "release",
+        ),
+        (
+            GithubEvents.WORKFLOW_DISPATCH,
+            {"workflow_ref": "apache/airflow/.github/workflows/release-constraints.yml@refs/heads/main"},
+            (),
+            "release",
+        ),
+        (GithubEvents.PUSH, {"ref_type": "branch", "ref_name": "feature-test"}, (), "normal"),
+        (GithubEvents.PUSH, {"ref_type": "tag", "ref_name": "v3-2-test"}, (), "normal"),
+        (GithubEvents.SCHEDULE, {"ref_type": "branch", "ref_name": "main"}, (), "normal"),
+        (
+            GithubEvents.WORKFLOW_RUN,
+            {
+                "event": {
+                    "workflow_run": {
+                        "event": "push",
+                        "head_repository": {"full_name": "apache/airflow"},
+                        "head_branch": "chart/v1-2x-test",
+                    }
+                }
+            },
+            (),
+            "release",
+        ),
+    ],
+)
+@patch.object(SelectiveChecks, "_is_self_hosted_label_approved", autospec=True, return_value=True)
+def test_runner_priority(_approved, monkeypatch, event, context, labels, priority):
+    monkeypatch.setenv("RUNS_ON_RELEASE_ENABLED", "true")
+    checks = SelectiveChecks(
+        github_event=event,
+        github_repository="apache/airflow",
+        github_context_dict={"run_id": 42, **context},
+        pr_labels=labels,
+        platform=CI_AMD_PLATFORM,
+    )
+    assert checks._runner_priority.value == priority
+    for actual, normal in [
+        (checks.runner_type, RUNS_ON_AMD),
+        (checks.in_memory_runner_type, RUNS_ON_AMD_IN_MEMORY),
+    ]:
+        expected = (
+            normal.replace("env=flex", "env=release").replace("spot=co", "spot=false")
+            if priority == "release"
+            else normal
+        )
+        assert actual == expected
+
+
+@pytest.mark.parametrize(("enabled", "environment"), [(None, "flex"), ("false", "flex"), ("true", "release")])
+def test_release_runner_rollout(monkeypatch, enabled, environment):
+    if enabled is not None:
+        monkeypatch.setenv("RUNS_ON_RELEASE_ENABLED", enabled)
+    checks = SelectiveChecks(
+        github_event=GithubEvents.WORKFLOW_DISPATCH,
+        github_repository="apache/airflow",
+        github_context_dict={"run_id": 42, "ref_type": "branch", "ref_name": "airflow-ctl/v3-2-test"},
+        platform=CI_ARM_PLATFORM,
+    )
+    for actual, normal in [
+        (checks.runner_type, RUNS_ON_ARM),
+        (checks.in_memory_runner_type, RUNS_ON_ARM_IN_MEMORY),
+    ]:
+        assert actual == normal.replace("env=flex", f"env={environment}").replace("spot=co", "spot=false")
 
 
 def _workflow_run_context(event: str, head_repository: str) -> dict[str, Any]:

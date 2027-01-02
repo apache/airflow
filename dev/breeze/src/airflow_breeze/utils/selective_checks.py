@@ -84,6 +84,7 @@ from airflow_breeze.global_constants import (
 )
 from airflow_breeze.utils.console import console_print, get_console
 from airflow_breeze.utils.exclude_from_matrix import excluded_combos
+from airflow_breeze.utils.fork_ci_gate import CANONICAL_PUSH_BRANCH_PATTERNS
 from airflow_breeze.utils.fork_compare import get_upstream_file
 from airflow_breeze.utils.functools_cache import clearable_cache
 from airflow_breeze.utils.import_graph import find_reachable_providers
@@ -111,6 +112,7 @@ LATEST_VERSIONS_ONLY_LABEL = "latest versions only"
 NON_COMMITTER_BUILD_LABEL = "non committer build"
 UPGRADE_TO_NEWER_DEPENDENCIES_LABEL = "upgrade to newer dependencies"
 USE_PUBLIC_RUNNERS_LABEL = "use public runners"
+RELEASE_PRIORITY_LABEL = "priority:release"
 # Events only people with write access can start in apache/airflow.
 RUNS_ON_TRIGGERING_EVENTS = (GithubEvents.PUSH, GithubEvents.SCHEDULE, GithubEvents.WORKFLOW_DISPATCH)
 USE_SELF_HOSTED_RUNNERS_LABEL = "use self-hosted runners"
@@ -1122,6 +1124,11 @@ def _scoped_to_component_branch(func: Callable[[SelectiveChecks], bool]) -> Call
 
     wrapper.scoped_to_component_branch = True  # type: ignore[attr-defined]
     return wrapper
+
+
+class RunnerPriority(Enum):
+    NORMAL = "normal"
+    RELEASE = "release"
 
 
 class SelectiveChecks:
@@ -2748,6 +2755,47 @@ class SelectiveChecks:
         return PUBLIC_ARM_RUNNERS
 
     @cached_property
+    def _runner_priority(self) -> RunnerPriority:
+        context = self._github_context_dict
+        if self._github_event == GithubEvents.PULL_REQUEST:
+            pr = context.get("event", {}).get("pull_request", {})
+            head_repo = (pr.get("head", {}).get("repo") or {}).get("full_name")
+            if head_repo == APACHE_AIRFLOW_GITHUB_REPOSITORY and RELEASE_PRIORITY_LABEL in self._pr_labels:
+                return RunnerPriority.RELEASE
+            return RunnerPriority.NORMAL
+
+        branch = ""
+        if self._github_event in (GithubEvents.PUSH, GithubEvents.WORKFLOW_DISPATCH):
+            workflow = context.get("workflow_ref", "").partition("@")[0]
+            if self._github_event == GithubEvents.WORKFLOW_DISPATCH and workflow == (
+                "apache/airflow/.github/workflows/release-constraints.yml"
+            ):
+                return RunnerPriority.RELEASE
+            if context.get("ref_type") == "branch":
+                branch = context.get("ref_name", "")
+        elif self._github_event == GithubEvents.WORKFLOW_RUN:
+            run = context.get("event", {}).get("workflow_run") or {}
+            if run.get("event") in ("push", "workflow_dispatch"):
+                branch = run.get("head_branch") or ""
+
+        if any(pattern.fullmatch(branch) for pattern in CANONICAL_PUSH_BRANCH_PATTERNS):
+            return RunnerPriority.RELEASE
+        return RunnerPriority.NORMAL
+
+    def _build_runner_label(self, template: str) -> str:
+        release = self._runner_priority == RunnerPriority.RELEASE
+        dedicated = release and os.environ.get("RUNS_ON_RELEASE_ENABLED", "").casefold() == "true"
+        return json.dumps(
+            [
+                template.format(
+                    run_id=self._github_context_dict["run_id"],
+                    environment="release" if dedicated else "flex",
+                    spot="false" if release else "co",
+                )
+            ]
+        )
+
+    @cached_property
     def runner_type(self) -> str:
         """Runner labels for the jobs of a CI run on this run's platform.
 
@@ -2760,7 +2808,7 @@ class SelectiveChecks:
         template = (
             RUNS_ON_ARM_RUNNER_TEMPLATE if self._platform == CI_ARM_PLATFORM else RUNS_ON_AMD_RUNNER_TEMPLATE
         )
-        return json.dumps([template.format(run_id=run_id)])
+        return self._build_runner_label(template)
 
     @cached_property
     def _is_on_runs_on(self) -> bool:
@@ -2780,7 +2828,7 @@ class SelectiveChecks:
             if self._platform == CI_ARM_PLATFORM
             else RUNS_ON_AMD_IN_MEMORY_RUNNER_TEMPLATE
         )
-        return json.dumps([template.format(run_id=self._github_context_dict["run_id"])])
+        return self._build_runner_label(template)
 
     def _use_runs_on_runners(self) -> bool:
         """Whether this run should use the self-hosted RunsOn runners.

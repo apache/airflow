@@ -71,8 +71,13 @@ jobs:
     runs-on: >-
       ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
       !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
-      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
-      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+      'runs-on={0}/{1}/family=m8a+m8i+m7a+m7i+m6i/{2}', github.run_id,
+      github.event.pull_request.head.repo.full_name == 'apache/airflow' &&
+      contains(github.event.pull_request.labels.*.name, 'priority:release') &&
+      !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
+      (vars.RUNS_ON_RELEASE_ENABLED == 'true' && 'env=release/spot=false' || 'env=flex/spot=false')
+      || 'env=flex/spot=co',
+      'image=ubuntu24-full-x64/volume=150gb/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -191,8 +196,13 @@ jobs:
     runs-on: >-
       ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
       !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
-      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
-      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+      'runs-on={0}/{1}/family=m8a+m8i+m7a+m7i+m6i/{2}', github.run_id,
+      github.event.pull_request.head.repo.full_name == 'apache/airflow' &&
+      contains(github.event.pull_request.labels.*.name, 'priority:release') &&
+      !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
+      (vars.RUNS_ON_RELEASE_ENABLED == 'true' && 'env=release/spot=false' || 'env=flex/spot=false')
+      || 'env=flex/spot=co',
+      'image=ubuntu24-full-x64/volume=150gb/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 15
     outputs:
       airflow-ctl-compat-tests-matrix: ${{ steps.selective-checks.outputs.airflow-ctl-compat-tests-matrix }}
@@ -492,6 +502,7 @@ jobs:
           VERBOSE: "false"
           GITHUB_CONTEXT_INPUT: "${{ runner.temp }}/github_context.json"
           # Repository variable: "true" moves every run, pushes included, back to public runners.
+          RUNS_ON_RELEASE_ENABLED: "${{ vars.RUNS_ON_RELEASE_ENABLED }}"
           USE_PUBLIC_RUNNERS: "${{ vars.USE_PUBLIC_RUNNERS }}"
           # Repository variable: "false" keeps docker of the RunsOn jobs on disk instead of in RAM.
           USE_IN_MEMORY_DOCKER: "${{ vars.USE_IN_MEMORY_DOCKER }}"
@@ -1803,8 +1814,13 @@ jobs:
     runs-on: >-
       ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
       !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
-      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
-      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+      'runs-on={0}/{1}/family=m8a+m8i+m7a+m7i+m6i/{2}', github.run_id,
+      github.event.pull_request.head.repo.full_name == 'apache/airflow' &&
+      contains(github.event.pull_request.labels.*.name, 'priority:release') &&
+      !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
+      (vars.RUNS_ON_RELEASE_ENABLED == 'true' && 'env=release/spot=false' || 'env=flex/spot=false')
+      || 'env=flex/spot=co',
+      'image=ubuntu24-full-x64/volume=150gb/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 5
     steps:
       - name: "Fail because a CI job was cancelled without the run being cancelled"
@@ -1880,8 +1896,13 @@ jobs:
     runs-on: >-
       ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
       !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
-      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
-      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+      'runs-on={0}/{1}/family=m8a+m8i+m7a+m7i+m6i/{2}', github.run_id,
+      github.event.pull_request.head.repo.full_name == 'apache/airflow' &&
+      contains(github.event.pull_request.labels.*.name, 'priority:release') &&
+      !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
+      (vars.RUNS_ON_RELEASE_ENABLED == 'true' && 'env=release/spot=false' || 'env=flex/spot=false')
+      || 'env=flex/spot=co',
+      'image=ubuntu24-full-x64/volume=150gb/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 5
     steps:
       # The job summary is what a contributor sees first from the failed `CI passed` check, so it
@@ -1957,8 +1978,13 @@ jobs:
     runs-on: >-
       ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
       !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
-      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
-      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+      'runs-on={0}/{1}/family=m8a+m8i+m7a+m7i+m6i/{2}', github.run_id,
+      github.event.pull_request.head.repo.full_name == 'apache/airflow' &&
+      contains(github.event.pull_request.labels.*.name, 'priority:release') &&
+      !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
+      (vars.RUNS_ON_RELEASE_ENABLED == 'true' && 'env=release/spot=false' || 'env=flex/spot=false')
+      || 'env=flex/spot=co',
+      'image=ubuntu24-full-x64/volume=150gb/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 15
     permissions:
       # The run's jobs, the previous notification state, and the annotations RunsOn puts on jobs
