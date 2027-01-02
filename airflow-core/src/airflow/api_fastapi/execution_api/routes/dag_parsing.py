@@ -77,7 +77,7 @@ from airflow.dag_processing.collection import (
 )
 from airflow.jobs.job import Job
 from airflow.models.asset import remove_references_to_deleted_dags
-from airflow.models.callback import DagProcessorCallback
+from airflow.models.callback import CallbackType, DagProcessorCallback
 from airflow.models.dag import DagModel
 from airflow.models.dag_bundle_manifest import (
     BundleManifestNotPublishedError,
@@ -485,7 +485,11 @@ class _CallbackWork:
     kind: Literal["callbacks", "priority"] = "callbacks"
 
     def build_query(self, *, replaying: bool) -> Select[DagProcessorCallback]:
-        query = select(self.model).order_by(self.model.priority_weight.desc(), self.model.id)
+        query = (
+            select(self.model)
+            .where(self.model.type == CallbackType.DAG_PROCESSOR)
+            .order_by(self.model.priority_weight.desc(), self.model.id)
+        )
         if not replaying:
             query = query.where(self.model.state.is_(None))
         return query
