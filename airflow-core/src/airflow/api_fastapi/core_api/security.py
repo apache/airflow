@@ -1139,6 +1139,7 @@ def requires_access_variable_bulk() -> Callable[[BulkBody[VariableBody], BaseUse
 
 def _build_dag_run_access_requests(
     entity_methods: list[tuple[str, ResourceMethod]],
+    access_entity: DagAccessEntity = DagAccessEntity.RUN,
 ) -> list[IsAuthorizedDagRequest]:
     """
     Build per-entity DagRun authorization requests for a batched access check.
@@ -1155,7 +1156,7 @@ def _build_dag_run_access_requests(
     return [
         {
             "method": method,
-            "access_entity": DagAccessEntity.RUN,
+            "access_entity": access_entity,
             "details": DagDetails(id=dag_id, team_name=dag_id_to_team.get(dag_id)),
         }
         for dag_id, method in entity_methods
@@ -1244,6 +1245,12 @@ def requires_access_dag_run_clear_bulk() -> Callable[[BulkDAGRunClearBody, BaseU
                 entity_methods.append((dag_id, "PUT"))
 
         requests = _build_dag_run_access_requests(entity_methods)
+        if body.dry_run:
+            # A dry run returns the task instances it would clear.
+            requests += _build_dag_run_access_requests(
+                [(entity_dag_id, "GET") for entity_dag_id, _ in entity_methods],
+                access_entity=DagAccessEntity.TASK_INSTANCE,
+            )
         _requires_access(
             is_authorized_callback=lambda: get_auth_manager().batch_is_authorized_dag(
                 requests=requests,

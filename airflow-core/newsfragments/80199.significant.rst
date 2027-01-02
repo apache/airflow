@@ -1,0 +1,11 @@
+A dry run of clearing Dag runs requires the right to read task instances
+
+A dry run of ``POST /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear`` and
+``POST /api/v2/dags/{dag_id}/clearDagRuns`` returns the task instances it would clear, so it now
+also requires read access on the task instances of each Dag involved, as other routes returning
+task instances do. A clear with ``dry_run: false`` requires the same permissions as before.
+
+Custom roles that may edit Dag runs but not read task instances get ``403`` on these dry runs,
+and the UI clear dialog, which shows a dry run before clearing, no longer lets them confirm.
+With the FAB auth manager, add ``Task Instances.can_read`` to such roles (the built-in roles
+already have it).
