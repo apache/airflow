@@ -55,7 +55,7 @@ import threading
 import traceback
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import cached_property
 from pathlib import Path
 from socket import socket
@@ -115,7 +115,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComSequenceIndexResponse,
     XComSequenceSliceResponse,
 )
-from airflow.sdk.definitions.retry_policy import RetryAction
+from airflow.sdk.definitions.retry_policy import RetryAction, RetryDecision
 from airflow.sdk.exceptions import ErrorType
 
 try:
@@ -745,15 +745,51 @@ class RetryDecisionResult(BaseModel):
             RetryAction.RESCHEDULE,
         ):
             raise ValueError(f"retry_delay_seconds only applies to retry and reschedule, not {self.action}")
-        if self.action is not RetryAction.RESCHEDULE:
-            if self.max_reschedules is not None or self.reschedule_timeout_seconds is not None:
-                raise ValueError(
-                    f"max_reschedules and reschedule_timeout_seconds only apply to reschedule, not {self.action}"
-                )
-            return self
-        if self.max_reschedules is None and self.reschedule_timeout_seconds is None:
-            raise ValueError("reschedule needs max_reschedules, reschedule_timeout_seconds, or both")
+        # RetryDecision owns the rules for the reschedule bounds, and checks them when it is built.
+        self.to_decision()
         return self
+
+    @classmethod
+    def from_decision(cls, decision: RetryDecision) -> RetryDecisionResult:
+        """
+        Build the result that applies ``decision`` as a Python task does.
+
+        A delay on any action but retry and reschedule is dropped, and a negative delay becomes 0.
+        """
+        delay = decision.retry_delay
+        if delay is not None and decision.action not in (RetryAction.RETRY, RetryAction.RESCHEDULE):
+            delay = None
+        timeout = decision.reschedule_timeout
+        return cls(
+            action=decision.action,
+            retry_delay_seconds=None if delay is None else max(delay, timedelta(0)).total_seconds(),
+            reason=decision.reason,
+            max_reschedules=decision.max_reschedules,
+            reschedule_timeout_seconds=None if timeout is None else timeout.total_seconds(),
+        )
+
+    def to_decision(self) -> RetryDecision:
+        """
+        Return this result as the decision that a Python retry policy gives.
+
+        Seconds beyond what a ``timedelta`` holds become ``timedelta.max``.
+        """
+
+        def to_timedelta(seconds: float | None) -> timedelta | None:
+            if seconds is None:
+                return None
+            try:
+                return timedelta(seconds=seconds)
+            except OverflowError:
+                return timedelta.max
+
+        return RetryDecision(
+            action=self.action,
+            retry_delay=to_timedelta(self.retry_delay_seconds),
+            reason=self.reason,
+            max_reschedules=self.max_reschedules,
+            reschedule_timeout=to_timedelta(self.reschedule_timeout_seconds),
+        )
 
 
 class XComCountResponse(BaseModel):
@@ -1177,7 +1213,7 @@ class PythonRetryPolicyRef(BaseModel):
 
     path: str
     """Import path of a ``RetryPolicy`` instance or subclass, or of a function that returns a policy."""
-    kwargs: dict[str, JsonValue] = {}
+    kwargs: dict[str, JsonValue] = Field(default={}, repr=False)
     """Keyword arguments for the class or function. A policy instance takes none."""
 
 

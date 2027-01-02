@@ -233,6 +233,8 @@ class PendingCall(Generic[ReplyT]):
 
     call: SidecarCall[ReplyT]
     finish: Callable[[ReplyT | SidecarCallFailed], None]
+    queued_at: float = attrs.field(factory=time.monotonic)
+    """The ``time.monotonic()`` at which the call started to wait for a process."""
 
     def fail(self, error: str) -> None:
         self.finish(SidecarCallFailed(error=error))
@@ -531,7 +533,7 @@ def answer_call(
         if isinstance(e, _CallTimedOut):
             log.error("Python sidecar call timed out", call=type(call).__name__, timeout=limit)
             return SidecarCallFailed(
-                error=f"{type(call).__name__} did not finish within its timeout of {limit}s"
+                error=f"{type(call).__name__} did not finish within its timeout of {limit}s", kind="timed_out"
             )
         log.exception("Python sidecar call failed", call=repr(call))
         return SidecarCallFailed(error=f"{type(e).__name__}: {e}")

@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import math
 import selectors
 import signal
 import socket
@@ -79,14 +80,18 @@ class _IntCall(SidecarCall[_EchoReply]):
 
 class _TimedCall(SidecarCall[_EchoReply]):
     seconds: float | None = None
+    queue_seconds: float | None = None
     with_fallback: bool = False
     type: Literal["TimedCall"] = "TimedCall"
 
     def get_timeout(self) -> float | None:
         return self.seconds
 
-    def get_fallback(self, error: str) -> _EchoReply | None:
-        return _EchoReply(value=len(error)) if self.with_fallback else None
+    def get_queue_timeout(self) -> float | None:
+        return self.queue_seconds
+
+    def get_fallback(self, failure: SidecarCallFailed) -> _EchoReply | None:
+        return _EchoReply(value=len(failure.error)) if self.with_fallback else None
 
 
 def _answer(call, ctx):
@@ -374,7 +379,7 @@ class TestLostProcess:
 
         _signals(old).assert_called_once_with(signal.SIGKILL)
         on_running.assert_called_once_with(
-            SidecarCallFailed(error="_TimedCall ran 5.0s past its timeout of 3.0s")
+            SidecarCallFailed(error="_TimedCall ran 5.0s past its timeout of 3.0s", kind="timed_out")
         )
         self._assert_queued_calls_run_on_a_new_process(starter, old, on_queued)
 
@@ -433,7 +438,10 @@ class TestLostProcess:
         "lose",
         [
             pytest.param(lambda client, sidecar: _crash(sidecar), id="crashed"),
-            pytest.param(lambda client, sidecar: client.cancel(sidecar.running_call, "stuck"), id="replaced"),
+            pytest.param(
+                lambda client, sidecar: client.cancel(sidecar.running_call, SidecarCallFailed(error="stuck")),
+                id="replaced",
+            ),
         ],
     )
     def test_a_process_that_only_starts_does_not_reset_the_count(self, client, starter, lose):
@@ -551,6 +559,27 @@ class TestExiting:
         assert client._exiting == []
 
 
+class TestHasPending:
+    def test_a_call_is_pending_while_it_is_queued_or_running(self, client, starter):
+        client.call(_KeyCall(key="first"), _make_finish())
+        client.call(_TimedCall(), _make_finish())
+        sidecar = starter.sidecars[0]
+        assert client.has_pending(_KeyCall)
+
+        _ask_for_a_call(sidecar)
+        assert client.has_pending(_KeyCall)
+        assert client.has_pending(_TimedCall)
+
+        _answer_running_call(sidecar, req_id=2)
+        assert not client.has_pending(_KeyCall)
+        assert client.has_pending(_TimedCall)
+
+    def test_a_refused_call_is_never_pending(self, client):
+        client.call(_OtherCall(), _make_finish())
+
+        assert not client.has_pending(_OtherCall)
+
+
 class TestCancel:
     def test_a_queued_call_fails_and_is_never_sent(self, client, starter):
         on_running, on_queued = _make_finish(), _make_finish()
@@ -559,9 +588,9 @@ class TestCancel:
         client.call(queued, on_queued)
         _ask_for_a_call(starter.sidecars[0])
 
-        client.cancel(queued, "It took too long")
+        client.cancel(queued, SidecarCallFailed(error="It took too long", kind="timed_out"))
 
-        on_queued.assert_called_once_with(SidecarCallFailed(error="It took too long"))
+        on_queued.assert_called_once_with(SidecarCallFailed(error="It took too long", kind="timed_out"))
         _answer_running_call(starter.sidecars[0], req_id=2)
         assert _get_sent_keys(starter.sidecars[0]) == ["running"]
 
@@ -573,9 +602,9 @@ class TestCancel:
         old = starter.sidecars[0]
         _ask_for_a_call(old)
 
-        client.cancel(running, "It took too long")
+        client.cancel(running, SidecarCallFailed(error="It took too long", kind="cut_short"))
 
-        on_running.assert_called_once_with(SidecarCallFailed(error="It took too long"))
+        on_running.assert_called_once_with(SidecarCallFailed(error="It took too long", kind="cut_short"))
         _signals(old).assert_called_once_with(signal.SIGKILL)
         _ask_for_a_call(starter.sidecars[1])
         assert _get_sent_keys(starter.sidecars[1]) == ["queued"]
@@ -588,9 +617,113 @@ class TestCancel:
         _ask_for_a_call(sidecar)
         _answer_running_call(sidecar, req_id=2)
 
-        client.cancel(done, "It took too long")
+        client.cancel(done, SidecarCallFailed(error="It took too long"))
 
         _signals(sidecar).assert_not_called()
+
+
+class TestCancelAll:
+    def test_the_calls_of_the_type_fail_and_the_others_run_on_a_new_process(self, client, starter):
+        on_running, on_queued, on_other = _make_finish(), _make_finish(), _make_finish()
+        client.call(_TimedCall(), on_running)
+        client.call(_TimedCall(), on_queued)
+        client.call(_KeyCall(key="other"), on_other)
+        old = starter.sidecars[0]
+        _ask_for_a_call(old)
+        failure = SidecarCallFailed(error="No time left", kind="cut_short")
+
+        client.cancel_all(_TimedCall, failure)
+
+        on_running.assert_called_once_with(failure)
+        on_queued.assert_called_once_with(failure)
+        _signals(old).assert_called_once_with(signal.SIGKILL)
+        _ask_for_a_call(starter.sidecars[1])
+        assert _get_sent_keys(starter.sidecars[1]) == ["other"]
+        on_other.assert_not_called()
+
+    def test_a_running_call_of_another_type_is_left_alone(self, client, starter):
+        on_running, on_queued = _make_finish(), _make_finish()
+        client.call(_KeyCall(key="running"), on_running)
+        client.call(_TimedCall(), on_queued)
+        sidecar = starter.sidecars[0]
+        _ask_for_a_call(sidecar)
+        failure = SidecarCallFailed(error="No time left", kind="cut_short")
+
+        client.cancel_all(_TimedCall, failure)
+
+        on_queued.assert_called_once_with(failure)
+        on_running.assert_not_called()
+        _signals(sidecar).assert_not_called()
+
+
+class TestQueueTimeout:
+    @pytest.mark.parametrize("started", [True, False], ids=["behind-a-running-call", "before-the-start"])
+    def test_a_call_that_waits_too_long_fails_and_is_never_sent(self, client, starter, started):
+        on_running, on_queued = _make_finish(), _make_finish()
+        client.call(_KeyCall(key="running"), on_running)
+        client.call(_TimedCall(queue_seconds=30.0), on_queued)
+        sidecar = starter.sidecars[0]
+        if started:
+            _ask_for_a_call(sidecar)
+        queued_at = client._queue[-1].queued_at
+
+        with patch("airflow.sdk.coordinators._sidecar.client.time", autospec=True) as clock:
+            clock.monotonic.return_value = queued_at + 29.9
+            client.check_deadlines()
+            on_queued.assert_not_called()
+
+            clock.monotonic.return_value = queued_at + 30.0
+            client.check_deadlines()
+
+        on_queued.assert_called_once_with(
+            SidecarCallFailed(error="The Python sidecar did not get to the call in time", kind="timed_out")
+        )
+        on_running.assert_not_called()
+        _signals(sidecar).assert_not_called()
+        assert not client.has_pending(_TimedCall)
+
+    def test_a_running_call_has_no_queue_timeout(self, client, starter):
+        on_result = _make_finish()
+        client.call(_TimedCall(queue_seconds=30.0), on_result)
+        queued_at = client._queue[-1].queued_at
+        _ask_for_a_call(starter.sidecars[0])
+
+        with patch("airflow.sdk.coordinators._sidecar.client.time", autospec=True) as clock:
+            clock.monotonic.return_value = queued_at + 100.0
+            client.check_deadlines()
+
+        on_result.assert_not_called()
+
+
+class TestNextDeadline:
+    def test_nothing_with_a_limit_has_no_deadline(self, client, starter):
+        assert client.next_deadline() == math.inf
+
+        client.call(_KeyCall(key="running"), _make_finish())
+        _ask_for_a_call(starter.sidecars[0])
+
+        assert client.next_deadline() == math.inf
+
+    def test_a_process_that_is_starting_has_its_startup_deadline(self, client, starter):
+        client.call(_KeyCall(key="first"), _make_finish())
+
+        assert client.next_deadline() == starter.sidecars[0].started_at + _STARTUP_TIMEOUT
+
+    def test_a_running_call_has_its_timeout_and_the_margin(self, client, starter):
+        client.call(_TimedCall(seconds=3.0), _make_finish())
+        sidecar = starter.sidecars[0]
+        _ask_for_a_call(sidecar)
+
+        assert sidecar.running_since is not None
+        assert client.next_deadline() == sidecar.running_since + 3.0 + _TIMEOUT_MARGIN
+
+    def test_the_earliest_deadline_comes_first(self, client, starter):
+        client.call(_TimedCall(seconds=100.0), _make_finish())
+        _ask_for_a_call(starter.sidecars[0])
+        client.call(_TimedCall(queue_seconds=20.0), _make_finish())
+        client.call(_TimedCall(queue_seconds=10.0), _make_finish())
+
+        assert client.next_deadline() == client._queue[-1].queued_at + 10.0
 
 
 class TestClose:
@@ -691,7 +824,9 @@ class TestFallback:
             ),
             pytest.param(lambda client, sidecar: _crash(sidecar), EXITED_ERROR, id="the-process-crashes"),
             pytest.param(
-                lambda client, sidecar: client.cancel(sidecar.running_call, "cancelled"),
+                lambda client, sidecar: client.cancel(
+                    sidecar.running_call, SidecarCallFailed(error="cancelled")
+                ),
                 "cancelled",
                 id="the-call-is-cancelled",
             ),

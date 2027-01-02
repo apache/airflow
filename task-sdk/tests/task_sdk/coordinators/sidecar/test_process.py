@@ -330,7 +330,9 @@ class TestCallTimeout:
     def test_a_call_that_runs_past_its_timeout_fails(self):
         outcome = answer_call(_hang, _TimedCall(seconds=0.1), _CTX)
 
-        assert outcome == SidecarCallFailed(error="_TimedCall did not finish within its timeout of 0.1s")
+        assert outcome == SidecarCallFailed(
+            error="_TimedCall did not finish within its timeout of 0.1s", kind="timed_out"
+        )
 
     def test_a_timeout_is_logged_as_the_call_s_not_the_process_s(self):
         with structlog.testing.capture_logs() as logs:
@@ -351,7 +353,11 @@ class TestCallTimeout:
 
         assert comms.send.call_args_list == [
             call(AwaitSidecarCall()),
-            call(SidecarCallFailed(error="_TimedCall did not finish within its timeout of 0.1s")),
+            call(
+                SidecarCallFailed(
+                    error="_TimedCall did not finish within its timeout of 0.1s", kind="timed_out"
+                )
+            ),
             call(SidecarCallDone(reply={"value": 3})),
         ]
 

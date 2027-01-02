@@ -1718,6 +1718,8 @@ class ActivitySubprocess(WatchedSubprocess):
     _execution_timeout_seconds: float | None = attrs.field(default=None, init=False)
     _execution_timeout_enforce_at: float | None = attrs.field(default=None, init=False)
     """Monotonic time at which the supervisor stops a task that has not reported a terminal state."""
+    _execution_timeout_sigkill_at: float | None = attrs.field(default=None, init=False)
+    """Monotonic time at which the kill that ``execution_timeout`` started escalates to SIGKILL."""
 
     decoder: ClassVar[TypeAdapter[ToSupervisor]] = TypeAdapter(ToSupervisor)
 
@@ -1913,7 +1915,7 @@ class ActivitySubprocess(WatchedSubprocess):
                     state=msg.state,
                     when=msg.end_date or datetime.now(tz=UTC),
                     rendered_map_index=self._rendered_map_index,
-                    retry_reason=msg.retry_reason,
+                    retry_reason=_redact_retry_reason(msg.retry_reason),
                     loop_decision=_redact_loop_decision(msg.loop_decision, self.process_log),
                 )
             elif isinstance(msg, SucceedTask):
@@ -1932,7 +1934,7 @@ class ActivitySubprocess(WatchedSubprocess):
                     end_date=msg.end_date,
                     rendered_map_index=self._rendered_map_index,
                     retry_delay_seconds=getattr(msg, "retry_delay_seconds", None),
-                    retry_reason=getattr(msg, "retry_reason", None),
+                    retry_reason=_redact_retry_reason(msg.retry_reason),
                 )
             elif isinstance(msg, DeferTask):
                 self.client.task_instances.defer(self.id, msg)
@@ -2072,6 +2074,20 @@ class ActivitySubprocess(WatchedSubprocess):
             return math.inf
         return self._execution_timeout_enforce_at - time.monotonic()
 
+    def _execution_timeout_next_signal_in(self) -> float:
+        """Seconds until the next signal that ``execution_timeout`` makes the supervisor send, or infinity."""
+        if self._execution_timeout_sigkill_at is not None:
+            return self._execution_timeout_sigkill_at - time.monotonic()
+        return self._execution_timeout_due_in()
+
+    def _before_execution_timeout_kill(self) -> float:
+        """
+        Prepare for the SIGTERM that ``execution_timeout`` is about to send.
+
+        Returns the seconds to put the SIGTERM off by. The hook runs again once they have passed.
+        """
+        return 0.0
+
     def _handle_execution_timeout_if_needed(self):
         """
         Enforce ``execution_timeout`` from outside the task process.
@@ -2088,7 +2104,11 @@ class ActivitySubprocess(WatchedSubprocess):
         """
         if self._execution_timeout_due_in() > 0:
             return
+        if (delay := self._before_execution_timeout_kill()) > 0:
+            self._execution_timeout_enforce_at = time.monotonic() + delay
+            return
         self._execution_timeout_enforce_at = None
+        self._execution_timeout_sigkill_at = time.monotonic() + KILLED_TASK_CLEANUP_TIME
         self.process_log.error(
             "Task did not stop before execution_timeout elapsed; terminating process",
             timeout_seconds=self._execution_timeout_seconds,
@@ -3202,6 +3222,21 @@ def _redact_loop_decision(
     return decision.model_copy(update={"reason": reason})
 
 
+_RETRY_REASON_MAX_LENGTH = 500
+"""The characters of a retry reason that the API server stores."""
+
+
+def _redact_retry_reason(reason: str | None) -> str | None:
+    """
+    Mask a retry reason, then cut it to ``_RETRY_REASON_MAX_LENGTH``, before it is stored and shown in the UI.
+
+    A language SDK runtime evaluates its own retry policies and does not mask their reasons, so the supervisor
+    does, with every value the task registered with ``MaskSecret``. Masking runs first, so a secret that crosses
+    the limit is masked whole.
+    """
+    return None if reason is None else str(redact(reason))[:_RETRY_REASON_MAX_LENGTH]
+
+
 def _fail_task_before_runtime(
     *, ti: TaskInstance, client: Client, logger: FilteringBoundLogger, error: TaskLaunchError
 ) -> int:
@@ -3235,7 +3270,10 @@ def _fail_task_before_runtime(
         try:
             if error.retryable and ti_context.should_retry:
                 client.task_instances.retry(
-                    ti.id, end_date=end_date, rendered_map_index=None, retry_reason=reason[:500]
+                    ti.id,
+                    end_date=end_date,
+                    rendered_map_index=None,
+                    retry_reason=reason[:_RETRY_REASON_MAX_LENGTH],
                 )
             else:
                 client.task_instances.finish(
@@ -3243,7 +3281,7 @@ def _fail_task_before_runtime(
                     state=TerminalStateNonSuccess.FAILED,
                     when=end_date,
                     rendered_map_index=None,
-                    retry_reason=reason[:500],
+                    retry_reason=reason[:_RETRY_REASON_MAX_LENGTH],
                 )
         except ServerResponseError as e:
             if e.response.status_code != HTTPStatus.CONFLICT:

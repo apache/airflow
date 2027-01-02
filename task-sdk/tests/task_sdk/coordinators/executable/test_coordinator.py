@@ -646,7 +646,7 @@ class TestExecutableCoordinatorExecuteTask:
             coordinator.execute_task(
                 what=ti,
                 dag_rel_path="my_bundle",
-                bundle_info=MagicMock(),
+                bundle_info=BundleInfo(name="dags", version="v1"),
                 client=mock_client,
                 subprocess_logs_to_stdout=False,
             )
@@ -685,7 +685,7 @@ class TestExecutableCoordinatorExecuteTask:
             result = coordinator.execute_task(
                 what=ti,
                 dag_rel_path="my_bundle",
-                bundle_info=MagicMock(),
+                bundle_info=BundleInfo(name="dags", version="v1"),
                 client=mock_client,
                 subprocess_logs_to_stdout=False,
             )

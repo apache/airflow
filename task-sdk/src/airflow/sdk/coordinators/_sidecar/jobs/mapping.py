@@ -38,12 +38,10 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
 from pydantic import (
-    BaseModel,
     Field,
     JsonValue,
     SerializationInfo,
     field_serializer,
-    field_validator,
     model_validator,
 )
 
@@ -51,7 +49,7 @@ from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, Task
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._sidecar.app import SidecarRouter
-from airflow.sdk.coordinators._sidecar.comms import SidecarCall
+from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallFailed
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
 from airflow.sdk.exceptions import AirflowFailException, AirflowSensorTimeout, AirflowSkipException
 from airflow.sdk.execution_time.comms import ArgBindingsFailed, ArgBindingsResult
@@ -109,14 +107,6 @@ class ResolveTaskArgs(SidecarCall[ArgBindingsResult | ArgBindingsFailed]):
         # A stored binding's ``default`` means something by its presence alone, so the unset fields stay out.
         return ti_context.model_dump(mode=info.mode, exclude_unset=True)
 
-    @field_validator("ti", "bundle_info", mode="before")
-    @classmethod
-    def _read_the_workloads_models(cls, value: Any) -> Any:
-        """Take the worker's ``TaskInstanceDTO`` and ``BundleInfo``, which have these fields but are other classes."""
-        if isinstance(value, BaseModel) and not isinstance(value, (TaskInstance, BundleInfo)):
-            return value.model_dump()
-        return value
-
     @model_validator(mode="after")
     def _check_where_the_task_comes_from(self) -> Self:
         in_file = (self.bundle_info is not None) + (self.dag_rel_path is not None)
@@ -153,9 +143,9 @@ class ResolveTaskArgs(SidecarCall[ArgBindingsResult | ArgBindingsFailed]):
                 )
         return import_timeout + CALL_HEADROOM if import_timeout > 0 else None
 
-    def get_fallback(self, error: str) -> ArgBindingsFailed:
+    def get_fallback(self, failure: SidecarCallFailed) -> ArgBindingsFailed:
         """Fail the task with its retries, since a lost sidecar or a timeout may not happen again."""
-        return ArgBindingsFailed(outcome="fail", error=error)
+        return ArgBindingsFailed(outcome="fail", error=failure.error)
 
 
 router = SidecarRouter()

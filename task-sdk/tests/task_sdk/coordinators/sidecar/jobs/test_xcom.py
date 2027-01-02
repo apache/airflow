@@ -177,7 +177,7 @@ _XCOM_CALLS = [
 def test_an_xcom_call_has_no_timeout_and_no_fallback(call):
     """An XCom upload can take as long as the task may, so it has no limit of its own."""
     assert call.get_timeout() is None
-    assert call.get_fallback("boom") is None
+    assert call.get_fallback(SidecarCallFailed(error="boom")) is None
 
 
 @pytest.mark.parametrize("call", _XCOM_CALLS, ids=lambda call: type(call).__name__)

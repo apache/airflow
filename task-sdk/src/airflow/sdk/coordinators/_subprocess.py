@@ -51,7 +51,7 @@ from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK00
 from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk._shared.secrets_masker import redact
 from airflow.sdk.api.client import ServerResponseError
-from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstanceState
+from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstance, TaskInstanceState
 from airflow.sdk.bases.xcom import (
     BaseXCom,
     XComCoordinate,
@@ -71,6 +71,7 @@ from airflow.sdk.coordinators._params import (
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs, should_resolve_mapped_bindings
+from airflow.sdk.coordinators._sidecar.jobs.retry_policy import SidecarEvaluateRetryPolicy
 from airflow.sdk.coordinators._sidecar.jobs.xcom import (
     LoadManyXCom,
     LoadXCom,
@@ -92,10 +93,12 @@ from airflow.sdk.execution_time.comms import (
     ArgBindingsFailed,
     DeleteXCom,
     ErrorResponse,
+    EvaluateRetryPolicy,
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
     ResolveArgBindings,
+    RetryDecisionResult,
     RetryTask,
     SetXCom,
     StartupDetails,
@@ -139,9 +142,9 @@ if TYPE_CHECKING:
 
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
     from airflow.sdk.api.client import Client
-    from airflow.sdk.api.datamodels._generated import TaskInstance, TIRunContext
+    from airflow.sdk.api.datamodels._generated import TIRunContext
     from airflow.sdk.bases.xcom import _OwnTaskInstance
-    from airflow.sdk.execution_time.comms import SetTaskStateStore
+    from airflow.sdk.execution_time.comms import LangSdkError, SetTaskStateStore
     from airflow.sdk.execution_time.supervisor import RequestResult
 
     Tracked = TypeVar("Tracked", socket.socket, subprocess.Popen)
@@ -153,6 +156,9 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.subpr
 _SIDECAR_CALL_TIMEOUT = 60.0
 # The default ``xcom_key`` of ``BaseOperatorLink`` starts with this prefix.
 _EXTRA_LINK_XCOM_KEY_PREFIX = "_link_"
+# Seconds before the next signal of ``execution_timeout`` at which a pending retry policy call is cut short,
+# so that the runtime can still send its final state.
+_RETRY_CAP_MARGIN = 3.0
 
 
 class _TaskStoppedError(Exception):
@@ -301,6 +307,8 @@ def _build_runtime_env() -> dict[str, str]:
         "AIRFLOW__OPERATORS__DEFAULT_DEFERRABLE": str(conf.getboolean("operators", "default_deferrable")),
         "AIRFLOW__TRIGGERER__QUEUES_ENABLED": str(conf.getboolean("triggerer", "queues_enabled")),
         "AIRFLOW__STATE_STORE__DEFAULT_RETENTION_DAYS": conf.get("state_store", "default_retention_days"),
+        "AIRFLOW__CORE__DEFAULT_TASK_RETRIES": str(conf.getint("core", "default_task_retries")),
+        "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY": str(conf.getint("core", "default_task_retry_delay")),
     }
 
 
@@ -514,6 +522,17 @@ def _create_sidecar_client(proc: _PopenActivitySubprocess) -> SidecarClient:
     )
 
 
+@attrs.frozen(kw_only=True)
+class _StartedTask:
+    """The task that the supervisor let start, as the calls of the Python sidecar take it."""
+
+    ti: TaskInstance
+    ti_context: TIRunContext
+    """What the API server sent, before the supervisor changed it for the runtime."""
+    start_date: datetime
+    """The first start of the task instance, which a deferral does not change."""
+
+
 @attrs.define(kw_only=True)
 class _PopenActivitySubprocess(ActivitySubprocess):
     """
@@ -640,7 +659,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         bundle_info,
         sentry_integration: str,
     ) -> None:
-        self._bundle_info = bundle_info
+        self._bundle_info = BundleInfo.model_validate(bundle_info, from_attributes=True)
         self._dag_rel_path = os.fspath(dag_rel_path)
         super()._on_child_started(
             ti=ti,
@@ -668,9 +687,11 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     _bundle_info: BundleInfo | None = attrs.field(default=None, init=False, repr=False)
     _dag_rel_path: str | None = attrs.field(default=None, init=False, repr=False)
 
-    # Set once _prepare_ti_context lets the task start, so a Dag definition's ResolveArgBindings is
-    # resolved against the bindings the API server sent. None until then.
-    _stored_ti_context: TIRunContext | None = attrs.field(default=None, init=False, repr=False)
+    # None until _prepare_ti_context lets the task start.
+    _started_task: _StartedTask | None = attrs.field(default=None, init=False, repr=False)
+
+    # The ``time.monotonic()`` at which ``execution_timeout`` last cut a pending retry policy call short.
+    _retry_cut_at: float | None = attrs.field(default=None, init=False, repr=False)
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -691,6 +712,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         sidecar before the runtime starts, and the runtime gets the resolved bindings. A Dag definition's
         runtime asks for them with ``ResolveArgBindings`` instead.
         """
+        ti = TaskInstance.model_validate(ti, from_attributes=True)
         # TODO: Split this into one private step per field, such as _prepare_task_params,
         #  _prepare_task_execution_timeout and _prepare_clear_xcom, each returning its update, and
         #  apply the collected updates once at the end.
@@ -774,7 +796,9 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             self.process_log.error(reason)
             self._fail_before_start(prepared, reason, retry=False)
             return None
-        self._stored_ti_context = ti_context
+        self._started_task = _StartedTask(
+            ti=ti, ti_context=ti_context, start_date=ti_context.start_date or datetime.now(tz=UTC)
+        )
         return prepared
 
     def _serialize_response(self, msg: BaseModel | ErrorResponse, **dump_opts) -> dict[str, Any]:
@@ -924,14 +948,56 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _service_subprocess(
         self, max_wait_time: float, raise_on_timeout: bool = False, expect_signal: None | int = None
     ):
+        if self._sidecar_client.has_pending(SidecarEvaluateRetryPolicy):
+            # A kill waits for as long as its next signal is away, which can be past either deadline.
+            due_in = min(self._retry_cap_due_in(), self._sidecar_client.next_deadline() - time.monotonic())
+            max_wait_time = max(0.0, min(max_wait_time, due_in))
         exit_code = super()._service_subprocess(max_wait_time, raise_on_timeout, expect_signal)
-        # Once the task exits or is being stopped, a restart would run its queued calls after the task is over.
-        if exit_code is None and not self._task_stopping:
+        if exit_code is not None:
+            self._cancel_retry_calls(
+                SidecarCallFailed(error="The runtime exited before its retry policy was evaluated")
+            )
+            return exit_code
+        self._cut_retry_calls_if_due()
+        # A restart would run the queued calls after the task is over, but a task that waits for a retry decision
+        # is not over.
+        if not self._task_stopping or self._sidecar_client.has_pending(SidecarEvaluateRetryPolicy):
             try:
                 self._sidecar_client.check_deadlines()
             except Exception:
                 self.process_log.exception("Failed to check the Python sidecar's deadlines")
         return exit_code
+
+    def _before_execution_timeout_kill(self) -> float:
+        # A slow heartbeat can hold the task's loop past the cap, and the runtime needs the whole margin to read
+        # its answer. A request that comes after the cut is answered at once, so this cannot repeat.
+        self._cut_retry_calls_if_due()
+        if self._retry_cut_at is None:
+            return 0.0
+        return self._retry_cut_at + _RETRY_CAP_MARGIN - time.monotonic()
+
+    def _retry_cap_due_in(self) -> float:
+        """
+        Return the seconds until a retry policy call must be answered, or infinity if nothing caps it.
+
+        That is ``_RETRY_CAP_MARGIN`` before the next signal that ``execution_timeout`` makes the supervisor send.
+        Any other kill has no cap.
+        """
+        return self._execution_timeout_next_signal_in() - _RETRY_CAP_MARGIN
+
+    def _cut_retry_calls_if_due(self) -> None:
+        """Answer the pending retry policy calls with ``default`` once ``execution_timeout`` leaves no more time."""
+        if self._retry_cap_due_in() <= 0 and self._sidecar_client.has_pending(SidecarEvaluateRetryPolicy):
+            self._retry_cut_at = time.monotonic()
+            self._cancel_retry_calls(
+                SidecarCallFailed(error="execution_timeout is about to stop the task", kind="cut_short")
+            )
+
+    def _cancel_retry_calls(self, failure: SidecarCallFailed) -> None:
+        try:
+            self._sidecar_client.cancel_all(SidecarEvaluateRetryPolicy, failure)
+        except Exception:
+            self.process_log.exception("Failed to stop evaluating the retry policy")
 
     def _call_sidecar(
         self,
@@ -1001,7 +1067,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 if task_stopped
                 else "The Python sidecar did not answer in time"
             )
-            self._sidecar_client.cancel(call, reason)
+            self._sidecar_client.cancel(call, SidecarCallFailed(error=reason))
         outcome = answer[0] if answer else SidecarCallFailed(error="The Python sidecar did not answer")
         if task_stopped:
             # The task must not start, even after a call that succeeded.
@@ -1089,12 +1155,11 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self, msg: ResolveArgBindings, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult | ResponseSent:
         """Have the Python sidecar resolve a Dag definition's task arguments from the Dag its runtime sent."""
-        ti = cast("TaskInstance", self.ti)
-        ti_context = self._stored_ti_context
+        started = self._started_task
         if not (
             self._is_dag_definition
-            and ti_context is not None
-            and should_resolve_mapped_bindings(ti, ti_context.arg_bindings)
+            and started is not None
+            and should_resolve_mapped_bindings(started.ti, started.ti_context.arg_bindings)
         ):
             failed = ArgBindingsFailed(
                 outcome="fail_without_retry",
@@ -1102,9 +1167,53 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             )
             return failed, {}
         return self._call_sidecar(
-            ResolveTaskArgs(ti=ti, ti_context=ti_context, dag=msg.dag),
+            ResolveTaskArgs(ti=started.ti, ti_context=started.ti_context, dag=msg.dag),
             lambda reply: (reply, {}),
             req_id,
+        )
+
+    def _handle_evaluate_retry_policy(
+        self, msg: EvaluateRetryPolicy, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult | ResponseSent:
+        """
+        Have the Python sidecar evaluate the retry policy that the runtime's Dag names, on the task's error.
+
+        A sidecar that cannot decide fails the request, and the runtime then treats the policy as not having
+        decided. A call that passes its timeout or its queue timeout answers ``default``, and so does one that
+        ``execution_timeout`` is about to cut short.
+        """
+        try:
+            call = self._build_retry_policy_call(msg)
+        except Exception as e:
+            self.process_log.exception("Cannot evaluate the retry policy", policy=msg.ref.path)
+            self.send_msg(None, request_id=req_id, error=_build_request_error(e, ErrorType.GENERIC_ERROR))
+            return ResponseSent.ALREADY_SENT
+        if self._retry_cap_due_in() <= 0:
+            self.process_log.warning(
+                "The retry policy is not evaluated; execution_timeout is about to stop the task",
+                policy=msg.ref.path,
+            )
+            cut_short = SidecarCallFailed(error="No time left before execution_timeout", kind="cut_short")
+            return call.get_fallback(cut_short), {}
+        return self._call_sidecar(call, lambda reply: (_mask_retry_decision(reply), {}), req_id)
+
+    def _build_retry_policy_call(self, msg: EvaluateRetryPolicy) -> SidecarEvaluateRetryPolicy:
+        if (started := self._started_task) is None:
+            raise RuntimeError("The task has not started, so its retry policy cannot be evaluated")
+        timeout = conf.getfloat("sdk", "retry_policy_timeout")
+        if not (math.isfinite(timeout) and timeout > 0):
+            raise ValueError(
+                f"[sdk] retry_policy_timeout must be a positive number of seconds, not {timeout}"
+            )
+        return SidecarEvaluateRetryPolicy(
+            error=_mask_lang_sdk_error(msg.error),
+            ref=msg.ref,
+            max_tries=started.ti_context.max_tries,
+            ti=started.ti,
+            dag_run=started.ti_context.dag_run,
+            multi_team=bool(started.ti_context.multi_team),
+            start_date=started.start_date,
+            timeout_seconds=timeout,
         )
 
     def _handle_get_xcom(
@@ -1194,6 +1303,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         **dict(
             [
                 register_request_method(DeleteXCom, _handle_delete_xcom),
+                register_request_method(EvaluateRetryPolicy, _handle_evaluate_retry_policy),
                 register_request_method(GetXCom, _handle_get_xcom),
                 register_request_method(ResolveArgBindings, _handle_resolve_arg_bindings),
                 register_request_method(GetXComSequenceItem, _handle_get_xcom_sequence_item),
@@ -1214,13 +1324,41 @@ def _measure_map_length(value: JsonValue) -> int | Exception:
     return len(value)
 
 
+def _mask_lang_sdk_error(error: LangSdkError) -> LangSdkError:
+    """
+    Mask the secrets that the supervisor knows in the message and stack of ``error``.
+
+    The supervisor knows every secret the task used, and the Python sidecar only those it fetched itself.
+    """
+    return error.model_copy(
+        update={
+            "message": str(redact(error.message)),
+            "stack": None if error.stack is None else str(redact(error.stack)),
+        }
+    )
+
+
+def _mask_retry_decision(decision: RetryDecisionResult) -> RetryDecisionResult:
+    if decision.reason is None:
+        return decision
+    return decision.model_copy(update={"reason": str(redact(decision.reason))})
+
+
 def _build_request_error(exc: Exception, error_code: ErrorType) -> ErrorResponse:
-    """Report ``exc`` to the runtime as ``error_code``, unless the API server rejected the request."""
+    """
+    Report ``exc`` to the runtime as ``error_code``, unless the API server rejected the request.
+
+    The message is masked, since code that runs in the Python sidecar can raise an error that holds a secret.
+    """
     if isinstance(exc, ServerResponseError):
         return ErrorResponse.from_server_error(exc)
     return ErrorResponse(
         error=error_code,
-        detail={"status_code": None, "message": str(exc), "exception_type": type(exc).__name__},
+        detail={
+            "status_code": None,
+            "message": str(redact(str(exc))),
+            "exception_type": type(exc).__name__,
+        },
     )
 
 

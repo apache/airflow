@@ -19,12 +19,13 @@
 from __future__ import annotations
 
 import traceback
+from datetime import timedelta
 
 import msgspec
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from airflow.sdk.definitions.retry_policy import RetryAction
+from airflow.sdk.definitions.retry_policy import RetryAction, RetryDecision
 from airflow.sdk.exceptions import AirflowException, LangSdkTaskError
 from airflow.sdk.execution_time.comms import (
     EvaluateRetryPolicy,
@@ -150,6 +151,24 @@ class TestRetryDecisionResult:
     def test_invalid_decisions(self, fields):
         with pytest.raises(ValidationError):
             RetryDecisionResult(**fields)
+
+    @pytest.mark.parametrize(
+        "decision",
+        [
+            pytest.param(RetryDecision.retry(timedelta(seconds=2.5), reason="backoff"), id="retry"),
+            pytest.param(RetryDecision.fail("no"), id="fail"),
+            pytest.param(RetryDecision.default(), id="default"),
+            pytest.param(
+                RetryDecision.reschedule(
+                    timedelta(seconds=10), max_reschedules=3, reschedule_timeout=timedelta(hours=1)
+                ),
+                id="reschedule",
+            ),
+            pytest.param(RetryDecision.reschedule(reschedule_timeout=timedelta.max), id="longest-timeout"),
+        ],
+    )
+    def test_a_decision_survives_the_round_trip(self, decision):
+        assert RetryDecisionResult.from_decision(decision).to_decision() == decision
 
     def test_action_is_read_by_its_python_value(self):
         assert RetryDecisionResult.model_validate({"action": "reschedule", "max_reschedules": 2}).action is (

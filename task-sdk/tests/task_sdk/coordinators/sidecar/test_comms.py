@@ -22,7 +22,7 @@ from typing import ClassVar, Literal
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallError
+from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallError, SidecarCallFailed
 from airflow.sdk.exceptions import ErrorType
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -52,8 +52,8 @@ class _PolicyCall(SidecarCall[_Reply]):
     def get_timeout(self) -> float | None:
         return 3.0
 
-    def get_fallback(self, error: str) -> _Reply | None:
-        return _Reply(value=len(error))
+    def get_fallback(self, failure: SidecarCallFailed) -> _Reply | None:
+        return _Reply(value=len(failure.error))
 
 
 class _UnionCall(SidecarCall[_Reply | _OtherReply]):
@@ -76,7 +76,7 @@ def test_a_call_has_no_policy_by_default():
     call = _PlainCall()
 
     assert call.get_timeout() is None
-    assert call.get_fallback("boom") is None
+    assert call.get_fallback(SidecarCallFailed(error="boom")) is None
     assert call.error_code is ErrorType.GENERIC_ERROR
     assert call.error_type is SidecarCallError
 
@@ -85,11 +85,11 @@ def test_a_call_sets_its_policy():
     call = _PolicyCall()
 
     assert call.get_timeout() == 3.0
-    assert call.get_fallback("boom") == _Reply(value=4)
+    assert call.get_fallback(SidecarCallFailed(error="boom")) == _Reply(value=4)
     assert call.error_code is ErrorType.API_SERVER_ERROR
 
 
-@pytest.mark.parametrize("name", ["get_timeout", "get_fallback"])
+@pytest.mark.parametrize("name", ["get_timeout", "get_queue_timeout", "get_fallback"])
 def test_a_field_named_after_a_policy_method_is_refused(name):
     """The field would hide the method, so the call would silently lose its policy."""
     with (
