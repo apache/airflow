@@ -5203,6 +5203,30 @@ components:
       - task_instance_states
       title: HistoricalMetricDataResponse
       description: Historical Metric Data serializer for responses.
+    IterationProgressResponse:
+      properties:
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+        succeeded:
+          type: integer
+          title: Succeeded
+        skipped:
+          type: integer
+          title: Skipped
+        failed:
+          type: integer
+          title: Failed
+      type: object
+      required:
+      - total
+      - succeeded
+      - skipped
+      - failed
+      title: IterationProgressResponse
+      description: How far the instances of a running iterated task got, added up.
     JobResponse:
       properties:
         id:
@@ -5372,6 +5396,10 @@ components:
           - type: integer
           - type: 'null'
           title: Mapped Count
+        iteration_progress:
+          anyOf:
+          - $ref: '#/components/schemas/IterationProgressResponse'
+          - type: 'null'
       type: object
       required:
       - task_id

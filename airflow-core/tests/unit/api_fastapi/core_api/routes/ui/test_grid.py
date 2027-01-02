@@ -37,6 +37,7 @@ from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun, DagRunNote
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import (
     TaskInstance,
     TaskInstanceNote,
@@ -886,6 +887,7 @@ class TestGetGridDataEndpoint:
         }
         for ti in expected["task_instances"]:
             ti["loop_iterations_count"] = None
+            ti["iteration_progress"] = None
             ti["latest_region_id"] = None
             ti["latest_region_index"] = None
             ti["retry_at"] = None
@@ -1003,6 +1005,7 @@ class TestGetGridDataEndpoint:
         ]
         for ti in expected:
             ti["loop_iterations_count"] = None
+            ti["iteration_progress"] = None
             ti["latest_region_id"] = None
             ti["latest_region_index"] = None
             ti["retry_at"] = None
@@ -1285,6 +1288,111 @@ class TestGetGridDataEndpoint:
 
         assert by_task_id[TASK_ID]["has_note"] is True
         assert all(not ti["has_note"] for task_id, ti in by_task_id.items() if task_id != TASK_ID)
+
+    @staticmethod
+    def _store_iteration_progress(session, ti: TaskInstance, value: str) -> None:
+        session.add(
+            TaskStateStoreModel(
+                dag_run_id=ti.dag_run.id,
+                dag_id=ti.dag_id,
+                run_id=ti.run_id,
+                task_id=ti.task_id,
+                region_id=ti.region_id,
+                region_index=ti.region_index,
+                key="_iterable_progress",
+                value=value,
+            )
+        )
+
+    def _iteration_progress_by_task_id(self, test_client, run_id: str) -> dict[str, dict | None]:
+        response = test_client.get(f"/grid/ti_summaries/{DAG_ID}?run_ids={run_id}")
+        assert response.status_code == 200
+        [data] = self._parse_ndjson(response)
+        return {ti["task_id"]: ti["iteration_progress"] for ti in data["task_instances"]}
+
+    def test_grid_ti_summaries_iteration_progress_of_a_running_task(self, session, test_client):
+        ti = session.scalar(
+            select(TaskInstance).where(TaskInstance.run_id == "run_1", TaskInstance.task_id == TASK_ID)
+        )
+        ti.state = TaskInstanceState.RUNNING
+        self._store_iteration_progress(
+            session,
+            ti,
+            json.dumps({"total": 10, "succeeded": 4, "skipped": 1, "failed": 2}),
+        )
+        session.commit()
+
+        progress = self._iteration_progress_by_task_id(test_client, "run_1")
+
+        assert progress.pop(TASK_ID) == {"total": 10, "succeeded": 4, "skipped": 1, "failed": 2}
+        assert set(progress.values()) == {None}
+
+    @pytest.mark.parametrize(
+        ("totals", "expected_total"),
+        [
+            pytest.param([5, 7, 1, 2], 15, id="every-instance-resolved-its-input"),
+            pytest.param([5, None, 1, 2], None, id="an-instance-has-not-resolved-its-input"),
+            pytest.param([5, 7, 1], None, id="an-instance-has-not-written-its-progress"),
+        ],
+    )
+    def test_grid_ti_summaries_iteration_progress_adds_up_the_instances_of_a_task(
+        self, session, test_client, totals, expected_total
+    ):
+        """A task that runs as several instances shows how far all of them got, the finished ones included."""
+        task_id = f"{TASK_GROUP_ID}.{MAPPED_TASK_ID}"
+        running, *others = session.scalars(
+            select(TaskInstance)
+            .where(TaskInstance.run_id == "run_1", TaskInstance.task_id == task_id)
+            .order_by(TaskInstance.map_index)
+        ).all()
+        running.state = TaskInstanceState.RUNNING
+        # An instance past the totals given is still queued and has written nothing.
+        for position, ti in enumerate(others, start=1):
+            ti.state = TaskInstanceState.SUCCESS if position < len(totals) else TaskInstanceState.QUEUED
+        for ti, total in zip((running, *others), totals):
+            self._store_iteration_progress(
+                session,
+                ti,
+                json.dumps({"total": total, "succeeded": 2, "skipped": 0, "failed": 1}),
+            )
+        session.commit()
+
+        progress = self._iteration_progress_by_task_id(test_client, "run_1")
+
+        assert progress[task_id] == {
+            "total": expected_total,
+            "succeeded": 2 * len(totals),
+            "skipped": 0,
+            "failed": len(totals),
+        }
+        # The group the task is in shows its state, not a progress.
+        assert progress[TASK_GROUP_ID] is None
+
+    @pytest.mark.parametrize(
+        ("state", "value"),
+        [
+            pytest.param(
+                TaskInstanceState.SUCCESS,
+                json.dumps({"total": 3, "succeeded": 3, "skipped": 0, "failed": 0}),
+                id="not-running",
+            ),
+            pytest.param(TaskInstanceState.RUNNING, "not json", id="unreadable-value"),
+            pytest.param(
+                TaskInstanceState.RUNNING,
+                json.dumps({"__airflow_state_ref__": "file:///state/ref"}),
+                id="reference-to-an-offloaded-value",
+            ),
+        ],
+    )
+    def test_grid_ti_summaries_without_iteration_progress(self, session, test_client, state, value):
+        ti = session.scalar(
+            select(TaskInstance).where(TaskInstance.run_id == "run_1", TaskInstance.task_id == TASK_ID)
+        )
+        ti.state = state
+        self._store_iteration_progress(session, ti, value)
+        session.commit()
+
+        assert self._iteration_progress_by_task_id(test_client, "run_1")[TASK_ID] is None
 
     def test_grid_ti_summaries_retry_at_only_for_a_single_task_instance(self, session, test_client):
         retry_at = pendulum.DateTime(2024, 12, 30, 3, 0, 0, tzinfo=pendulum.UTC)

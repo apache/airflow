@@ -219,6 +219,30 @@ describe("TaskInstanceTooltip", () => {
     expect(screen.getByText(/startDate/iu)).toBeInTheDocument();
   });
 
+  it.each([
+    { expected: "taskInstance.iterationProgress: 1,240/30,000", total: 30_000 },
+    { expected: "taskInstance.iterationProgress: 1,240", total: null },
+  ])("shows how many indexed tasks finished, out of $total", ({ expected, total }) => {
+    const taskInstance: LightGridTaskInstanceSummary = {
+      child_states: null,
+      iteration_progress: { failed: 1, skipped: 2, succeeded: 1237, total },
+      max_end_date: null,
+      min_start_date: null,
+      state: "running",
+      task_display_name: "My Task",
+      task_id: "my_task",
+    };
+
+    render(
+      <TaskInstanceTooltip open taskInstance={taskInstance}>
+        <span>trigger</span>
+      </TaskInstanceTooltip>,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByText(expected)).toBeInTheDocument();
+  });
+
   it("renders API-normalized none child state in the breakdown", () => {
     const taskInstance: LightGridTaskInstanceSummary = {
       child_states: { none: 2, success: 1 },

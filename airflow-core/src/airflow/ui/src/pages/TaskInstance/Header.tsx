@@ -22,7 +22,11 @@ import { Box, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { MdOutlineTask } from "react-icons/md";
 
-import type { TaskInstanceHistoryResponse, TaskInstanceResponse } from "openapi/requests/types.gen";
+import type {
+  IterationProgressResponse,
+  TaskInstanceHistoryResponse,
+  TaskInstanceResponse,
+} from "openapi/requests/types.gen";
 
 import { Tooltip } from "src/system-components";
 
@@ -44,7 +48,7 @@ import { usePluginActions } from "src/hooks/usePluginActions";
 import { useShowTeam } from "src/hooks/useShowTeam";
 import { useLoopSummary } from "src/queries/useLoopSummary";
 import { useTaskInstanceNote } from "src/queries/useTaskInstanceNote";
-import { useDurationFormat } from "src/utils";
+import { formatIterationProgress, useDurationFormat } from "src/utils";
 
 import { stateReasonDisplay } from "./stateReason";
 
@@ -88,14 +92,17 @@ export const HistoryHeader = ({
 
 export const Header = ({
   error,
+  iterationProgress,
   taskInstance,
 }: {
   readonly error?: unknown;
+  // How far a running iterated task got, from the Grid's task instance summaries.
+  readonly iterationProgress?: IterationProgressResponse | null;
   readonly taskInstance: TaskInstanceResponse;
 }) => {
   // The grid's bulk actions replace these while task instances are selected there.
   const hasGridSelection = useHasGridSelection();
-  const { t: translate } = useTranslation();
+  const { i18n, t: translate } = useTranslation();
   const { formatElapsed, renderDuration } = useDurationFormat();
   const pluginActions = usePluginActions("task_instance");
   const { isPending, note, onOpen, onSave, setNote } = useTaskInstanceNote(taskInstance);
@@ -160,6 +167,15 @@ export const Header = ({
           {
             label: translate("taskInstance.loopDecision"),
             value: <LoopDecisionReason reason={decisionReason} />,
+          },
+        ]),
+    // Only while it runs: once it ended, the state says more than an earlier count.
+    ...(iterationProgress === null || iterationProgress === undefined || taskInstance.state !== "running"
+      ? []
+      : [
+          {
+            label: translate("taskInstance.iterationProgress"),
+            value: formatIterationProgress(iterationProgress, i18n.language),
           },
         ]),
     { label: translate("startDate"), value: <Time datetime={taskInstance.start_date} /> },

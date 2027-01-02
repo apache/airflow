@@ -185,6 +185,33 @@ describe("Header", () => {
 const renderHeader = (overrides: Partial<TaskInstanceResponse>) =>
   render(<Header taskInstance={{ ...baseTaskInstance, ...overrides }} />, { wrapper: Wrapper });
 
+describe("Header iteration progress", () => {
+  const progress = { failed: 1, skipped: 2, succeeded: 1237, total: 30_000 };
+
+  it("shows how many indexed tasks a running iterated task finished", () => {
+    render(<Header iterationProgress={progress} taskInstance={{ ...baseTaskInstance, state: "running" }} />, {
+      wrapper: Wrapper,
+    });
+
+    expect(screen.getByText(i18n.t("common:taskInstance.iterationProgress"))).toBeInTheDocument();
+    expect(screen.getByText("1,240/30,000")).toBeInTheDocument();
+  });
+
+  it.each([
+    { iterationProgress: null, state: "running" as const },
+    { iterationProgress: progress, state: "success" as const },
+  ])(
+    "omits the stat without a progress or once the task stopped running ($state)",
+    ({ iterationProgress, state }) => {
+      render(<Header iterationProgress={iterationProgress} taskInstance={{ ...baseTaskInstance, state }} />, {
+        wrapper: Wrapper,
+      });
+
+      expect(screen.queryByText(i18n.t("common:taskInstance.iterationProgress"))).not.toBeInTheDocument();
+    },
+  );
+});
+
 describe("Header loop decision", () => {
   beforeEach(() => {
     mockLoopSummary.data = {

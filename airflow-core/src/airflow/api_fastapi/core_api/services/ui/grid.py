@@ -17,8 +17,9 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -36,6 +37,7 @@ from airflow.api_fastapi.core_api.datamodels.ui.grid import (
 )
 from airflow.api_fastapi.core_api.services.ui.task_group import get_task_group_children_getter
 from airflow.models.dynamic_region import LOOP_DECISION_REASON_KEY, DynamicRegion, loop_position
+from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.xcom import XComModelV2
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
@@ -50,6 +52,81 @@ if TYPE_CHECKING:
     from airflow.models.dagrun import DagRun
 
 log = structlog.get_logger(logger_name=__name__)
+
+
+# Must match IterationProgress.KEY in the Task SDK, which writes the value.
+ITERATION_PROGRESS_KEY = "_iterable_progress"
+
+_ITERATION_COUNTS = ("succeeded", "skipped", "failed")
+
+
+def _add_up_iteration_progress(values: Sequence[Mapping[str, Any]], instances: int) -> dict[str, int | None]:
+    """
+    Add up the progress of a task's ``instances``.
+
+    The total stays None while one has none: it has not resolved its input, or has not written its
+    progress yet (a mapped instance still queued).
+    """
+    counts = dict.fromkeys(_ITERATION_COUNTS, 0)
+    total: int | None = 0 if len(values) >= instances else None
+    for value in values:
+        instance_total = value.get("total")
+        total = total + instance_total if total is not None and isinstance(instance_total, int) else None
+        for name in _ITERATION_COUNTS:
+            if isinstance(count := value.get(name), int):
+                counts[name] += count
+    return {"total": total, **counts}
+
+
+def load_iteration_progress(
+    dag_id: str,
+    run_id: str,
+    running_task_ids: Collection[str],
+    *,
+    latest_pass: Collection[tuple[str, UUID, int]] | None,
+    instance_counts: Mapping[str, int],
+    session: Session,
+) -> dict[str, dict[str, int | None]]:
+    """
+    Return, by task id, the progress the iterated tasks among ``running_task_ids`` wrote.
+
+    The instances of a task are added up, the finished ones included, so a task that runs as several
+    instances shows how far all of them got. ``latest_pass`` holds the task id, region id and region
+    index of the task instances of the newest loop iterations, None in a run without loops: the
+    progress an earlier iteration left is not added. ``instance_counts`` holds how many instances each
+    task has in those iterations: until each one wrote its progress, the total is unknown. A task is
+    in the answer only if an instance wrote its progress: any other task has none to show.
+    """
+    if not running_task_ids:
+        return {}
+    rows = session.execute(
+        select(
+            TaskStateStoreModel.task_id,
+            TaskStateStoreModel.region_id,
+            TaskStateStoreModel.region_index,
+            TaskStateStoreModel.value,
+        ).where(
+            TaskStateStoreModel.dag_id == dag_id,
+            TaskStateStoreModel.run_id == run_id,
+            TaskStateStoreModel.task_id.in_(running_task_ids),
+            TaskStateStoreModel.key == ITERATION_PROGRESS_KEY,
+        )
+    )
+    values_by_task: defaultdict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for task_id, region_id, region_index, stored in rows:
+        if latest_pass is not None and (task_id, region_id, region_index) not in latest_pass:
+            continue
+        try:
+            value = json.loads(stored)
+        except ValueError:
+            continue
+        # With `[workers] state_store_backend` set, the row may hold only a reference to the value.
+        if isinstance(value, Mapping) and "total" in value:
+            values_by_task[task_id].append(value)
+    return {
+        task_id: _add_up_iteration_progress(values, instance_counts.get(task_id, 0))
+        for task_id, values in values_by_task.items()
+    }
 
 
 def has_started(state: Any, start_date: datetime | None) -> bool:

@@ -19,8 +19,10 @@
 import type { PropsWithChildren, RefObject } from "react";
 import { createRef } from "react";
 
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
 
 import { ROW_HEIGHT } from "src/layouts/Details/Grid/constants";
 import type { GridTask } from "src/layouts/Details/Grid/utils";
@@ -584,5 +586,40 @@ describe("GanttTimeline segment bars", () => {
     );
 
     expect(document.querySelectorAll("[data-pinned-pass]")).toHaveLength(0);
+  });
+});
+
+const RUNNING_SUMMARY = { state: "running", task_id: "task_1" } as LightGridTaskInstanceSummary;
+
+// Each render gets its own React ids (tooltip:_r_0_), which are not what is compared.
+const barHtml = (
+  state: "running" | "success",
+  iterationProgress: LightGridTaskInstanceSummary["iteration_progress"],
+) =>
+  render(
+    <GanttTimeline
+      {...defaultProps}
+      gridSummaries={[{ ...RUNNING_SUMMARY, iteration_progress: iterationProgress }]}
+      rowSegments={[[{ ...buildSegment("try-1", MIN_MS, MAX_MS), state }]]}
+      scrollContainerRef={makeScrollRef()}
+    />,
+    { wrapper: TestWrapper },
+  ).container.innerHTML.replaceAll(/_r_\w+_/gu, "");
+
+describe("GanttTimeline iteration progress", () => {
+  const PROGRESS = { failed: 1, skipped: 2, succeeded: 1237, total: 30_000 };
+
+  // An earlier try's bar ended before the progress the summary holds now.
+  it.each([
+    { shown: true, state: "running" as const },
+    { shown: false, state: "success" as const },
+  ])("shows the indexed tasks done on a $state bar: $shown", async ({ shown, state }) => {
+    const withoutProgress = barHtml(state, null);
+
+    cleanup();
+    expect(barHtml(state, PROGRESS) !== withoutProgress).toBe(shown);
+    fireEvent.pointerMove(screen.getByRole("link"), { pointerType: "mouse" });
+    expect(await screen.findByText("taskId: task_1")).toBeInTheDocument();
+    expect(screen.queryAllByText("taskInstance.iterationProgress: 1,240/30,000")).toHaveLength(shown ? 1 : 0);
   });
 });

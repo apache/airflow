@@ -97,6 +97,29 @@ describe("TaskNode operator colors", () => {
   });
 });
 
+describe("TaskNode iteration progress", () => {
+  const progress = { failed: 1, skipped: 2, succeeded: 7, total: 30 };
+  // Each render gets its own React ids (tooltip:_r_0_), which are not what is compared.
+  const renderWith = (data: Partial<CustomNodeProps>, iterationProgress: typeof progress | null) =>
+    renderHtml({
+      ...data,
+      taskInstance: {
+        ...data.taskInstance,
+        iteration_progress: iterationProgress,
+      } as LightGridTaskInstanceSummary,
+    }).replaceAll(/_r_\w+_/gu, "");
+
+  it.each([
+    { data: { taskInstance: { state: "running" } }, drawn: true, name: "a running task" },
+    { data: { taskInstance: { state: "success" } }, drawn: false, name: "a finished task" },
+    { data: { isMapped: true, taskInstance: { state: "running" } }, drawn: false, name: "a mapped task" },
+  ] as const)("fills the bar with the indexed tasks done on $name: $drawn", ({ data, drawn }) => {
+    const node = data as Partial<CustomNodeProps>;
+
+    expect(renderWith(node, progress) !== renderWith(node, null)).toBe(drawn);
+  });
+});
+
 describe("TaskNode links", () => {
   it("links to the task overview when the run has no task instance", () => {
     render(
