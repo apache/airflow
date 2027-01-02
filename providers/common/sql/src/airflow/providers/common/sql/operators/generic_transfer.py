@@ -178,8 +178,10 @@ class GenericTransfer(BaseOperator):
                     paginated_sql = self.get_paginated_sql(offset)
                     self.log.info("Executing: \n %s", paginated_sql)
                     if rows := self.source_hook.get_records(paginated_sql):
+                        # The rows processor may filter the page in place.
+                        rows_fetched = len(rows)
                         self._insert_rows(rows=rows, context=context)
-                        if len(rows) < self.page_size:
+                        if rows_fetched < self.page_size:
                             break
                         offset += self.page_size
                         self.log.info("Offset increased to %d", offset)

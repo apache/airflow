@@ -435,6 +435,32 @@ class TestGenericTransfer:
             **{"rows": [[3, 4], [13, 14]], "table": "NEW_HR.EMPLOYEES"},
         }
 
+    @mock.patch.object(GenericTransfer, "get_hook", autospec=True)
+    def test_paginated_read_with_in_place_filter(self, get_hook):
+        get_hook.side_effect = self.get_hook
+        self.mocked_source_hook.get_records.side_effect = [[(1,), (2,)], [(3,)]]
+
+        def keep_odd_rows(rows, **context):
+            rows[:] = [row for row in rows if row[0] % 2]
+            return rows
+
+        operator = GenericTransfer(
+            task_id="transfer_table",
+            source_conn_id="my_source_conn_id",
+            destination_conn_id="my_destination_conn_id",
+            sql="SELECT id FROM source ORDER BY id",
+            destination_table="destination",
+            page_size=2,
+            rows_processor=keep_odd_rows,
+            deferrable=False,
+        )
+        operator.execute(context=mock_context(task=operator))
+
+        assert self.mocked_destination_hook.insert_rows.call_args_list == [
+            mock.call(table="destination", rows=[(1,)]),
+            mock.call(table="destination", rows=[(3,)]),
+        ]
+
     def test_deferred_paginated_read(self):
         """
         This unit test is based on the example described in the medium article:
