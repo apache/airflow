@@ -232,9 +232,13 @@ def upload_watcher_log_file(handler, relative_path: str, path: Path) -> None:
 
     The file is emptied or removed here rather than by the handler, because the handler removes the whole
     directory, which also holds the watcher's other files that may not be stored yet.
+
+    :raises OSError: if a handler that is not judged by its files returns ``False`` from ``upload``, so the
+        caller keeps the file as it does when the upload raises.
     """
     if not _tells_stored(handler):
-        handler.upload(relative_path, None)
+        if handler.upload(relative_path, None) is False:
+            raise OSError(f"The remote log handler did not store {relative_path}")
         return
     if not _store(handler, relative_path, path):
         return
@@ -254,8 +258,8 @@ def _store(handler, relative_path: str, path: Path) -> bool:
     """
     Upload a link to ``path`` with ``delete_local_copy`` on, and return whether the handler stored it.
 
-    A handler removes a file it stored when told to delete local copies, and leaves one it failed to store,
-    which some report only in their own log.
+    A handler that does not return the result removes a file it stored when told to delete local copies, and
+    leaves one it failed to store, which some report only in their own log.
     """
     if not path.is_file():
         return False
@@ -274,8 +278,8 @@ def _store(handler, relative_path: str, path: Path) -> bool:
         except OSError:
             shutil.copyfile(path, link)
         storing.base_log_folder = root
-        storing.upload(relative_path, None)
-        return not link.exists()
+        stored = storing.upload(relative_path, None)
+        return not link.exists() if stored is None else stored
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

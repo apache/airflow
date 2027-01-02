@@ -130,7 +130,7 @@ and the UI cannot read task logs back from the remote backend.
           def processors(self):
               return ()
 
-          def upload(self, path, ti): ...  # upload local log file at ``path`` to your backend
+          def upload(self, path, ti): ...  # upload local log file at ``path``; return whether it was stored
 
           def read(self, relative_path, ti): ...  # return (source_info, log_messages) for the UI
 
