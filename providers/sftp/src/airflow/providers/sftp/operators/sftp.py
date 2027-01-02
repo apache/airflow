@@ -195,17 +195,18 @@ class SFTPOperator(BaseOperator):
             )
 
         try:
-            for idx, remote_fp in enumerate(remote_filepath_array):
-                local_fp = local_filepath_array[idx] if local_filepath_array else ""
-                self.sftp_hook.transfer(
-                    local_filepath=local_fp,
-                    remote_filepath=remote_fp,
-                    operation=self.operation,
-                    confirm=self.confirm,
-                    create_intermediate_dirs=self.create_intermediate_dirs,
-                    concurrency=self.concurrency,
-                    prefetch=self.prefetch,
-                )
+            with self.sftp_hook.get_managed_conn():
+                for idx, remote_fp in enumerate(remote_filepath_array):
+                    local_fp = local_filepath_array[idx] if local_filepath_array else ""
+                    self.sftp_hook.transfer(
+                        local_filepath=local_fp,
+                        remote_filepath=remote_fp,
+                        operation=self.operation,
+                        confirm=self.confirm,
+                        create_intermediate_dirs=self.create_intermediate_dirs,
+                        concurrency=self.concurrency,
+                        prefetch=self.prefetch,
+                    )
         except Exception as e:
             raise SFTPOperationError(
                 f"Error while processing {self.operation.upper()} operation, error: {e}"
