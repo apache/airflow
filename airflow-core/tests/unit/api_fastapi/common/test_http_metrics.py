@@ -266,7 +266,7 @@ def test_failed_api_requests_emit_metrics_with_server_error_status(test_client):
             id="served-method-not-allowed-on-route",
         ),
         pytest.param(
-            "HEAD",
+            "OPTIONS",
             405,
             {"method": "OTHER", "route": "/api/v2/items/{item_id}", "status_family": "4xx"},
             id="standard-method-never-served",

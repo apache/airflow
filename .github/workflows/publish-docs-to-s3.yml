@@ -143,7 +143,7 @@ jobs:
       # from a release tag rather than a branch tip, and kept for days so the next publish of that
       # tag reuses them. Naming them after this workflow keeps them recognisably ours.
       image-stash-ref: "publish-docs-${{ inputs.ref }}"
-      registry-providers: ${{ steps.derive_registry_inputs.outputs.registry-providers }}
+      registry-providers: ${{ steps.filter_registry_providers.outputs.registry-providers }}
       registry-full-build: ${{ steps.derive_registry_inputs.outputs.registry-full-build }}
       docs-kind: ${{ steps.docs_kind.outputs.docs-kind }}
       build-java-sdk-docs: ${{ steps.sdk_docs.outputs.java-sdk-docs }}
@@ -261,6 +261,22 @@ jobs:
             exit 0
           fi
           python3 dev/registry/derive_wave_providers.py
+      # Compatibility packages have their own docs, but registry extraction only scans providers/.
+      # Filter here so --workflow-branch main also works with tags cut before this change.
+      - name: "Skip deprecated providers in the registry"
+        id: filter_registry_providers
+        env:
+          REGISTRY_PROVIDERS: ${{ steps.derive_registry_inputs.outputs.registry-providers }}
+        shell: bash
+        run: |
+          read -r -a requested <<< "${REGISTRY_PROVIDERS}"
+          active=()
+          for provider in "${requested[@]}"; do
+            if [[ ! -f "deprecated-providers/${provider//-//}/provider.yaml" ]]; then
+              active+=("$provider")
+            fi
+          done
+          echo "registry-providers=${active[*]}" >> "${GITHUB_OUTPUT}"
       - name: "Classify the published docs"
         id: docs_kind
         env:
