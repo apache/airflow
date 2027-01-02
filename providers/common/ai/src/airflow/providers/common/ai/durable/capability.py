@@ -71,6 +71,7 @@ from airflow.providers.common.ai.durable.member_stamp import (
 )
 from airflow.providers.common.ai.durable.replay_usage import ReplayUsageLedger, is_successful_tool_payload
 from airflow.providers.common.ai.exceptions import DurableJournalError, DurableToolMetadataError
+from airflow.providers.common.ai.toolsets.logging import mark_tool_call_replayed
 from airflow.providers.common.ai.utils.masking import mask_secrets
 from airflow.providers.common.ai.utils.tool_metrics import record_tool_call
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
@@ -617,6 +618,7 @@ class _AirflowOperationBackend(CallableOperationBackend[_StepMode]):
                     replayable=config == "journal",
                 )
                 if step.replayed:
+                    mark_tool_call_replayed(_tool_call_id(cache_key))
                     return step.payload
                 # The masking wrapper AgentOperator adds sits outside this durable unit, so mask
                 # before recording: secrets must not reach the journal any more than the model.
@@ -762,6 +764,7 @@ class _JournaledToolset(WrapperToolset[Any]):
         if step.replayed:
             if isinstance(leaf, AirflowToolset):
                 record_tool_call(type(leaf).__name__, "replayed")
+            mark_tool_call_replayed(ctx.tool_call_id)
             return _decode_tool_payload(step.payload)
         return await _run_and_record_tool(step, lambda: leaf.call_tool(name, tool_args, ctx, tool))
 
@@ -912,3 +915,8 @@ def _tool_fingerprint(cache_key: tuple[object, ...]) -> str | None:
     # Function and MCP calls project (name, args, ctx, tool); dynamic ones (name, args, ctx, tool_def).
     tool_name, tool_args, ctx = cast("_ToolCallKey", cache_key[:3])
     return fingerprint_tool_call(tool_name, tool_args, ctx.tool_call_id)
+
+
+def _tool_call_id(cache_key: tuple[object, ...]) -> str | None:
+    _, _, ctx = cast("_ToolCallKey", cache_key[:3])
+    return ctx.tool_call_id
