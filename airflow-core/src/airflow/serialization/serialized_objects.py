@@ -1043,6 +1043,20 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             from airflow.sdk.bases.decorator import DecoratedMappedOperator
             from airflow.serialization.stub_arg_bindings import build_mapped_arg_bindings
 
+            # A mapped stub never runs _StubOperator.__init__ at parse time, so reject execute hooks here too.
+            if hooks := [h for h in ("pre_execute", "post_execute") if op.partial_kwargs.get(h) is not None]:
+                condition_note = (
+                    "`@task.run_if` and `@task.skip_if` set `pre_execute`, so stubs cannot use them. "
+                    if "pre_execute" in hooks
+                    else ""
+                )
+                raise ValueError(
+                    f"Task {op.task_id!r}: @task.stub does not support "
+                    f"{', '.join(f'`{h}`' for h in hooks)}: stub tasks run only their TaskHandler and never "
+                    f"call execute hooks. {condition_note}To opt out of a `default_args` hook, pass "
+                    f"{', '.join(f'`{h}=None`' for h in hooks)} on the stub."
+                )
+
             if isinstance(op, DecoratedMappedOperator) and (arg_bindings := build_mapped_arg_bindings(op)):
                 serialized_op["_arg_bindings"] = arg_bindings
 

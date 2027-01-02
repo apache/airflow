@@ -336,8 +336,8 @@ Stub tasks
 ~~~~~~~~~~
 
 A stub task is declared with the :func:`@task.stub <airflow.sdk.task.stub>` decorator. Since it is still a
-Python task declaration, every parameter available on a normal Dag or task applies. Task dependencies are also
-defined in the Python Dag file. The scheduler treats a stub like any other task.
+Python task declaration, most parameters of a normal Dag or task apply. Task dependencies are also defined in
+the Python Dag file. The scheduler treats a stub like any other task.
 
 .. code-block:: python
 
@@ -367,8 +367,8 @@ defined in the Python Dag file. The scheduler treats a stub like any other task.
 
     my_pipeline()
 
-The ``queue`` parameter determines which coordinator handles the task. Any other ``@task`` keyword argument is
-stored on the task instance and honored by Airflow's scheduler and worker as usual.
+The ``queue`` parameter determines which coordinator handles the task. Stub tasks do not support
+``pre_execute``, ``post_execute`` or ``retry_policy``, including values set in ``default_args``.
 
 A stub task that sets no ``execution_timeout`` uses the
 :ref:`[core] default_task_execution_timeout <config:core__default_task_execution_timeout>` of the worker that
