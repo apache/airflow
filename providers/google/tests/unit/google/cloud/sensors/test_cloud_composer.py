@@ -473,6 +473,35 @@ class TestCloudComposerExternalTaskSensor:
         with pytest.raises(ValueError, match="composer_external_task_id.*is `None`"):
             task.poke(context={"logical_date": datetime(2024, 5, 23, 0, 0, 0)})
 
+    def test_invalid_task_state_raises_when_task_id_is_set(self):
+        task = CloudComposerExternalTaskSensor(
+            task_id="task-id",
+            project_id=TEST_PROJECT_ID,
+            region=TEST_REGION,
+            environment_id=TEST_ENVIRONMENT_ID,
+            composer_external_dag_id="test_dag_id",
+            composer_external_task_id=TEST_COMPOSER_EXTERNAL_TASK_ID,
+            allowed_states=["not_a_state"],
+        )
+
+        with pytest.raises(ValueError, match="composer_external_task_group_id.*is not `None`"):
+            task.poke(context={"logical_date": datetime(2024, 5, 23, 0, 0, 0)})
+
+    def test_task_only_state_is_valid_when_task_id_is_set(self):
+        task = CloudComposerExternalTaskSensor(
+            task_id="task-id",
+            project_id=TEST_PROJECT_ID,
+            region=TEST_REGION,
+            environment_id=TEST_ENVIRONMENT_ID,
+            composer_external_dag_id="test_dag_id",
+            composer_external_task_id=TEST_COMPOSER_EXTERNAL_TASK_ID,
+            allowed_states=["up_for_retry"],
+        )
+
+        task._normalize_external_task_ids()
+
+        assert task.composer_external_task_ids == [TEST_COMPOSER_EXTERNAL_TASK_ID]
+
     def test_templated_task_id_is_normalized_after_rendering(self):
         task = CloudComposerExternalTaskSensor(
             task_id="task-id",

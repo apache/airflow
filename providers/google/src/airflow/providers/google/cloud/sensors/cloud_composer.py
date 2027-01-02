@@ -34,6 +34,8 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowSkipException,
     BaseSensorOperator,
+    DagRunState,
+    TaskInstanceState,
     conf,
 )
 from airflow.providers.google.cloud.hooks.cloud_composer import CloudComposerHook
@@ -48,10 +50,14 @@ from airflow.providers.standard.exceptions import (
     ExternalTaskFailedError,
     ExternalTaskGroupFailedError,
 )
-from airflow.utils.state import State, TaskInstanceState
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
+
+
+# ``State`` from airflow-core is not part of the Task SDK, so build the valid states from the enums.
+_VALID_TASK_STATES = (None, *TaskInstanceState)
+_VALID_DAG_STATES = tuple(DagRunState)
 
 
 class CloudComposerDAGRunSensor(BaseSensorOperator):
@@ -466,17 +472,17 @@ class CloudComposerExternalTaskSensor(BaseSensorOperator):
             )
 
         if composer_external_task_ids or composer_external_task_group_id:
-            if not self._total_states <= set(State.task_states):
+            if not self._total_states <= set(_VALID_TASK_STATES):
                 raise ValueError(
                     "Valid values for `allowed_states`, `skipped_states` and `failed_states` "
                     "when `composer_external_task_id` or `composer_external_task_ids` or "
-                    f"`composer_external_task_group_id` is not `None`: {State.task_states}"
+                    f"`composer_external_task_group_id` is not `None`: {_VALID_TASK_STATES}"
                 )
-        elif not self._total_states <= set(State.dag_states):
+        elif not self._total_states <= set(_VALID_DAG_STATES):
             raise ValueError(
                 "Valid values for `allowed_states`, `skipped_states` and `failed_states` "
                 f"when `composer_external_task_id` and `composer_external_task_group_id` is `None`: "
-                f"{State.dag_states}"
+                f"{_VALID_DAG_STATES}"
             )
 
         self.composer_external_task_ids = composer_external_task_ids
