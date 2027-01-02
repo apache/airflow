@@ -3070,15 +3070,41 @@ class TestStringifiedDAGs:
                 BaseSerialization.deserialize(encoded)
 
     @pytest.mark.parametrize("exc_type", [KeyError, AttributeError])
-    def test_base_exc_serialize_deserialize_round_trip(self, exc_type):
+    @pytest.mark.parametrize(
+        "args",
+        [
+            pytest.param(("boom",), id="single-arg"),
+            pytest.param(("a", "b"), id="multiple-args"),
+            pytest.param((), id="no-args"),
+            pytest.param((("a", "b"),), id="tuple-arg"),
+        ],
+    )
+    def test_base_exc_serialize_deserialize_round_trip(self, exc_type, args):
         """Pins the allow-list to the encode branch, by going through ``serialize`` rather than
         hand-building the node: if that branch ever accepts another builtin, this fails."""
-        result = BaseSerialization.deserialize(BaseSerialization.serialize(exc_type("boom")))
+        result = BaseSerialization.deserialize(BaseSerialization.serialize(exc_type(*args)))
 
         assert isinstance(result, exc_type)
-        # The encode branch stores ``[var.args]``, so the args arrive nested. Pre-existing shape,
-        # asserted as it is rather than as it ought to be.
-        assert result.args == (("boom",),)
+        assert result.args == args
+
+    @pytest.mark.parametrize(
+        ("exc_cls_name", "args", "expected_args"),
+        [
+            pytest.param("KeyError", (("boom",),), ("boom",), id="single-arg"),
+            pytest.param("AttributeError", (("a", "b"),), ("a", "b"), id="multiple-args"),
+            pytest.param("KeyError", ((),), (), id="no-args"),
+        ],
+    )
+    def test_base_exc_deserializes_legacy_nested_args(self, exc_cls_name, args, expected_args):
+        """Payloads stored before args were written flat wrapped ``var.args`` in a list."""
+        encoded = BaseSerialization._encode(
+            BaseSerialization.serialize({"exc_cls_name": exc_cls_name, "args": list(args), "kwargs": {}}),
+            type_=DagAttributeTypes.BASE_EXC_SER,
+        )
+        result = BaseSerialization.deserialize(json.loads(json.dumps(encoded)))
+
+        assert type(result).__name__ == exc_cls_name
+        assert result.args == expected_args
 
 
 def test_kubernetes_optional():
