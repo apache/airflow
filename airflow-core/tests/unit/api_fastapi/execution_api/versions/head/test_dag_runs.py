@@ -307,9 +307,12 @@ class TestDagRunTrigger:
             }
         }
 
-    @pytest.mark.parametrize("parent_triggering_user_name", ["alice", None])
+    @pytest.mark.parametrize(
+        ("parent_triggering_user_name", "sub_type", "expected"),
+        [("alice", "task_instance", "alice"), (None, None, None), ("alice", "callback", None)],
+    )
     def test_trigger_dag_run_inherits_triggering_user_name(
-        self, client, exec_app, session, dag_maker, parent_triggering_user_name
+        self, client, exec_app, session, dag_maker, parent_triggering_user_name, sub_type, expected
     ):
         """Child DAG run inherits triggering_user_name from the calling task's parent run."""
         parent_dag_id = "parent_dag_inherits"
@@ -330,7 +333,7 @@ class TestDagRunTrigger:
         session.commit()
 
         async def auth_as_parent_ti(request: Request) -> TIToken:
-            return TIToken(id=parent_ti.id, claims=TIClaims(scope="execution"))
+            return TIToken(id=parent_ti.id, claims=TIClaims(sub_type=sub_type))
 
         exec_app.dependency_overrides[require_auth] = auth_as_parent_ti
         try:
@@ -343,7 +346,7 @@ class TestDagRunTrigger:
 
         assert response.status_code == 204
         child_run = session.scalars(select(DagRun).where(DagRun.run_id == child_run_id)).one()
-        assert child_run.triggering_user_name == parent_triggering_user_name
+        assert child_run.triggering_user_name == expected
 
     def test_trigger_dag_run_value_error(self, client, session, dag_maker):
         """Test that error is raised when a DAG Run has ValueError."""

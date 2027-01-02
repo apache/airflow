@@ -174,6 +174,15 @@ class TestPutAssetStateByName:
         # DB stores JSON-encoded string
         assert row.value == '"2026-04-29"'
 
+    def test_callback_cannot_supply_task_writer(self, client, exec_app, asset):
+        exec_app.dependency_overrides[require_auth] = lambda: TIToken(
+            id=self._ti.id, claims=TIClaims(sub_type="callback")
+        )
+        response = client.put(
+            _BY_NAME_VALUE, params={"name": asset.name, "key": "watermark"}, json={"value": "v"}
+        )
+        assert response.status_code == 403
+
     def test_put_records_writer(self, client: TestClient, asset: AssetModel, session: Session):
         """PUT writes about writer fields resolved from the JWT token's TI."""
         response = client.put(

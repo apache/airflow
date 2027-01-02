@@ -69,6 +69,8 @@ class _TIWriterFields(NamedTuple):
 
 def _fetch_ti_writer_fields(token: TIToken, session: SessionDep) -> _TIWriterFields:
     """Return exact writer attribution for the execution identified by the token."""
+    if token.sub_type == "callback":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only task instances can supply task writer fields")
     row = session.execute(
         select(
             TaskInstance.dag_id,
