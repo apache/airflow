@@ -58,6 +58,11 @@ Doc-only
    appropriate section above if needed. Do not delete the lines(!):
    * ``Use autospec for method mocks in FAB login tests (#80178)``
 
+    This release includes a database migration that removes, from the default roles, permissions the
+    provider's role lists no longer include. Run ``airflow db migrate`` after upgrading the provider.
+    If you granted one of these permissions to a default role on purpose, check it after the upgrade,
+    preferably granting it on a custom role. Custom roles are not changed.
+
 3.12.1
 ......
 

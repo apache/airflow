@@ -267,6 +267,9 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
     #                               PERMISSIONS
     ###########################################################################
 
+    # bulk_sync_roles() only adds permissions, so taking an entry out of these lists does not
+    # revoke it in existing databases: that also needs a FAB migration.
+
     # [START security_viewer_perms]
     VIEWER_PERMISSIONS = [
         (permissions.ACTION_CAN_READ, permissions.RESOURCE_DAG),
