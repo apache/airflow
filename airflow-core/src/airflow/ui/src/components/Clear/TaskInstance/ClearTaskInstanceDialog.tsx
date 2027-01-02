@@ -288,7 +288,11 @@ const ClearTaskInstanceDialog = (props: Props) => {
         },
   }));
 
-  const { data, error: dryRunError } = useClearTaskInstancesDryRuns({
+  const {
+    data,
+    error: dryRunError,
+    isSuccess: previewsReady,
+  } = useClearTaskInstancesDryRuns({
     options: {
       enabled: openDialog,
       refetchInterval: (query) =>
@@ -391,6 +395,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
           <Button
             disabled={
               (singleRun && (!dagRun || !dagDetails)) ||
+              !previewsReady ||
               data.total_entries === 0 ||
               keptTaskInstances.length === 0
             }

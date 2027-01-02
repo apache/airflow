@@ -84,7 +84,7 @@ vi.mock("src/queries/useClearTaskInstancesDryRun", () => ({
   useClearTaskInstancesDryRuns: () => ({
     data: { task_instances: [taskInstance], total_entries: 1 },
     error: null,
-    isFetching: false,
+    isSuccess: true,
   }),
 }));
 

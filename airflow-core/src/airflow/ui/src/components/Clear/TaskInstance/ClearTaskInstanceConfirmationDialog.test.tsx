@@ -109,6 +109,46 @@ afterEach(() => {
   mutateMock.mockClear();
 });
 
+const renderMultiRunClear = (otherPreview: Promise<Response> | Response) => {
+  const otherTask = { ...taskInstance, dag_run_id: "run_2", id: "task-a-run-2" };
+
+  server.use(
+    http.post(ENDPOINT, async ({ request }) => {
+      const body = (await request.json()) as ClearTaskInstancesBody;
+
+      return body.dag_run_id === DAG_RUN_ID ? HttpResponse.json(affectedTasks) : otherPreview;
+    }),
+  );
+  render(<ClearTaskInstanceDialog onClose={vi.fn()} open taskInstances={[taskInstance, otherTask]} />, {
+    wrapper: createWrapper(createQueryClient()),
+  });
+};
+
+it("waits for every run's preview before enabling a bulk clear", async () => {
+  let finishPreview: ((response: Response) => void) | undefined;
+
+  renderMultiRunClear(
+    new Promise<Response>((resolve) => {
+      finishPreview = resolve;
+    }),
+  );
+
+  expect(await screen.findByText("B")).toBeInTheDocument();
+  const confirm = screen.getByRole("button", { name: /modal\.confirm/iu });
+
+  expect(confirm).toBeDisabled();
+  finishPreview?.(HttpResponse.json({ task_instances: [], total_entries: 0 }));
+  await waitFor(() => expect(confirm).toBeEnabled());
+});
+
+it("blocks a bulk clear when one run's preview fails and another returns tasks", async () => {
+  renderMultiRunClear(HttpResponse.json({ detail: "Preview unavailable" }, { status: 500 }));
+
+  expect(await screen.findByText("B")).toBeInTheDocument();
+  expect(await screen.findByTestId("error-alert")).toHaveTextContent("Preview unavailable");
+  expect(screen.getByRole("button", { name: /modal\.confirm/iu })).toBeDisabled();
+});
+
 it.each(["network", "server"] as const)(
   "shows a dismissible error when the confirmation preview has a %s failure after excluding a task",
   async (failure) => {

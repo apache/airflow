@@ -83,7 +83,7 @@ export const useClearTaskInstancesDryRuns = ({
             ? EMPTY_DRY_RUN
             : { task_instances: [...merged.values()], total_entries: merged.size },
         error: results.find((result) => result.error !== null)?.error ?? null,
-        isFetching: results.some((result) => result.isFetching),
+        isSuccess: results.every((result) => result.isSuccess),
       };
     },
     queries: requests.map(({ dagId, requestBody }) => ({
