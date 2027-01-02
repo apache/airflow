@@ -52,6 +52,7 @@
     },
     "title": "Creare Evento Asset per {{name}}"
   },
+  "description": "Descrizione",
   "events": "Eventi",
   "filters": {
     "groupPlaceholder": "Cercare un gruppo",
@@ -61,6 +62,15 @@
   "group": "Gruppo",
   "lastAssetEvent": "Ultimo Evento Asset",
   "name": "Nome",
+  "partitions": {
+    "consumerRuns": "Esecuzioni consumatrici",
+    "consumerRunsHelp": "Run del Dag che hanno consumato l'ultimo evento dell'Asset della partizione",
+    "lastProducerRun": "Ultima esecuzione produttrice",
+    "status": {
+      "in_progress": "In corso",
+      "materialized": "Materializzata"
+    }
+  },
   "producingTasks": "Task Produttori",
   "scheduledDags": "Dag Programmati",
   "scheduling": "Programmazione",
@@ -70,5 +80,13 @@
   "watcher_one": "Watcher",
   "watcher_other": "Watchers",
   "watcher_zero": "Nessun Watcher",
+  "watcherFailing_many": "Watchers in errore",
+  "watcherFailing_one": "Watcher in errore",
+  "watcherFailing_other": "Watchers in errore",
+  "watcherFailing_zero": "Nessun watcher in errore",
+  "watcherOrphaned_many": "Watchers orfani",
+  "watcherOrphaned_one": "Watcher orfano",
+  "watcherOrphaned_other": "Watchers orfani",
+  "watcherOrphaned_zero": "Nessun watcher orfano",
   "watchers": "Watchers"
 }

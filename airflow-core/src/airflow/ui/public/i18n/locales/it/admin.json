@@ -21,7 +21,7 @@
       "connectionId": "ID Connessione",
       "connectionType": "Tipo di Connessione",
       "host": "Host",
-      "port": "Port"
+      "port": "Porta"
     },
     "connection_many": "Connessioni",
     "connection_one": "Connessione",
