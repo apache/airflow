@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest import mock
 
 import pytest
 from sqlalchemy import select
@@ -142,6 +143,53 @@ def test_set_dag_run_state_to_success_keeps_finished_task_states(
     assert updated_tis == []
     states = {ti.task_id: ti.state for ti in dr.get_task_instances(session=dag_maker.session)}
     assert states == {"finished": finished_state, "teardown": TaskInstanceState.SUCCESS}
+
+
+@pytest.mark.parametrize(
+    ("set_dag_run_state", "new_state"),
+    [
+        pytest.param(set_dag_run_state_to_success, DagRunState.SUCCESS, id="success"),
+        pytest.param(set_dag_run_state_to_failed, DagRunState.FAILED, id="failed"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("initial_state", "emits_span"),
+    [
+        (DagRunState.QUEUED, True),
+        (DagRunState.RUNNING, True),
+        (DagRunState.SUCCESS, False),
+        (DagRunState.FAILED, False),
+    ],
+)
+@mock.patch.object(DagRun, "_emit_dagrun_span", autospec=True)
+def test_set_dag_run_terminal_state_emits_span_only_for_unfinished_run(
+    mock_emit,
+    dag_maker: DagMaker[SerializedDAG],
+    initial_state,
+    emits_span,
+    set_dag_run_state,
+    new_state,
+):
+    with dag_maker("TEST_DAG_1") as dag:
+        EmptyOperator(task_id="task")
+    dr = dag_maker.create_dagrun(state=initial_state)
+
+    set_dag_run_state(dag=dag, run_id=dr.run_id, commit=True, session=dag_maker.session)
+
+    assert dr.state == new_state
+    assert mock_emit.mock_calls == ([mock.call(dr, state=new_state)] if emits_span else [])
+
+
+@mock.patch.object(DagRun, "_emit_dagrun_span", autospec=True, side_effect=RuntimeError)
+def test_set_dag_run_state_to_failed_survives_span_error(mock_emit, dag_maker: DagMaker[SerializedDAG]):
+    with dag_maker("TEST_DAG_1") as dag:
+        EmptyOperator(task_id="task")
+    dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
+
+    set_dag_run_state_to_failed(dag=dag, run_id=dr.run_id, commit=True, session=dag_maker.session)
+
+    mock_emit.assert_called_once()
+    assert dr.state == DagRunState.FAILED
 
 
 def test_find_task_relatives_downstream_skips_teardowns(dag_maker: DagMaker[SerializedDAG]):

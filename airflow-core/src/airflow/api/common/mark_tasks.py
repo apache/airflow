@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Iterator
 from typing import TYPE_CHECKING
 
+import structlog
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import lazyload
 
@@ -35,6 +36,8 @@ if TYPE_CHECKING:
 
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.definitions.mappedoperator import Operator
+
+log = structlog.get_logger(__name__)
 
 
 @provide_session
@@ -218,6 +221,7 @@ def _set_dag_run_state(dag_id: str, run_id: str, state: DagRunState, session: SA
     dag_run = session.execute(
         select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)
     ).scalar_one()
+    was_finished = dag_run.state in State.finished_dr_states
 
     if state == DagRunState.QUEUED:
         dag_run.requeue(session=session)
@@ -225,6 +229,14 @@ def _set_dag_run_state(dag_id: str, run_id: str, state: DagRunState, session: SA
         dag_run.state = state
 
     session.merge(dag_run)
+
+    # The span ID is fixed by the run's context carrier, so emitting again for a run that
+    # already finished would export a duplicate span.
+    if state in State.finished_dr_states and not was_finished:
+        try:
+            dag_run._emit_dagrun_span(state=state)
+        except Exception:
+            log.warning("Failed to emit dag run span", exc_info=True)
 
 
 def _set_dag_run_terminal_state(
