@@ -245,8 +245,8 @@ class MetastoreBackend(BaseStoreBackend):
                     assert_never(scope)
 
     def _get_task_state_store(self, scope: TaskScope, key: str, *, session: Session) -> str | None:
-        row = session.scalar(
-            select(TaskStateStoreModel).where(
+        return session.scalar(
+            select(TaskStateStoreModel.value).where(
                 TaskStateStoreModel.dag_id == scope.dag_id,
                 TaskStateStoreModel.run_id == scope.run_id,
                 TaskStateStoreModel.task_id == scope.task_id,
@@ -255,7 +255,6 @@ class MetastoreBackend(BaseStoreBackend):
                 TaskStateStoreModel.key == key,
             )
         )
-        return row.value if row is not None else None
 
     def _store_task_state(
         self,
@@ -322,13 +321,12 @@ class MetastoreBackend(BaseStoreBackend):
         session.execute(delete(TaskStateStoreModel).where(*conditions))
 
     def _get_asset_state_store(self, scope: AssetScope, key: str, *, session: Session) -> str | None:
-        row = session.scalar(
-            select(AssetStateStoreModel).where(
+        return session.scalar(
+            select(AssetStateStoreModel.value).where(
                 AssetStateStoreModel.asset_id == scope.asset_id,
                 AssetStateStoreModel.key == key,
             )
         )
-        return row.value if row is not None else None
 
     def _store_asset_state(
         self,
@@ -472,8 +470,8 @@ class MetastoreBackend(BaseStoreBackend):
     async def _aget_task_state_store(
         self, scope: TaskScope, key: str, *, session: AsyncSession
     ) -> str | None:
-        row = await session.scalar(
-            select(TaskStateStoreModel).where(
+        return await session.scalar(
+            select(TaskStateStoreModel.value).where(
                 TaskStateStoreModel.dag_id == scope.dag_id,
                 TaskStateStoreModel.run_id == scope.run_id,
                 TaskStateStoreModel.task_id == scope.task_id,
@@ -482,7 +480,6 @@ class MetastoreBackend(BaseStoreBackend):
                 TaskStateStoreModel.key == key,
             )
         )
-        return row.value if row is not None else None
 
     async def _aset_task_state_store(
         self,
@@ -552,13 +549,12 @@ class MetastoreBackend(BaseStoreBackend):
     async def _aget_asset_state_store(
         self, scope: AssetScope, key: str, *, session: AsyncSession
     ) -> str | None:
-        row = await session.scalar(
-            select(AssetStateStoreModel).where(
+        return await session.scalar(
+            select(AssetStateStoreModel.value).where(
                 AssetStateStoreModel.asset_id == scope.asset_id,
                 AssetStateStoreModel.key == key,
             )
         )
-        return row.value if row is not None else None
 
     async def _aset_asset_state_store(
         self,
