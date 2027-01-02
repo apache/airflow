@@ -31,11 +31,18 @@ MODULE = "airflow.providers.google.cloud.datafusion.object_storage"
 GCS_PATH = "gs://demo-data/path"
 
 
+# google allows common.sql releases that predate the GCS storage type.
+needs_gcs_storage_type = pytest.mark.skipif(
+    not hasattr(StorageType, "GCS"), reason="Needs a newer common.sql provider"
+)
+
+
 def _gcp_connection(extra: dict | None = None, conn_type: str = "google_cloud_platform") -> Connection:
     return Connection(conn_id="google_cloud_default", conn_type=conn_type, extra=json.dumps(extra or {}))
 
 
 class TestGCSObjectStorageProvider:
+    @needs_gcs_storage_type
     def test_storage_type_and_scheme(self):
         provider = GCSObjectStorageProvider()
 
@@ -174,6 +181,7 @@ class TestGCSObjectStorageProvider:
 
         mock_gcs.assert_not_called()
 
+    @needs_gcs_storage_type
     def test_requires_connection_config(self):
         with pytest.raises(ValueError, match="connection_config must be provided for gcs"):
             GCSObjectStorageProvider().create_object_store(GCS_PATH)

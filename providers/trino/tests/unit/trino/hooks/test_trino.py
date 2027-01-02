@@ -23,6 +23,7 @@ from unittest import mock
 from unittest.mock import patch
 
 import pytest
+from packaging.version import Version
 from trino.dbapi import Connection as TrinoConnection, Cursor
 from trino.transaction import IsolationLevel
 
@@ -568,6 +569,11 @@ def test_get_openlineage_default_schema(mock_get_connection):
 
 
 def test_execute_openlineage_events_resolves_unqualified_table_to_connection_schema():
+    # The openlineage extra has no lower bound, and older releases report the table from every schema.
+    openlineage = pytest.importorskip("airflow.providers.openlineage")
+    if Version(openlineage.__version__) < Version("2.14.0"):
+        pytest.skip("Needs a newer openlineage provider")
+
     dbapi_hook = TrinoHook()
     dbapi_hook.get_conn = mock.create_autospec(dbapi_hook.get_conn)
     dbapi_hook.get_connection = mock.create_autospec(dbapi_hook.get_connection)

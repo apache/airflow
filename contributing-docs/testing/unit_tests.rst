@@ -1398,7 +1398,14 @@ manually downgrading dependencies for the provider, and running the tests after 
     uv sync --resolution lowest-direct
 
 
-or run the ``--force-lowest-dependencies`` switch directly from the breeze command line:
+The sync installs the other providers from the sources. To test the minimum versions declared between
+providers too, replace them with releases from PyPI (replace PROVIDER_ID with the id of the provider):
+
+.. code-block:: bash
+
+    python /opt/airflow/scripts/in_container/lower_cross_provider_dependencies.py PROVIDER_ID
+
+Or run the ``--force-lowest-dependencies`` switch directly from the breeze command line:
 
 .. code-block:: bash
 
@@ -1441,6 +1448,12 @@ for Airflow core, and:
     uv sync --resolution lowest-direct
 
 for the providers.
+
+Then, from the root of the repository, lower the other providers as well:
+
+.. code-block:: bash
+
+    uv run --no-sync python scripts/in_container/lower_cross_provider_dependencies.py PROVIDER_ID
 
 How to fix failing lowest-direct dependency resolution tests
 ............................................................

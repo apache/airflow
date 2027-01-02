@@ -24,7 +24,7 @@ so minimum versions declared between providers are never tested. This runs after
 Required dependencies get the lowest release that works. Providers that are only optional,
 or have no lower bound, get the newest release compatible with those. If an optional one
 has no such release, the lowest versions are raised just enough for it. A dependency marked
-``# use next version`` stays on the checkout.
+``# use next version``, or with no suitable release on PyPI yet, stays on the checkout.
 """
 
 from __future__ import annotations
@@ -40,6 +40,8 @@ from urllib.parse import unquote, urlparse
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
+from packaging.version import Version
+from pypi_metadata import fetch_pypi_metadata
 
 PROVIDER_PREFIX = "apache-airflow-providers-"
 NEXT_VERSION_MARKER = "# use next version"
@@ -85,11 +87,13 @@ def get_next_version_dependencies(source: Path) -> set[str]:
     return names
 
 
-def find_providers_to_lower(tested: str, installed: dict[str, Distribution]) -> set[str]:
+def find_providers_to_lower(
+    tested: str, installed: dict[str, Distribution], keep: frozenset[str] = frozenset()
+) -> set[str]:
     lower = {
         name
         for name, dist in installed.items()
-        if name.startswith(PROVIDER_PREFIX) and dist.source and name != tested
+        if name.startswith(PROVIDER_PREFIX) and dist.source and name != tested and name not in keep
     }
     # A provider kept on the checkout can itself mark more dependencies, so repeat until stable.
     while True:
@@ -132,6 +136,43 @@ def get_bounds(
     return required, combined
 
 
+def get_released_versions(name: str) -> list[Version]:
+    response = fetch_pypi_metadata(name)
+    if response.status_code == 404:
+        return []
+    response.raise_for_status()
+    return [
+        Version(version)
+        for version, files in response.json()["releases"].items()
+        if any(not file["yanked"] for file in files)
+    ]
+
+
+def find_released_providers_to_lower(tested: str, installed: dict[str, Distribution]) -> set[str]:
+    """
+    Leave on the checkout what PyPI can not provide yet.
+
+    A release PR bumps the bounds days before the new versions are published. Keeping a provider
+    adds its own requirements to the bounds, so repeat until stable.
+    """
+    releases: dict[str, list[Version]] = {}
+    keep: set[str] = set()
+    while True:
+        lower = find_providers_to_lower(tested, installed, frozenset(keep))
+        _, combined = get_bounds(tested, lower, installed)
+        unreleased = []
+        for name in sorted(lower):
+            if name not in releases:
+                releases[name] = get_released_versions(name)
+            if not any(combined[name].contains(version) for version in releases[name]):
+                unreleased.append(name)
+        if not unreleased:
+            return lower
+        for name in unreleased:
+            print(f"Keeping {name} on the checkout, PyPI has no release for '{name}{combined[name]}'.")
+        keep.update(unreleased)
+
+
 def has_lower_bound(specifier: SpecifierSet) -> bool:
     return any(spec.operator in (">=", ">", "==", "~=") for spec in specifier)
 
@@ -168,6 +209,24 @@ def install_newest(
     def pins() -> list[str]:
         return [f"{name}=={version}" for name, version in get_versions(lowest).items()]
 
+    def raise_for(name: str) -> None:
+        floors = [
+            f"{other}{combined[other] & SpecifierSet(f'>={version}')}"
+            for other, version in get_versions(lowest).items()
+        ]
+        # Let uv choose the release of the optional provider, then lower the others again around it,
+        # as the first resolution takes the newest release of whatever it has to raise.
+        install([name], floors)
+        uv_pip(
+            "install",
+            "--resolution",
+            "lowest-direct",
+            *build_args,
+            *reinstall_args(lowest),
+            f"{name}=={get_versions([name])[name]}",
+            *floors,
+        )
+
     try:
         install(newest, pins())
     except subprocess.CalledProcessError:
@@ -176,12 +235,12 @@ def install_newest(
             try:
                 install([name], pins())
             except subprocess.CalledProcessError:
-                install([name], [f"{other}{combined[other]}" for other in lowest])
+                raise_for(name)
 
 
 def lower_dependencies(tested: str) -> None:
     installed = get_installed_distributions()
-    lower = find_providers_to_lower(tested, installed)
+    lower = find_released_providers_to_lower(tested, installed)
     required, combined = get_bounds(tested, lower, installed)
     lowest = sorted(name for name in lower if has_lower_bound(required[name]))
     newest = sorted(lower - set(lowest))

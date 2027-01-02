@@ -83,6 +83,12 @@ def pipeline_options():
     return {"output": OUTPUT_LOCATION, "labels": {"foo": "bar"}}
 
 
+# The google extra has no lower bound, so the installed release can predate this lookup.
+needs_job_id_lookup = pytest.mark.skipif(
+    not hasattr(DataflowHook, "get_job_id_of_running_job"), reason="Needs a newer google provider"
+)
+
+
 class TestBeamBasePipelineOperator:
     @pytest.fixture(autouse=True)
     def setup_test_cases(self):
@@ -137,6 +143,7 @@ class TestBeamBasePipelineOperator:
         op.dataflow_job_id = "sample_df_job_same_value_id"
         mock_ti.xcom_push.assert_not_called()
 
+    @needs_job_id_lookup
     @mock.patch(BEAM_OPERATOR_PATH.format("BeamHook"), autospec=True)
     @mock.patch(BEAM_OPERATOR_PATH.format("DataflowHook"), autospec=True)
     def test_check_dataflow_job_id_by_name_callback(self, dataflow_hook_mock, beam_hook_mock):
@@ -173,6 +180,7 @@ class TestBeamBasePipelineOperator:
             location="us-central1",
         )
 
+    @needs_job_id_lookup
     @mock.patch(BEAM_OPERATOR_PATH.format("BeamHook"), autospec=True)
     @mock.patch(BEAM_OPERATOR_PATH.format("DataflowHook"), autospec=True)
     def test_check_dataflow_job_id_by_name_callback_handles_lookup_error(
