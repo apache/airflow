@@ -29,7 +29,7 @@ from sqlalchemy.orm import joinedload
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.managers.models.resource_details import DagDetails
-from airflow.api_fastapi.common.dagbag import resolve_run_on_latest_version
+from airflow.api_fastapi.common.dagbag import DagBagDep, resolve_run_on_latest_version
 from airflow.api_fastapi.common.db.common import (
     SessionDep,
     paginated_select,
@@ -86,6 +86,14 @@ from airflow.utils.sqlalchemy import is_lock_not_available_error
 from airflow.utils.state import DagRunState
 
 backfills_router = AirflowRouter(tags=["Backfill"], prefix="/backfills")
+
+
+def _attach_dag_for_masking(
+    backfill: Backfill, dag_bag: DagBagDep, session: SessionDep, dag_id: str | None = None
+) -> None:
+    if not backfill.dag_run_conf:
+        return
+    backfill.dag = dag_bag.get_latest_version_of_dag(dag_id or backfill.dag_id, session=session)
 
 
 def _raise_locked_response_or_reraise(e: OperationalError, action: str) -> NoReturn:
@@ -149,6 +157,7 @@ def list_backfills(
     ],
     readable_backfills_filter: ReadableBackfillsFilterDep,
     session: SessionDep,
+    dag_bag: DagBagDep,
 ) -> BackfillCollectionResponse:
     """
     List backfills.
@@ -174,8 +183,12 @@ def list_backfills(
         limit=limit,
         session=session,
     )
+    backfills = list(session.scalars(select_stmt))
+    for backfill in backfills:
+        _attach_dag_for_masking(backfill, dag_bag, session)
+
     return BackfillCollectionResponse(
-        backfills=session.scalars(select_stmt),
+        backfills=backfills,
         total_entries=total_entries,
     )
 
@@ -190,11 +203,13 @@ def list_backfills(
 def get_backfill(
     backfill_id: NonNegativeInt,
     session: SessionDep,
+    dag_bag: DagBagDep,
 ) -> BackfillResponse:
     backfill = session.scalars(
         select(Backfill).where(Backfill.id == backfill_id).options(joinedload(Backfill.dag_model))
     ).one_or_none()
     if backfill:
+        _attach_dag_for_masking(backfill, dag_bag, session)
         return backfill
     raise HTTPException(status.HTTP_404_NOT_FOUND, BACKFILL_NOT_FOUND)
 
@@ -250,7 +265,7 @@ def list_backfill_dag_runs(
         Depends(requires_access_backfill(method="PUT")),
     ],
 )
-def pause_backfill(backfill_id: NonNegativeInt, session: SessionDep) -> BackfillResponse:
+def pause_backfill(backfill_id: NonNegativeInt, session: SessionDep, dag_bag: DagBagDep) -> BackfillResponse:
     b = session.scalars(
         select(Backfill).where(Backfill.id == backfill_id).options(joinedload(Backfill.dag_model))
     ).one_or_none()
@@ -260,6 +275,7 @@ def pause_backfill(backfill_id: NonNegativeInt, session: SessionDep) -> Backfill
         raise HTTPException(status.HTTP_409_CONFLICT, "Backfill is already completed.")
     if b.is_paused is False:
         b.is_paused = True
+    _attach_dag_for_masking(b, dag_bag, session)
     return b
 
 
@@ -276,7 +292,9 @@ def pause_backfill(backfill_id: NonNegativeInt, session: SessionDep) -> Backfill
         Depends(requires_access_backfill(method="PUT")),
     ],
 )
-def unpause_backfill(backfill_id: NonNegativeInt, session: SessionDep) -> BackfillResponse:
+def unpause_backfill(
+    backfill_id: NonNegativeInt, session: SessionDep, dag_bag: DagBagDep
+) -> BackfillResponse:
     b = session.scalars(
         select(Backfill).where(Backfill.id == backfill_id).options(joinedload(Backfill.dag_model))
     ).one_or_none()
@@ -286,6 +304,7 @@ def unpause_backfill(backfill_id: NonNegativeInt, session: SessionDep) -> Backfi
         raise HTTPException(status.HTTP_409_CONFLICT, "Backfill is already completed.")
     if b.is_paused:
         b.is_paused = False
+    _attach_dag_for_masking(b, dag_bag, session)
     return b
 
 
@@ -302,7 +321,7 @@ def unpause_backfill(backfill_id: NonNegativeInt, session: SessionDep) -> Backfi
         Depends(requires_access_backfill(method="PUT")),
     ],
 )
-def cancel_backfill(backfill_id: NonNegativeInt, session: SessionDep) -> BackfillResponse:
+def cancel_backfill(backfill_id: NonNegativeInt, session: SessionDep, dag_bag: DagBagDep) -> BackfillResponse:
     b = session.scalars(
         select(Backfill).where(Backfill.id == backfill_id).options(joinedload(Backfill.dag_model))
     ).one_or_none()
@@ -337,6 +356,7 @@ def cancel_backfill(backfill_id: NonNegativeInt, session: SessionDep) -> Backfil
     # this is in separate transaction just to avoid potential conflicts
     session.refresh(b)
     b.completed_at = timezone.utcnow()
+    _attach_dag_for_masking(b, dag_bag, session)
     return b
 
 
@@ -359,6 +379,7 @@ def create_backfill(
     backfill_request: BackfillPostBody,
     user: GetUserDep,
     session: SessionDep,
+    dag_bag: DagBagDep,
 ) -> BackfillResponse:
     from_date = timezone.coerce_datetime(backfill_request.from_date)
     to_date = timezone.coerce_datetime(backfill_request.to_date)
@@ -393,6 +414,7 @@ def create_backfill(
             run_on_latest_version=resolved_run_on_latest,
             drain_dag=backfill_request.drain_dag,
         )
+        _attach_dag_for_masking(backfill_obj, dag_bag, session, backfill_request.dag_id)
         return BackfillResponse.model_validate(backfill_obj)
     except OperationalError as e:
         _raise_locked_response_or_reraise(e, "creation")

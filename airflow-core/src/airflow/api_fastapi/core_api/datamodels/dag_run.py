@@ -196,6 +196,16 @@ def password_conf_keys(dag: SerializedDAG) -> frozenset[str]:
     return frozenset(keys)
 
 
+def mask_password_conf(conf: dict | None, password_keys: frozenset[str]) -> dict | None:
+    """Replace the values of ``password_keys`` in ``conf`` with ``***``."""
+    if not conf or not password_keys:
+        return conf
+    return {
+        key: "***" if key in password_keys and value is not None and value != "" else value
+        for key, value in conf.items()
+    }
+
+
 class DAGRunResponse(BaseModel):
     """Dag Run serializer for responses."""
 
@@ -245,12 +255,7 @@ class DAGRunResponse(BaseModel):
 
     @field_serializer("conf")
     def _mask_password_conf(self, conf: dict | None) -> dict | None:
-        if not conf or not self._password_keys:
-            return conf
-        return {
-            key: "***" if key in self._password_keys and value is not None and value != "" else value
-            for key, value in conf.items()
-        }
+        return mask_password_conf(conf, self._password_keys)
 
     @classmethod
     def from_dag_run_unmasked(cls, dag_run: Any) -> DAGRunResponse:
