@@ -19,6 +19,8 @@
   "asset_other": "Assets",
   "assetEvent_one": "$t(common:asset_one) Event",
   "assetEvent_other": "$t(common:asset_one) Events",
+  "assetGroup_one": "$t(common:asset_one) Group",
+  "assetGroup_other": "$t(common:asset_one) Groups",
   "assetInactive": {
     "tooltip": "Upstream asset has been deactivated; the scheduler is holding partition evaluation until it is reactivated."
   },

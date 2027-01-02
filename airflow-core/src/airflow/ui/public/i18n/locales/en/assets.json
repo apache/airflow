@@ -5,6 +5,7 @@
   "aliases": "Aliases",
   "asset_many": "Assets",
   "asset_one": "Asset",
+  "assetCount": "Asset Count",
   "assetStateStore": {
     "add": "Add Asset State Store",
     "clearAll": {
@@ -47,11 +48,13 @@
     "title": "Create Asset Event for {{name}}"
   },
   "description": "Description",
+  "emptyGroup": "(No group)",
   "events": "Events",
   "filters": {
     "groupPlaceholder": "Search group",
     "hasEvents": "Has Events",
-    "lastEventDateRange": "Last Event Date"
+    "lastEventDateRange": "Last Event Date",
+    "uriPlaceholder": "Search URI"
   },
   "group": "Group",
   "lastAssetEvent": "Last Asset Event",
@@ -68,8 +71,10 @@
   "producingTasks": "Producing Tasks",
   "scheduledDags": "Scheduled Dags",
   "scheduling": "Scheduling",
+  "searchGroupsPlaceholder": "Search Asset Groups",
   "searchPlaceholder": "Search Assets",
   "taskDependencies": "Task Dependencies",
+  "uri": "URI",
   "watcher_one": "Watcher",
   "watcher_other": "Watchers",
   "watcherFailing_one": "Watcher Failing",

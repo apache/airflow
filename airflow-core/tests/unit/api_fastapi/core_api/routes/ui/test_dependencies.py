@@ -16,17 +16,19 @@
 # under the License.
 from __future__ import annotations
 
+import sys
+from itertools import pairwise
 from unittest import mock
 
 import pendulum
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
 from airflow.api_fastapi.auth.managers.simple.simple_auth_manager import SimpleAuthManager
 from airflow.jobs.job import Job
-from airflow.models.asset import AssetModel, AssetWatcherModel
+from airflow.models.asset import AssetActive, AssetModel, AssetWatcherModel
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.team import Team
@@ -38,6 +40,7 @@ from airflow.sdk.definitions.asset import Asset
 
 from tests_common.test_utils.asserts import assert_queries_count, count_queries
 from tests_common.test_utils.db import (
+    clear_db_assets,
     clear_db_dags,
     clear_db_jobs,
     clear_db_serialized_dags,
@@ -1334,3 +1337,207 @@ class TestGetDependencies:
         # Producer edge recovered from the alias event, plus the consumer edge that made it visible.
         assert (producer_task_node_id, f"asset:{asset_id}") in edge_tuples
         assert (f"asset:{asset_id}", consumer_task_node_id) in edge_tuples
+
+
+class TestGetAssetGroupDependencies:
+    @pytest.fixture(autouse=True)
+    def cleanup_assets(self):
+        clear_db_assets()
+        yield
+        clear_db_assets()
+
+    def test_should_respond_401(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.get("/asset_groups/dependencies", params={"group": "alpha"})
+        assert response.status_code == 401
+
+    def test_should_respond_403(self, unauthorized_test_client):
+        response = unauthorized_test_client.get("/asset_groups/dependencies", params={"group": "alpha"})
+        assert response.status_code == 403
+
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_asset", autospec=True, return_value=False)
+    def test_should_respond_403_without_asset_read_access(self, _, test_client):
+        response = test_client.get("/asset_groups/dependencies", params={"group": "alpha"})
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize("connected", [False, True])
+    @mock.patch(
+        "airflow.api_fastapi.core_api.routes.ui.dependencies.get_scheduling_dependencies", autospec=True
+    )
+    def test_deep_dependency_chain(self, get_dependencies, connected, session, test_client):
+        member = AssetModel(name="member", uri="s3://group/member", group="small")
+        session.add(member)
+        session.add(AssetActive.for_asset(member))
+        session.commit()
+
+        member_id = f"asset:{member.id}"
+        chain = [
+            f"dag:{i}" if i % 2 == 0 else f"asset:{member.id + i}" for i in range(sys.getrecursionlimit() + 1)
+        ]
+        ids = ["dag:producer", member_id, *chain]
+        nodes = [{"id": key, "type": key.split(":")[0], "label": key} for key in ids]
+        edges = [{"source_id": "dag:producer", "target_id": member_id}]
+        if connected:
+            edges.append({"source_id": member_id, "target_id": chain[0]})
+        edges.extend({"source_id": a, "target_id": b} for a, b in pairwise(chain))
+        get_dependencies.return_value = {"nodes": nodes, "edges": edges}
+
+        response = test_client.get("/asset_groups/dependencies", params={"group": "small"})
+        assert response.status_code == 200
+        graph = response.json()
+        assert graph["asset_node_ids"] == [member_id]
+        assert [node["id"] for node in graph["nodes"]] == (ids if connected else ids[:2])
+        assert len(graph["edges"]) == (len(edges) if connected else 1)
+
+    def test_returns_full_group_graph_across_disconnected_components_beyond_one_page(
+        self, dag_maker, test_client, session
+    ):
+        page_one_assets = [
+            Asset(uri=f"s3://large/asset_{i}", name=f"large_asset_{i}", group="large_group")
+            for i in range(51)
+        ]
+        disconnected_asset = Asset(
+            uri="s3://large/disconnected_52", name="large_asset_51", group="large_group"
+        )
+        other_group_asset = Asset(uri="s3://other/asset", name="other_asset", group="other_group")
+
+        with dag_maker(dag_id="large_producer_a", serialized=True, session=session):
+            EmptyOperator(task_id="produce_batch", outlets=page_one_assets)
+        with dag_maker(dag_id="large_producer_b", serialized=True, session=session):
+            EmptyOperator(task_id="produce_last", outlets=[disconnected_asset])
+        with dag_maker(
+            dag_id="large_consumer_b", schedule=[disconnected_asset], serialized=True, session=session
+        ):
+            EmptyOperator(task_id="consume_last")
+        with dag_maker(dag_id="other_group_dag", serialized=True, session=session):
+            EmptyOperator(task_id="produce_other", outlets=[other_group_asset])
+
+        dag_maker.sync_dagbag_to_db()
+
+        expected_member_ids = set(
+            session.scalars(select(AssetModel.id).where(AssetModel.group == "large_group"))
+        )
+        other_asset_id = session.scalar(select(AssetModel.id).where(AssetModel.name == "other_asset"))
+        assert len(expected_member_ids) == 52
+
+        response = test_client.get("/asset_groups/dependencies", params={"group": "large_group"})
+        assert response.status_code == 200
+        body = response.json()
+
+        node_ids = {node["id"] for node in body["nodes"]}
+        assert set(body["asset_node_ids"]) == {f"asset:{asset_id}" for asset_id in expected_member_ids}
+        assert {"dag:large_producer_a", "dag:large_producer_b", "dag:large_consumer_b"} <= node_ids
+        assert "dag:other_group_dag" not in node_ids
+        assert f"asset:{other_asset_id}" not in node_ids
+
+    @pytest.mark.parametrize("group_name", ["missing_group", "standalone_group"])
+    @pytest.mark.usefixtures("make_primary_connected_component")
+    def test_empty_or_unlinked_group_returns_empty_graph_not_global_graph(
+        self, test_client, session, group_name
+    ):
+        standalone = AssetModel(name="standalone", uri="s3://standalone/a", group="standalone_group")
+        session.add(standalone)
+        session.add(AssetActive.for_asset(standalone))
+        session.commit()
+
+        response = test_client.get("/asset_groups/dependencies", params={"group": group_name})
+        assert response.status_code == 200
+        assert response.json() == {"nodes": [], "edges": [], "asset_node_ids": []}
+
+    def test_excludes_inactive_assets_from_group_membership(self, dag_maker, test_client, session):
+        active_asset = Asset(uri="s3://grp/active", name="grp_active", group="mixed_group")
+        inactive_asset = Asset(uri="s3://grp/inactive", name="grp_inactive", group="mixed_group")
+
+        with dag_maker(dag_id="active_producer", serialized=True, session=session):
+            EmptyOperator(task_id="t1", outlets=[active_asset])
+        with dag_maker(dag_id="inactive_producer", serialized=True, session=session):
+            EmptyOperator(task_id="t2", outlets=[inactive_asset])
+        dag_maker.sync_dagbag_to_db()
+
+        active_id = session.scalar(select(AssetModel.id).where(AssetModel.name == "grp_active"))
+        inactive_id = session.scalar(select(AssetModel.id).where(AssetModel.name == "grp_inactive"))
+        session.execute(delete(AssetActive).where(AssetActive.name == "grp_inactive"))
+        session.commit()
+
+        response = test_client.get("/asset_groups/dependencies", params={"group": "mixed_group"})
+        assert response.status_code == 200
+        body = response.json()
+
+        node_ids = {node["id"] for node in body["nodes"]}
+        assert body["asset_node_ids"] == [f"asset:{active_id}"]
+        assert "dag:active_producer" in node_ids
+        assert "dag:inactive_producer" not in node_ids
+        assert f"asset:{inactive_id}" not in node_ids
+
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
+    def test_respects_readable_assets_filter(
+        self, mock_get_authorized_assets, dag_maker, test_client, session
+    ):
+        visible = Asset(uri="s3://rbac/visible", name="rbac_visible", group="rbac_group")
+        hidden = Asset(uri="s3://rbac/hidden", name="rbac_hidden", group="rbac_group")
+
+        with dag_maker(dag_id="rbac_visible_dag", serialized=True, session=session):
+            EmptyOperator(task_id="t1", outlets=[visible])
+        with dag_maker(dag_id="rbac_hidden_dag", serialized=True, session=session):
+            EmptyOperator(task_id="t2", outlets=[hidden])
+        dag_maker.sync_dagbag_to_db()
+
+        visible_id = session.scalar(select(AssetModel.id).where(AssetModel.name == "rbac_visible"))
+        hidden_id = session.scalar(select(AssetModel.id).where(AssetModel.name == "rbac_hidden"))
+
+        mock_get_authorized_assets.return_value = {visible_id}
+        response = test_client.get("/asset_groups/dependencies", params={"group": "rbac_group"})
+        assert response.status_code == 200
+        body = response.json()
+
+        node_ids = {node["id"] for node in body["nodes"]}
+        assert body["asset_node_ids"] == [f"asset:{visible_id}"]
+        assert "dag:rbac_visible_dag" in node_ids
+        assert "dag:rbac_hidden_dag" not in node_ids
+        assert f"asset:{hidden_id}" not in node_ids
+
+        mock_get_authorized_assets.return_value = set()
+        empty_response = test_client.get("/asset_groups/dependencies", params={"group": "rbac_group"})
+        assert empty_response.status_code == 200
+        assert empty_response.json() == {"nodes": [], "edges": [], "asset_node_ids": []}
+
+    @pytest.mark.parametrize("special_group", ["", ".", "..", "team/data", "g-prefixed"])
+    def test_supports_special_group_names(self, dag_maker, test_client, session, special_group):
+        target = Asset(uri="s3://special/target", name="special_target", group=special_group)
+        other = Asset(uri="s3://special/other", name="special_other", group="unrelated")
+
+        with dag_maker(dag_id="special_target_dag", serialized=True, session=session):
+            EmptyOperator(task_id="t1", outlets=[target])
+        with dag_maker(dag_id="special_other_dag", serialized=True, session=session):
+            EmptyOperator(task_id="t2", outlets=[other])
+        dag_maker.sync_dagbag_to_db()
+
+        target_id = session.scalar(select(AssetModel.id).where(AssetModel.name == "special_target"))
+        other_id = session.scalar(select(AssetModel.id).where(AssetModel.name == "special_other"))
+
+        response = test_client.get("/asset_groups/dependencies", params={"group": special_group})
+        assert response.status_code == 200
+        body = response.json()
+
+        node_ids = {node["id"] for node in body["nodes"]}
+        assert body["asset_node_ids"] == [f"asset:{target_id}"]
+        assert "dag:special_target_dag" in node_ids
+        assert "dag:special_other_dag" not in node_ids
+        assert f"asset:{other_id}" not in node_ids
+
+    def test_includes_asset_watchers_for_group_assets(self, dag_maker, test_client, session):
+        watched = Asset(uri="s3://watched/a", name="watched_asset", group="watched_group")
+
+        with dag_maker(dag_id="watched_dag", serialized=True, session=session):
+            EmptyOperator(task_id="t1", outlets=[watched])
+        dag_maker.sync_dagbag_to_db()
+
+        watched_id = session.scalar(select(AssetModel.id).where(AssetModel.name == "watched_asset"))
+        trigger = _watch(session, watched_id, "group_watcher")
+
+        response = test_client.get("/asset_groups/dependencies", params={"group": "watched_group"})
+        assert response.status_code == 200
+        body = response.json()
+        nodes, edges = _watcher_graph(body)
+
+        assert nodes == [(f"asset-watcher:{watched_id}:{trigger.id}", "group_watcher", trigger.id, "running")]
+        assert edges == [(f"asset-watcher:{watched_id}:{trigger.id}", f"asset:{watched_id}")]

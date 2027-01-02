@@ -16,22 +16,14 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useToken } from "@chakra-ui/react";
-import { Background, Controls, MiniMap, ReactFlow, type Node as ReactFlowNode } from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
 import { useParams } from "react-router-dom";
 
 import type { AssetResponse } from "openapi/requests/types.gen";
 
-import { DownloadButton } from "src/components/Graph/DownloadButton";
-import { edgeTypes, nodeTypes } from "src/components/Graph/graphTypes";
-import { getGatePathEdgeIdsForSelection, type CustomNodeProps } from "src/components/Graph/reactflowUtils";
-import { useGraphLayout } from "src/components/Graph/useGraphLayout";
+import { AssetDependencyGraph } from "src/components/Graph/AssetDependencyGraph";
 
-import { useColorMode } from "src/context/colorMode";
 import { useGraphDirection } from "src/hooks/useGraphOptions";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
-import { getReactFlowThemeStyle } from "src/theme";
 import { getAssetNodeId } from "src/utils/assetGraph";
 
 export const AssetGraph = ({
@@ -42,78 +34,23 @@ export const AssetGraph = ({
   readonly dependencyType?: "data" | "scheduling";
 }) => {
   const { assetId } = useParams();
-  const { colorMode = "light" } = useColorMode();
+  const nodeId = getAssetNodeId(assetId);
+  const [direction] = useGraphDirection(nodeId);
 
   // Fetch graph data from backend - filtering is done server-side
-  const { data: graphData = { edges: [], nodes: [] } } = useDependencyGraph(getAssetNodeId(assetId), {
+  const { data: graphData = { edges: [], nodes: [] } } = useDependencyGraph(nodeId, {
     dependencyType,
   });
 
-  const [direction] = useGraphDirection(getAssetNodeId(assetId));
-
-  const { data: layoutData } = useGraphLayout({
-    ...graphData,
-    direction,
-    openGroupIds: [],
-  });
-
-  const [selectedDarkColor, selectedLightColor] = useToken("colors", ["bg.muted", "bg.emphasized"]);
-
-  const selectedColor = colorMode === "dark" ? selectedDarkColor : selectedLightColor;
-
-  const isNodeSelected = (nodeId: string) => nodeId === getAssetNodeId(assetId);
-
-  const nodes = layoutData?.nodes.map((node) =>
-    isNodeSelected(node.id) ? { ...node, data: { ...node.data, isSelected: true } } : node,
-  );
-
-  const gatePathEdgeIds = layoutData
-    ? getGatePathEdgeIdsForSelection(layoutData.nodes, layoutData.edges, isNodeSelected)
-    : new Set<string>();
-
-  const edges = (layoutData?.edges ?? []).map((edge) => ({
-    ...edge,
-    data: {
-      ...edge.data,
-      rest: {
-        ...edge.data?.rest,
-        edgeType: dependencyType,
-        isSelected:
-          getAssetNodeId(asset?.id) === edge.source ||
-          getAssetNodeId(asset?.id) === edge.target ||
-          gatePathEdgeIds.has(edge.id),
-      },
-    },
-  }));
+  const selectedNodeIds = assetId === undefined ? [] : [nodeId];
 
   return (
-    <ReactFlow
-      defaultEdgeOptions={{ zIndex: 1 }}
-      edges={edges}
-      edgeTypes={edgeTypes}
-      // Fit view to selected task or the whole graph on render
-      fitView
-      forceColorMode={colorMode}
-      maxZoom={1.5}
-      minZoom={0.25}
-      nodes={nodes}
-      nodesDraggable={false}
-      nodeTypes={nodeTypes}
-      onlyRenderVisibleElements
-      style={getReactFlowThemeStyle(colorMode)}
-    >
-      <Background />
-      <Controls showInteractive={false}>
-        <DownloadButton name={asset?.name ?? asset?.uri ?? "asset"} />
-      </Controls>
-      <MiniMap
-        nodeStrokeColor={(node: ReactFlowNode<CustomNodeProps>) =>
-          node.data.isSelected && selectedColor !== undefined ? selectedColor : ""
-        }
-        nodeStrokeWidth={15}
-        pannable
-        zoomable
-      />
-    </ReactFlow>
+    <AssetDependencyGraph
+      dependencyType={dependencyType}
+      direction={direction}
+      downloadName={asset?.name ?? asset?.uri ?? "asset"}
+      graphData={graphData}
+      selectedNodeIds={selectedNodeIds}
+    />
   );
 };

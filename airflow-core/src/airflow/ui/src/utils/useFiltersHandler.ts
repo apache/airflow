@@ -129,6 +129,7 @@ export type FilterableSearchParamsKeys =
   | SearchParamsKeys.TRIGGERER_HOSTNAME
   | SearchParamsKeys.TRIGGERING_USER_NAME_PATTERN
   | SearchParamsKeys.TRY_NUMBER
+  | SearchParamsKeys.URI_PATTERN
   | SearchParamsKeys.USER;
 
 export const useFiltersHandler = (searchParamKeys: Array<FilterableSearchParamsKeys>) => {

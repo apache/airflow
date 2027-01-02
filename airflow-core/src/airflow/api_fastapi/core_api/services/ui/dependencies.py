@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import structlog
@@ -134,62 +135,73 @@ def get_upstream_assets(
     return nodes, edges
 
 
-def _dfs_connected_components(
-    temp: list[str], node_id: str, visited: dict[str, bool], adjacency_matrix: dict[str, list[str]]
-) -> list[str]:
-    visited[node_id] = True
-
-    temp.append(node_id)
-
-    for adj_node_id in adjacency_matrix[node_id]:
-        if not visited[adj_node_id]:
-            temp = _dfs_connected_components(temp, adj_node_id, visited, adjacency_matrix)
-
-    return temp
-
-
 def extract_connected_components(adjacency_matrix: dict[str, list[str]]) -> list[list[str]]:
     """Extract all connected components of a graph."""
-    visited: dict[str, bool] = {node_id: False for node_id in adjacency_matrix}
-
+    visited: set[str] = set()
     connected_components: list[list[str]] = []
 
-    for node_id in adjacency_matrix:
-        if visited[node_id] is False:
-            temp: list[str] = []
-            connected_components.append(_dfs_connected_components(temp, node_id, visited, adjacency_matrix))
+    for start_node in adjacency_matrix:
+        if start_node in visited:
+            continue
+        component: list[str] = []
+        stack = [start_node]
+        visited.add(start_node)
+        while stack:
+            current = stack.pop()
+            component.append(current)
+            for neighbor in adjacency_matrix[current]:
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    stack.append(neighbor)
+        connected_components.append(component)
     return connected_components
 
 
-def extract_single_connected_component(
-    node_id: str, nodes: list[dict], edges: list[dict]
-) -> dict[str, list[dict]]:
-    """Find the connected component that contains the node with the id ``node_id``."""
+def _build_adjacency_matrix(edges: list[dict]) -> dict[str, list[str]]:
+    """Build an undirected adjacency matrix from graph edges."""
     adjacency_matrix: dict[str, list[str]] = defaultdict(list)
 
     for edge in edges:
         adjacency_matrix[edge["source_id"]].append(edge["target_id"])
         adjacency_matrix[edge["target_id"]].append(edge["source_id"])
 
-    connected_components = extract_connected_components(adjacency_matrix)
+    return adjacency_matrix
 
-    filtered_connected_components = [cc for cc in connected_components if node_id in cc]
 
-    if len(filtered_connected_components) != 1:
+def extract_single_connected_component(
+    node_id: str, nodes: list[dict], edges: list[dict]
+) -> dict[str, list[dict]]:
+    """Find the connected component that contains the node with the id ``node_id``."""
+    try:
+        return extract_connected_components_for_nodes([node_id], nodes, edges)
+    except ValueError:
         raise ValueError(
-            f"Unique connected component not found, got {filtered_connected_components} for connected components of node {node_id}, expected only 1 connected component."
-        )
+            f"Unique connected component not found, got [] for connected components of node {node_id}, expected only 1 connected component."
+        ) from None
 
-    connected_component = filtered_connected_components[0]
 
-    nodes = [node for node in nodes if node["id"] in connected_component]
-    edges = [
+def extract_connected_components_for_nodes(
+    node_ids: Sequence[str], nodes: list[dict], edges: list[dict]
+) -> dict[str, list[dict]]:
+    """Extract the union of connected components containing any of the given ``node_ids``."""
+    requested_ids = set(node_ids)
+    matched_node_ids: set[str] = set()
+    for component in extract_connected_components(_build_adjacency_matrix(edges)):
+        component_set = set(component)
+        if component_set & requested_ids:
+            matched_node_ids.update(component_set)
+
+    if not matched_node_ids:
+        raise ValueError(f"No connected components found for nodes: {', '.join(node_ids)}.")
+
+    filtered_nodes = [node for node in nodes if node["id"] in matched_node_ids]
+    filtered_edges = [
         edge
         for edge in edges
-        if (edge["source_id"] in connected_component and edge["target_id"] in connected_component)
+        if edge["source_id"] in matched_node_ids and edge["target_id"] in matched_node_ids
     ]
 
-    return {"nodes": nodes, "edges": edges}
+    return {"nodes": filtered_nodes, "edges": filtered_edges}
 
 
 def _is_readable_asset_node(node_id: str, readable_asset_ids: set[int]) -> bool:

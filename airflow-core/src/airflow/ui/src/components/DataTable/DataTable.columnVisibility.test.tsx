@@ -74,4 +74,22 @@ describe("DataTable column visibility", () => {
     expect(screen.getByRole("columnheader", { name: "Name" })).toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Added" })).toBeNull();
   });
+
+  it("isolates stored column visibility when columnVisibilityKey is set", () => {
+    localStorage.setItem("dataTable:common:asset:columnVisibility", JSON.stringify({ Added: false }));
+
+    render(
+      <DataTable
+        columns={columns}
+        columnVisibilityKey="assetGroup:assets"
+        data={[{ name: "John Doe" }]}
+        modelName="common:asset"
+        total={1}
+      />,
+      { wrapper: ChakraWrapper },
+    );
+
+    expect(screen.getByRole("columnheader", { name: "Name" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Added" })).toBeInTheDocument();
+  });
 });

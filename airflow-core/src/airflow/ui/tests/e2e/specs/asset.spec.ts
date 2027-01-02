@@ -52,7 +52,7 @@ test.describe("Assets Page", () => {
     await expect
       .poll(
         async () => {
-          const links = await assetListPage.rows.locator("td a").allTextContents();
+          const links = await assetListPage.rows.locator("td:first-child a").allTextContents();
 
           return (
             links.length > 0 && links.every((name) => name.toLowerCase().includes(searchTerm.toLowerCase()))

@@ -50,6 +50,8 @@ const lazyRoute =
 
 const loadAsset = lazyRoute(() => import("src/pages/Asset"), "Asset");
 const loadAssetEvents = lazyRoute(() => import("src/pages/Asset/AssetEvents"), "AssetEvents");
+const loadAssetGroup = lazyRoute(() => import("src/pages/AssetGroup"), "AssetGroup");
+const loadAssetGroupsList = lazyRoute(() => import("src/pages/AssetGroupsList"), "AssetGroupsList");
 const loadAssetPartitions = lazyRoute(() => import("src/pages/Asset/AssetPartitions"), "AssetPartitions");
 const loadAssetStateStore = lazyRoute(() => import("src/pages/Asset/AssetStateStore"), "AssetStateStore");
 const loadAssetsList = lazyRoute(() => import("src/pages/AssetsList"), "AssetsList");
@@ -219,6 +221,14 @@ export const routerConfig = [
       {
         lazy: loadAssetsList,
         path: "assets",
+      },
+      {
+        lazy: loadAssetGroupsList,
+        path: "assets/groups",
+      },
+      {
+        lazy: loadAssetGroup,
+        path: "assets/groups/:groupName",
       },
       {
         lazy: loadConfigs,
