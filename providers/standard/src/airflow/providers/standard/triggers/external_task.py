@@ -319,7 +319,7 @@ class DagStateTrigger(BaseTrigger):
                             run_id=run_id,
                         )
                         run_states[run_id] = state
-                        return run_states
+                return run_states
             await asyncio.sleep(self.poll_interval)
 
     if not AIRFLOW_V_3_0_PLUS:

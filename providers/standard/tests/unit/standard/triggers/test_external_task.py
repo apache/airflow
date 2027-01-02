@@ -923,6 +923,45 @@ class TestDagStateTrigger:
         )
         asyncio.get_event_loop().stop()
 
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Airflow 2 had a different implementation")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dr_count", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dagrun_state", autospec=True)
+    async def test_dag_state_trigger_af_3_multiple_run_ids(self, mock_get_dagrun_state, mock_get_dr_count):
+        """Assert that DagStateTrigger collects states for all run_ids."""
+        mock_get_dr_count.return_value = 2
+        mock_get_dagrun_state.side_effect = [DagRunState.SUCCESS, DagRunState.FAILED]
+
+        trigger = DagStateTrigger(
+            dag_id=f"{self.DAG_ID}_multi",
+            states=self.STATES,
+            run_ids=["run_1", "run_2"],
+            poll_interval=0.05,
+        )
+
+        result = await asyncio.wait_for(trigger.run().__anext__(), timeout=1.0)
+        assert isinstance(result, TriggerEvent)
+        _, data = result.payload
+        assert data["run_1"] == DagRunState.SUCCESS
+        assert data["run_2"] == DagRunState.FAILED
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Airflow 2 had a different implementation")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_dr_count", autospec=True)
+    async def test_dag_state_trigger_af_3_without_run_ids(self, mock_get_dr_count):
+        """Assert that DagStateTrigger returns when run_ids is None (execution_dates only)."""
+        mock_get_dr_count.return_value = 1
+
+        trigger = DagStateTrigger(
+            dag_id=f"{self.DAG_ID}_dates_only",
+            states=self.STATES,
+            execution_dates=[timezone.datetime(2022, 1, 1)],
+            poll_interval=0.05,
+        )
+
+        result = await asyncio.wait_for(trigger.run().__anext__(), timeout=1.0)
+        assert isinstance(result, TriggerEvent)
+
     @pytest.mark.db_test
     @pytest.mark.asyncio
     @pytest.mark.skipif(AIRFLOW_V_3_0_PLUS, reason="Test only AF2 implementation.")
