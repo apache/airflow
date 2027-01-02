@@ -60,7 +60,7 @@ def _create_dag_run(dag_maker, session):
     session.commit()
 
 
-def _create_task_state_store_row(session, key: str, value: str, dag_run: DagRun) -> None:
+def _create_task_state_store_row(session, key: str, value: object, dag_run: DagRun) -> None:
     row = TaskStateStoreModel(
         dag_run_id=dag_run.id,
         dag_id=DAG_ID,
@@ -232,6 +232,29 @@ class TestSetTaskState(TestTaskStateEndpoint):
 
     def test_oversized_value_returns_422(self, test_client):
         assert test_client.put(f"{BASE_URL}/job_id", json={"value": "x" * 65536}).status_code == 422
+
+    def test_reference_value_for_new_key_returns_422(self, test_client):
+        value = {"__airflow_state_ref__": "file:///tmp/base/task-state/job_id", "other": 1}
+        response = test_client.put(f"{BASE_URL}/job_id", json={"value": value})
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "value"]
+        assert "__airflow_state_ref__" in response.json()["detail"][0]["msg"]
+        assert test_client.get(f"{BASE_URL}/job_id").status_code == 404
+
+    def test_changed_reference_value_returns_422(self, test_client):
+        stored = {"__airflow_state_ref__": "file:///tmp/base/task-state/job_id"}
+        _create_task_state_store_row(self._session, "job_id", stored, self.dag_run)
+        self._session.commit()
+        value = {"__airflow_state_ref__": "file:///tmp/base/task-state/other"}
+        assert test_client.put(f"{BASE_URL}/job_id", json={"value": value}).status_code == 422
+        assert test_client.get(f"{BASE_URL}/job_id").json()["value"] == stored
+
+    def test_unchanged_reference_value_is_accepted(self, test_client):
+        stored = {"__airflow_state_ref__": "file:///tmp/base/task-state/job_id"}
+        _create_task_state_store_row(self._session, "job_id", stored, self.dag_run)
+        self._session.commit()
+        assert test_client.put(f"{BASE_URL}/job_id", json={"value": stored}).status_code == 204
+        assert test_client.get(f"{BASE_URL}/job_id").json()["value"] == stored
 
     @pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), {"a": float("nan")}, [float("inf")]])
     def test_non_finite_float_rejected_by_validator(self, bad_value):
@@ -409,6 +432,30 @@ class TestPatchTaskState(TestTaskStateEndpoint):
         _create_task_state_store_row(self._session, "job_id", "v", self.dag_run)
         self._session.commit()
         assert test_client.patch(f"{BASE_URL}/job_id", json={"value": None}).status_code == 422
+
+    def test_patch_reference_value_over_plain_value_returns_422(self, test_client):
+        _create_task_state_store_row(self._session, "job_id", "v", self.dag_run)
+        self._session.commit()
+        value = {"__airflow_state_ref__": "file:///tmp/base/task-state/job_id"}
+        response = test_client.patch(f"{BASE_URL}/job_id", json={"value": value})
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "value"]
+        assert test_client.get(f"{BASE_URL}/job_id").json()["value"] == "v"
+
+    def test_patch_changed_reference_value_returns_422(self, test_client):
+        stored = {"__airflow_state_ref__": "file:///tmp/base/task-state/job_id"}
+        _create_task_state_store_row(self._session, "job_id", stored, self.dag_run)
+        self._session.commit()
+        value = {"__airflow_state_ref__": "file:///tmp/base/task-state/other"}
+        assert test_client.patch(f"{BASE_URL}/job_id", json={"value": value}).status_code == 422
+        assert test_client.get(f"{BASE_URL}/job_id").json()["value"] == stored
+
+    def test_patch_unchanged_reference_value_is_accepted(self, test_client):
+        stored = {"__airflow_state_ref__": "file:///tmp/base/task-state/job_id"}
+        _create_task_state_store_row(self._session, "job_id", stored, self.dag_run)
+        self._session.commit()
+        assert test_client.patch(f"{BASE_URL}/job_id", json={"value": stored}).status_code == 200
+        assert test_client.get(f"{BASE_URL}/job_id").json()["value"] == stored
 
     def test_patch_value_over_limit_returns_422(self, test_client):
         _create_task_state_store_row(self._session, "job_id", "v", self.dag_run)
