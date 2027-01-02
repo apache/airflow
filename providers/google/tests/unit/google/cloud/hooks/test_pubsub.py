@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 from uuid import UUID
 
@@ -25,6 +26,7 @@ import pytest
 from google.api_core.exceptions import AlreadyExists, GoogleAPICallError
 from google.api_core.gapic_v1.method import DEFAULT
 from google.cloud.exceptions import NotFound
+from google.cloud.monitoring_v3 import Point, TimeInterval, TimeSeries, TypedValue
 from google.cloud.pubsub_v1.types import PublisherOptions, ReceivedMessage
 from googleapiclient.errors import HttpError
 
@@ -695,4 +697,91 @@ class TestPubSubAsyncHook:
             retry=DEFAULT,
             timeout=None,
             metadata=(),
+        )
+
+
+PUBLISHED_BEFORE = datetime(2026, 11, 2, 10, 0, tzinfo=UTC)
+
+
+def _metric_series(age_seconds: int) -> TimeSeries:
+    """A backlog metric measured 5 minutes after ``PUBLISHED_BEFORE``."""
+    return TimeSeries(
+        points=[
+            Point(
+                interval=TimeInterval(end_time=PUBLISHED_BEFORE + timedelta(minutes=5)),
+                value=TypedValue(int64_value=age_seconds),
+            )
+        ]
+    )
+
+
+class TestPubSubHookMessagesDelivered:
+    def setup_method(self):
+        with mock.patch(BASE_STRING.format("GoogleBaseHook.__init__"), new=mock_init):
+            self.pubsub_hook = PubSubHook(gcp_conn_id="test")
+
+    @pytest.mark.parametrize(
+        ("series", "expected"),
+        [
+            pytest.param([], False, id="not-reported-yet"),
+            pytest.param([TimeSeries()], False, id="no-points"),
+            pytest.param([_metric_series(301)], False, id="message-from-before-still-waiting"),
+            pytest.param([_metric_series(300)], True, id="delivered"),
+            pytest.param([_metric_series(0)], True, id="nothing-waiting"),
+        ],
+    )
+    @mock.patch(PUBSUB_STRING.format("PubSubHook.get_credentials"), autospec=True)
+    @mock.patch(PUBSUB_STRING.format("MetricServiceClient"), autospec=True)
+    def test_are_messages_delivered(self, mock_client, mock_get_credentials, series, expected):
+        mock_client.return_value.list_time_series.return_value = series
+
+        result = self.pubsub_hook.are_messages_delivered(
+            subscription=TEST_SUBSCRIPTION, published_before=PUBLISHED_BEFORE, project_id=TEST_PROJECT
+        )
+
+        assert result is expected
+        mock_client.assert_called_once_with(
+            credentials=mock_get_credentials.return_value, client_info=CLIENT_INFO
+        )
+        request = mock_client.return_value.list_time_series.call_args.kwargs["request"]
+        assert request["name"] == f"projects/{TEST_PROJECT}"
+        assert "subscription/oldest_unacked_message_age" in request["filter"]
+        assert f'resource.labels.subscription_id = "{TEST_SUBSCRIPTION}"' in request["filter"]
+
+    @mock.patch(PUBSUB_STRING.format("PubSubHook.get_credentials"), autospec=True)
+    @mock.patch(PUBSUB_STRING.format("MetricServiceClient"), autospec=True)
+    def test_are_messages_delivered_rejects_non_datetime_measurement_time(
+        self, mock_client, mock_get_credentials
+    ):
+        point = mock.NonCallableMock(
+            spec=Point,
+            interval=mock.NonCallableMock(spec=TimeInterval, end_time=timedelta(minutes=5)),
+            value=TypedValue(int64_value=0),
+        )
+        mock_client.return_value.list_time_series.return_value = [
+            mock.NonCallableMock(spec=TimeSeries, points=[point])
+        ]
+
+        with pytest.raises(TypeError, match="to be a datetime, got timedelta"):
+            self.pubsub_hook.are_messages_delivered(
+                subscription=TEST_SUBSCRIPTION, published_before=PUBLISHED_BEFORE, project_id=TEST_PROJECT
+            )
+
+    @pytest.mark.asyncio
+    @mock.patch(PUBSUB_STRING.format("PubSubHook.are_messages_delivered"), autospec=True)
+    @mock.patch(PUBSUB_STRING.format("PubSubAsyncHook.get_sync_hook"), autospec=True)
+    async def test_async_are_messages_delivered(self, mock_get_sync_hook, mock_are_messages_delivered):
+        mock_get_sync_hook.return_value = self.pubsub_hook
+        mock_are_messages_delivered.return_value = True
+
+        result = await PubSubAsyncHook().are_messages_delivered(
+            subscription=TEST_SUBSCRIPTION, published_before=PUBLISHED_BEFORE, project_id=TEST_PROJECT
+        )
+
+        assert result is True
+        mock_are_messages_delivered.assert_called_once_with(
+            self.pubsub_hook,
+            subscription=TEST_SUBSCRIPTION,
+            published_before=PUBLISHED_BEFORE,
+            project_id=TEST_PROJECT,
         )
