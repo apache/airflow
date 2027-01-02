@@ -23,6 +23,7 @@ from unittest import mock
 import pytest
 from sqlalchemy import select, update
 
+from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.routes import task_instances as task_instances_route
 from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
     get_mapped_task_need_newer_client_message,
@@ -31,7 +32,7 @@ from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
 from airflow.models import TaskInstance
 from airflow.models.log import Log
 from airflow.sdk import Param, result, task, task_group
-from airflow.utils.state import State
+from airflow.utils.state import DagRunState, State
 
 from tests_common.test_utils.db import clear_db_runs
 
@@ -114,6 +115,35 @@ def test_params_schema_by_version(client, version):
     assert response.status_code == 200
     context = response.json()["components"]["schemas"]["TIRunContext"]["properties"]
     assert ("params" in context) == (version == "2027-02-28")
+
+
+class TestFirstTryStartDateBackwardCompat:
+    def setup_method(self):
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_runs()
+
+    @pytest.mark.parametrize(
+        ("version", "expected"), [("2026-12-01", None), ("2027-02-28", "2024-09-30T10:00:00Z")]
+    )
+    def test_first_try_start_date_follows_version(
+        self, client, session, create_task_instance, version, expected
+    ):
+        ti = create_task_instance(
+            task_id="test_first_try_start_date_compat",
+            state=State.QUEUED,
+            dagrun_state=DagRunState.RUNNING,
+            session=session,
+        )
+        ti.first_try_start_date = timezone.datetime(2024, 9, 30, 10)
+        session.commit()
+        client.headers["Airflow-API-Version"] = version
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=RUN_PATCH_BODY)
+
+        assert response.status_code == 200
+        assert response.json().get("first_try_start_date") == expected
 
 
 class TestParamsBackwardCompat:

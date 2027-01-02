@@ -1999,6 +1999,9 @@ type TIRunContext struct {
 	// "first_task_reschedule_start_date".
 	FirstTaskRescheduleStartDate *Time `msgpack:"first_task_reschedule_start_date,omitempty"`
 
+	// FirstTryStartDate corresponds to the JSON schema field "first_try_start_date".
+	FirstTryStartDate *Time `msgpack:"first_try_start_date,omitempty"`
+
 	// Loop corresponds to the JSON schema field "loop".
 	Loop *LoopContext `msgpack:"loop,omitempty"`
 

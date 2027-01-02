@@ -536,6 +536,13 @@ class TIRunContext(BaseModel):
     first_task_reschedule_start_date: UtcDateTime | None = None
     """The first reschedule start date for the task instance, if it has been rescheduled."""
 
+    first_try_start_date: UtcDateTime | None = None
+    """
+    When the first try since the last clear started, which is what a sensor's ``timeout`` counts from.
+
+    Unset on the very first run, which has nothing before it to count.
+    """
+
     max_tries: int
     """Maximum number of tries for the task instance (from DB)."""
 

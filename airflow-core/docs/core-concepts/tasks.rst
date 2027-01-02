@@ -309,9 +309,10 @@ if the task has not stopped within ``[core] killed_task_cleanup_time`` seconds a
 (for example because it is blocked in native code), the supervisor sends it SIGTERM, and SIGKILL after the same
 period again. Tasks run by a language SDK do not raise ``AirflowTaskTimeout`` and are stopped only this way.
 
-In addition, sensors have a ``timeout`` parameter. This only matters for sensors in ``reschedule`` mode. ``timeout`` controls the maximum
-time allowed for the sensor to succeed. If ``timeout`` is breached, ``AirflowSensorTimeout`` will be raised and the sensor fails immediately
-without retrying.
+In addition, sensors have a ``timeout`` parameter. ``timeout`` controls the maximum time allowed for the sensor to succeed,
+counted from the start of its first try, in ``poke`` and ``reschedule`` mode and for a deferrable sensor that passes its
+``timeout`` when it defers. If ``timeout`` is breached, ``AirflowSensorTimeout`` will be raised and the sensor fails immediately
+without retrying. Clearing the sensor starts the count again.
 
 The following ``SFTPSensor`` example illustrates this. The ``sensor`` is in ``reschedule`` mode, meaning it
 is periodically executed and rescheduled until it succeeds.
@@ -324,8 +325,8 @@ is periodically executed and rescheduled until it succeeds.
   does not appear on the SFTP server within 3600 seconds, the sensor will raise ``AirflowSensorTimeout``.
   It will not retry when this error is raised.
 - If the sensor fails due to other reasons such as network outages during the 3600 seconds interval,
-  it can retry up to 2 times as defined by ``retries``. Each retry starts the ``timeout`` again, so the
-  new try has another 3600 seconds to succeed.
+  it can retry up to 2 times as defined by ``retries``. Retrying does not reset the ``timeout``. It will
+  still have up to 3600 seconds in total for it to succeed.
 
 .. code-block:: python
 
