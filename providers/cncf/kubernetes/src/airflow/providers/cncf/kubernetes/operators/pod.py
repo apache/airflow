@@ -85,6 +85,9 @@ from airflow.providers.cncf.kubernetes.utils.pod_manager import (
     PodNotFoundException,
     PodPhase,
     detect_pod_terminate_early_issues,
+    get_pod_uid,
+    is_pod_delete_ignorable_error,
+    validate_pod_uid,
 )
 from airflow.providers.cncf.kubernetes.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
 from airflow.providers.common.compat.sdk import (
@@ -813,6 +816,9 @@ class KubernetesPodOperator(BaseOperator):
 
         self.log.debug("Starting pod:\n%s", yaml.safe_dump(pod_request_obj.to_dict()))
         created_pod = self.pod_manager.create_pod(pod=pod_request_obj)
+        created_uid = get_pod_uid(created_pod)
+        if created_uid is not None and pod_request_obj.metadata is not None:
+            pod_request_obj.metadata.uid = created_uid
         if self.reattach_on_restart:
             self._persist_pod_identity_to_task_state_store(context, created_pod)
         return pod_request_obj
@@ -1146,9 +1152,11 @@ class KubernetesPodOperator(BaseOperator):
             defer_timeout = datetime.timedelta(seconds=max(remaining, 0) + poll_buffer)
 
         metadata = cast("k8s.V1ObjectMeta", cast("k8s.V1Pod", self.pod).metadata)
+        pod_uid = get_pod_uid(self.pod)
         trigger = KubernetesPodTrigger(
             pod_name=cast("str", metadata.name),
             pod_namespace=cast("str", metadata.namespace),
+            pod_uid=pod_uid,
             trigger_start_time=trigger_start_time,
             kubernetes_conn_id=self.kubernetes_conn_id,
             connection_extras=connection_extras,
@@ -1174,18 +1182,21 @@ class KubernetesPodOperator(BaseOperator):
             pod_container_state == ContainerState.TERMINATED or pod_container_state == ContainerState.FAILED
         ):
             self.log.info("Skipping deferral as pod is already in a terminal state")
+            event: dict[str, Any] = {
+                "status": "failed" if pod_container_state == ContainerState.FAILED else "success",
+                "namespace": trigger.pod_namespace,
+                "name": trigger.pod_name,
+                "message": "Container failed"
+                if pod_container_state == ContainerState.FAILED
+                else "Container succeeded",
+                "last_log_time": last_log_time,
+                **(self.trigger_kwargs or {}),
+            }
+            if trigger.pod_uid is not None:
+                event["pod_uid"] = trigger.pod_uid
             self.trigger_reentry(
                 context=context,
-                event={
-                    "status": "failed" if pod_container_state == ContainerState.FAILED else "success",
-                    "namespace": trigger.pod_namespace,
-                    "name": trigger.pod_name,
-                    "message": "Container failed"
-                    if pod_container_state == ContainerState.FAILED
-                    else "Container succeeded",
-                    "last_log_time": last_log_time,
-                    **(self.trigger_kwargs or {}),
-                },
+                event=event,
             )
         else:
             self.defer(trigger=trigger, method_name="trigger_reentry", timeout=defer_timeout)
@@ -1233,6 +1244,15 @@ class KubernetesPodOperator(BaseOperator):
             # Defensive: get_pod is documented to raise on missing pods, but
             # keep this for any subclass override that returns None instead.
             raise PodNotFoundException("Could not find pod after resuming from deferral")
+
+        try:
+            validate_pod_uid(self.pod, event.get("pod_uid"), pod_name=pod_name, pod_namespace=pod_namespace)
+        except PodNotFoundException as e:
+            self.pod = None
+            self.log.warning("%s", e)
+            if event["status"] == "success" and not self.do_xcom_push:
+                return
+            raise
 
         # Must stay ahead of the re-defer branch below so every resume is observable,
         # including the ones that defer again (``_redefer_count``) -- those carry the
@@ -1363,6 +1383,9 @@ class KubernetesPodOperator(BaseOperator):
                     )
                 else:
                     raise e
+            except PodNotFoundException as e:
+                self.pod = None
+                self.log.warning("%s The last status was %r", e, event["status"])
         if self.pod is not None:
             self.post_complete_action(
                 pod=self.pod,
@@ -1614,6 +1637,9 @@ class KubernetesPodOperator(BaseOperator):
                 )
                 return False
             raise e
+        except PodNotFoundException as e:
+            log.warning("%s", e)
+            return False
 
         return any(
             container.name == self.ISTIO_CONTAINER_NAME
@@ -1720,16 +1746,29 @@ class KubernetesPodOperator(BaseOperator):
         if self.pod:
             pod = self.pod
             metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+            uid = get_pod_uid(pod)
             kwargs: dict[str, Any] = {
                 "name": metadata.name,
                 "namespace": metadata.namespace,
             }
-            if self.termination_grace_period is not None:
-                kwargs.update(grace_period_seconds=self.termination_grace_period)
+            if uid is not None:
+                # Pass grace_period_seconds inside V1DeleteOptions because Kubernetes apiserver
+                # decodes DeleteOptions exclusively from a non-empty body and ignores query params.
+                kwargs["body"] = k8s.V1DeleteOptions(
+                    grace_period_seconds=self.termination_grace_period,
+                    preconditions=k8s.V1Preconditions(uid=uid),
+                )
+            elif self.termination_grace_period is not None:
+                kwargs["grace_period_seconds"] = self.termination_grace_period
 
             @generic_api_retry
             def _delete_with_retry():
-                self.client.delete_namespaced_pod(**kwargs)
+                try:
+                    self.client.delete_namespaced_pod(**kwargs)
+                except kubernetes.client.exceptions.ApiException as e:
+                    if is_pod_delete_ignorable_error(e, uid):
+                        return
+                    raise
 
             try:
                 _delete_with_retry()

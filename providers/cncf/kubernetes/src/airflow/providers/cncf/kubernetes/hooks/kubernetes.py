@@ -45,6 +45,7 @@ from airflow.providers.cncf.kubernetes.utils.container import (
     container_is_completed,
     container_is_running,
 )
+from airflow.providers.cncf.kubernetes.utils.pod_manager import is_pod_delete_ignorable_error
 from airflow.providers.common.compat.connection import get_async_connection
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException, BaseHook
 from airflow.utils import yaml
@@ -1135,26 +1136,37 @@ class AsyncKubernetesHook(KubernetesHook):
                 raise
 
     @generic_api_retry
-    async def delete_pod(self, name: str, namespace: str, grace_period_seconds: int | None = None):
+    async def delete_pod(
+        self,
+        name: str,
+        namespace: str,
+        grace_period_seconds: int | None = None,
+        pod_uid: str | None = None,
+    ):
         """
         Delete pod's object.
 
         :param name: Name of the pod.
         :param namespace: Name of the pod's namespace.
         :param grace_period_seconds: Optional duration in seconds the pod needs to terminate gracefully.
+        :param pod_uid: Optional pod UID precondition so deletion only targets the expected pod instance.
         """
+        uid = pod_uid or None
         async with self.get_conn() as connection:
             try:
                 v1_api = async_client.CoreV1Api(connection)
                 await v1_api.delete_namespaced_pod(
                     name=name,
                     namespace=namespace,
-                    body=async_client.V1DeleteOptions(grace_period_seconds=grace_period_seconds),
+                    body=async_client.V1DeleteOptions(
+                        grace_period_seconds=grace_period_seconds,
+                        preconditions=async_client.V1Preconditions(uid=uid) if uid is not None else None,
+                    ),
                 )
             except async_client.ApiException as e:
-                # If the pod is already deleted
-                if str(e.status) != "404":
-                    raise
+                if is_pod_delete_ignorable_error(e, uid):
+                    return
+                raise
 
     @generic_api_retry
     async def read_logs(

@@ -33,7 +33,7 @@ from sqlalchemy.orm.session import Session
 
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import AsyncKubernetesHook
 from airflow.providers.cncf.kubernetes.triggers.pod import ContainerState, KubernetesPodTrigger
-from airflow.providers.cncf.kubernetes.utils.pod_manager import PodPhase
+from airflow.providers.cncf.kubernetes.utils.pod_manager import PodNotFoundException, PodPhase
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.triggers.base import TriggerEvent
 from airflow.utils.state import TaskInstanceState
@@ -157,6 +157,25 @@ class TestKubernetesPodTrigger:
         _, kwargs_dict = trigger.serialize()
 
         assert kwargs_dict["log_events_on_startup"] is False
+
+    def test_serialize_emits_pod_uid_only_when_set(self, trigger):
+        assert "pod_uid" not in trigger.serialize()[1]
+
+        empty_uid_trigger = KubernetesPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            pod_uid="",
+            base_container_name=BASE_CONTAINER_NAME,
+            trigger_start_time=TRIGGER_START_TIME,
+        )
+        assert empty_uid_trigger.pod_uid is None
+        assert "pod_uid" not in empty_uid_trigger.serialize()[1]
+
+        trigger.pod_uid = "uid-123"
+
+        _, kwargs_dict = trigger.serialize()
+
+        assert kwargs_dict["pod_uid"] == "uid-123"
 
     def test_serialize_with_connection_extras(self):
         extras = {"token": "abc"}
@@ -1181,3 +1200,106 @@ class TestKubernetesPodTrigger:
         await trigger.cleanup()
 
         mock_hook.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
+    async def test__get_pod_returns_pod_when_uid_matches(self, mock_hook, trigger):
+        trigger.pod_uid = "uid-123"
+        pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE, uid="uid-123"))
+        mock_hook.get_pod.return_value = self._mock_pod_result(pod)
+
+        result = await trigger._get_pod()
+
+        assert result is pod
+        mock_hook.get_pod.assert_called_once_with(name=POD_NAME, namespace=NAMESPACE)
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
+    async def test__get_pod_raises_without_retry_when_uid_mismatches(self, mock_hook, trigger):
+        trigger.pod_uid = "uid-original"
+        replacement_pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE, uid="uid-replacement")
+        )
+        mock_hook.get_pod.return_value = self._mock_pod_result(replacement_pod)
+
+        with pytest.raises(PodNotFoundException, match="original pod was replaced"):
+            await trigger._get_pod()
+
+        mock_hook.get_pod.assert_called_once_with(name=POD_NAME, namespace=NAMESPACE)
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
+    async def test_run_emits_error_event_when_pod_uid_mismatches(self, mock_hook, trigger):
+        trigger.pod_uid = "uid-original"
+        replacement_pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE, uid="uid-replacement")
+        )
+        mock_hook.get_pod.return_value = self._mock_pod_result(replacement_pod)
+
+        actual_event = await trigger.run().asend(None)
+
+        assert actual_event.payload["status"] == "error"
+        assert actual_event.payload["name"] == POD_NAME
+        assert actual_event.payload["namespace"] == NAMESPACE
+        assert actual_event.payload["pod_uid"] == "uid-original"
+        assert "original pod was replaced" in actual_event.payload["message"]
+        assert "stack_trace" not in actual_event.payload
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    async def test_run_includes_pod_uid_in_event_when_set(self, mock_wait_pod, trigger):
+        trigger.pod_uid = "uid-123"
+        mock_wait_pod.return_value = ContainerState.TERMINATED
+
+        actual_event = await trigger.run().asend(None)
+
+        assert actual_event.payload["pod_uid"] == "uid-123"
+        assert actual_event.payload["status"] == "success"
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS,
+        reason="Triggerer invokes on_kill for user kills only on Airflow 3.3+",
+    )
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
+    async def test_on_kill_passes_pod_uid_to_delete_pod(self, mock_hook):
+        trigger = KubernetesPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            pod_uid="uid-123",
+            base_container_name=BASE_CONTAINER_NAME,
+            trigger_start_time=TRIGGER_START_TIME,
+            schedule_timeout=STARTUP_TIMEOUT_SECS,
+            on_kill_action="delete_pod",
+            on_finish_action="delete_pod",
+        )
+        await trigger.on_kill()
+        mock_hook.delete_pod.assert_called_once_with(
+            name=POD_NAME,
+            namespace=NAMESPACE,
+            grace_period_seconds=None,
+            pod_uid="uid-123",
+        )
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.cncf.kubernetes.triggers.pod.AIRFLOW_V_3_3_PLUS", False)
+    @mock.patch(f"{TRIGGER_PATH}.safe_to_cancel", autospec=True, return_value=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
+    async def test_legacy_cleanup_passes_pod_uid_to_delete_pod(self, mock_hook, _mock_safe_to_cancel):
+        trigger = KubernetesPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            pod_uid="uid-123",
+            base_container_name=BASE_CONTAINER_NAME,
+            trigger_start_time=TRIGGER_START_TIME,
+            schedule_timeout=STARTUP_TIMEOUT_SECS,
+            on_kill_action="delete_pod",
+            on_finish_action="delete_pod",
+        )
+        await trigger.cleanup()
+        mock_hook.delete_pod.assert_called_once_with(
+            name=POD_NAME,
+            namespace=NAMESPACE,
+            grace_period_seconds=None,
+            pod_uid="uid-123",
+        )

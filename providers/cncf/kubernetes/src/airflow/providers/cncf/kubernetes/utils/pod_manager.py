@@ -302,6 +302,35 @@ class PodNotFoundException(AirflowException):
     """Expected pod does not exist in kube-api."""
 
 
+def get_pod_uid(pod: Any) -> str | None:
+    """Return the pod's non-empty string UID, or ``None`` if unset."""
+    uid = getattr(getattr(pod, "metadata", None), "uid", None)
+    return uid if isinstance(uid, str) and uid else None
+
+
+def is_pod_delete_ignorable_error(exc: Any, pod_uid: str | None) -> bool:
+    """
+    Return whether a pod deletion ``ApiException`` means the target pod is already gone.
+
+    404 indicates the pod was already deleted. 409 when a UID precondition was sent indicates the
+    pod was replaced by another pod sharing the same name, so the replacement must be left alone.
+    """
+    status = str(exc.status)
+    return status == "404" or (bool(pod_uid) and status == "409")
+
+
+def validate_pod_uid(pod: Any, expected_uid: str | None, *, pod_name: str, pod_namespace: str) -> None:
+    """Raise ``PodNotFoundException`` if ``pod`` does not match ``expected_uid``."""
+    if not expected_uid:
+        return
+    actual_uid = get_pod_uid(pod)
+    if actual_uid != expected_uid:
+        raise PodNotFoundException(
+            f"Pod {pod_namespace}/{pod_name} has UID {actual_uid!r}, "
+            f"expected {expected_uid!r}; original pod was replaced."
+        )
+
+
 class PodCommandException(AirflowException):
     """When a pod command execution fails."""
 
@@ -444,14 +473,18 @@ class PodManager(LoggingMixin):
     def delete_pod(self, pod: V1Pod) -> None:
         """Delete POD."""
         metadata = cast("V1ObjectMeta", pod.metadata)
+        uid = get_pod_uid(pod)
+        delete_options = client.V1DeleteOptions(
+            preconditions=client.V1Preconditions(uid=uid) if uid is not None else None
+        )
         try:
             self._client.delete_namespaced_pod(
-                cast("str", metadata.name), cast("str", metadata.namespace), body=client.V1DeleteOptions()
+                cast("str", metadata.name), cast("str", metadata.namespace), body=delete_options
             )
         except ApiException as e:
-            # If the pod is already deleted
-            if str(e.status) != "404":
-                raise
+            if is_pod_delete_ignorable_error(e, uid):
+                return
+            raise
 
     @generic_api_retry
     def create_pod(self, pod: V1Pod) -> V1Pod:
@@ -984,12 +1017,14 @@ class PodManager(LoggingMixin):
     def read_pod(self, pod: V1Pod) -> V1Pod:
         """Read POD information."""
         metadata = cast("V1ObjectMeta", pod.metadata)
+        pod_name = cast("str", metadata.name)
+        pod_namespace = cast("str", metadata.namespace)
         try:
-            return self._client.read_namespaced_pod(
-                cast("str", metadata.name), cast("str", metadata.namespace)
-            )
+            remote_pod = self._client.read_namespaced_pod(pod_name, pod_namespace)
         except HTTPError as e:
             raise KubernetesApiException(f"There was an error reading the kubernetes API: {e}")
+        validate_pod_uid(remote_pod, get_pod_uid(pod), pod_name=pod_name, pod_namespace=pod_namespace)
+        return remote_pod
 
     def await_xcom_sidecar_container_start(
         self, pod: V1Pod, timeout: int = 900, log_interval: int = 30
@@ -1225,10 +1260,17 @@ class AsyncPodManager(LoggingMixin):
 
     async def read_pod(self, pod: async_client.V1Pod) -> async_client.V1Pod:
         """Read POD information."""
-        return await self._hook.get_pod(
+        remote_pod = await self._hook.get_pod(
             pod.metadata.name,
             pod.metadata.namespace,
         )
+        validate_pod_uid(
+            remote_pod,
+            get_pod_uid(pod),
+            pod_name=pod.metadata.name,
+            pod_namespace=pod.metadata.namespace,
+        )
+        return remote_pod
 
     async def read_pod_events(
         self, pod: async_client.V1Pod, resource_version: str | None = None
