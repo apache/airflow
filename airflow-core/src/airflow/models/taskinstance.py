@@ -3399,16 +3399,14 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         return or_(
             *(
                 and_(
-                    (
-                        public_region_filter(
-                            TaskInstance,
-                            dag_ids={ti.dag_id for ti in group},
-                            run_ids={ti.run_id for ti in group},
-                            task_ids={ti.task_id for ti in group},
-                        )
-                        if region_id is None
-                        else TaskInstance.region_id == region_id
-                    ),
+                    public_region_filter(
+                        TaskInstance,
+                        dag_ids={ti.dag_id for ti in group},
+                        run_ids={ti.run_id for ti in group},
+                        task_ids={ti.task_id for ti in group},
+                    )
+                    if region_id is None
+                    else TaskInstance.region_id == region_id,
                     TaskInstance._filter_for_tis(group),
                 )
                 for region_id, group in by_region.items()
