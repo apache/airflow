@@ -39,6 +39,7 @@ import {
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { buildTaskInstanceUrl } from "src/utils/links";
 import type { MapIndexSearchOption } from "src/utils/option";
+import { getGraphTabPath } from "src/utils/tab";
 
 import { BY_MAP_INDEX, SEARCH_LIMIT, buildMapIndexOptions } from "./searchOptions";
 
@@ -90,10 +91,13 @@ export const SearchMapIndexes = ({
       params.delete(SearchParamsKeys.REGION_INDEX);
       params.delete(SearchParamsKeys.CURSOR);
       const query = params.toString();
+      const querySuffix = query === "" ? "" : `?${query}`;
 
       onClose();
       void Promise.resolve(
-        navigate(`/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped${query === "" ? "" : `?${query}`}`),
+        navigate(
+          `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped${getGraphTabPath(pathname)}${querySuffix}`,
+        ),
       );
 
       return;

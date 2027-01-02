@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { Dispatch, RefObject, SetStateAction } from "react";
+import type { Dispatch, PropsWithChildren, RefObject, SetStateAction } from "react";
 
 import { Box, Flex, Popover, Portal, Select, type SelectValueChangeDetails, VStack } from "@chakra-ui/react";
 import { useReactFlow } from "@xyflow/react";
@@ -44,6 +44,7 @@ import type { VersionIndicatorOptions } from "src/constants/showVersionIndicator
 import { SHORTCUTS } from "src/context/keyboardShortcuts";
 import { useShowAllDependencies } from "src/hooks/useGraphOptions";
 import { useShortcut } from "src/hooks/useShortcut";
+import { useGraphAsTab } from "src/hooks/useUserSettings";
 
 import { DagRunSelect } from "./DagRunSelect";
 import { RunTypeLegend } from "./Grid/RunTypeLegend";
@@ -81,6 +82,45 @@ const OptionsTrigger = ({ label }: { readonly label: string }) => (
   </Tooltip>
 );
 
+export const OptionsPopover = ({ children }: PropsWithChildren) => {
+  const { t: translate } = useTranslation("dag");
+
+  return (
+    <Popover.Root autoFocus={false} positioning={{ placement: "bottom-end" }}>
+      <OptionsTrigger label={translate("panel.buttons.options")} />
+      <Portal>
+        <Popover.Positioner>
+          <Popover.Content>
+            <Popover.Body display="flex" flexDirection="column" gap={4} maxH="70vh" overflowY="auto" p={2}>
+              {children}
+            </Popover.Body>
+          </Popover.Content>
+        </Popover.Positioner>
+      </Portal>
+    </Popover.Root>
+  );
+};
+
+export const GraphOptions = () => {
+  const { t: translate } = useTranslation("dag");
+  const { dagId = "" } = useParams();
+  const [showAllDependencies, setShowAllDependencies] = useShowAllDependencies(dagId);
+
+  return (
+    <>
+      <Switch
+        checked={showAllDependencies}
+        data-testid="show-all-dependencies"
+        onCheckedChange={(details) => setShowAllDependencies(details.checked)}
+      >
+        {translate("panel.dependencies.allDagDependencies")}
+      </Switch>
+
+      <DirectionDropdown graphId={dagId} />
+    </>
+  );
+};
+
 export const PanelButtons = ({
   containerWidth,
   dagView,
@@ -92,10 +132,10 @@ export const PanelButtons = ({
   showVersionIndicatorMode,
 }: Props) => {
   const { t: translate } = useTranslation(["common", "components", "dag"]);
-  const { dagId = "", runId } = useParams();
+  const { runId } = useParams();
   const { fitView } = useReactFlow();
   const shouldShowToggleButtons = Boolean(runId);
-  const [showAllDependencies, setShowAllDependencies] = useShowAllDependencies(dagId);
+  const [graphAsTab] = useGraphAsTab();
   const handleLimitChange = (event: SelectValueChangeDetails<{ label: string; value: Array<string> }>) => {
     const runLimit = Number(event.value[0]);
 
@@ -125,7 +165,7 @@ export const PanelButtons = ({
     {
       dataTestId: "grid-view-button",
       label: <FiGrid />,
-      title: translate("dag:panel.buttons.showGridShortcut"),
+      title: translate(graphAsTab ? "dag:panel.buttons.showGrid" : "dag:panel.buttons.showGridShortcut"),
       value: "grid",
     },
     ...(shouldShowToggleButtons
@@ -137,11 +177,15 @@ export const PanelButtons = ({
           },
         ]
       : []),
-    {
-      label: <MdOutlineAccountTree />,
-      title: translate("dag:panel.buttons.showGraphShortcut"),
-      value: "graph",
-    },
+    ...(graphAsTab
+      ? []
+      : [
+          {
+            label: <MdOutlineAccountTree />,
+            title: translate("dag:panel.buttons.showGraphShortcut"),
+            value: "graph" as const,
+          },
+        ]),
   ];
 
   const handleDagViewChange = (view: DagView) => {
@@ -161,95 +205,72 @@ export const PanelButtons = ({
       handleFocus(newView);
     },
     dependencies: [dagView],
-    options: { preventDefault: true },
+    options: { enabled: !graphAsTab, preventDefault: true },
   });
 
   return (
     <Box position="relative" width="100%" zIndex={1}>
       <Flex justifyContent="space-between">
-        <ButtonGroupToggle
-          bg="bg"
-          borderRadius="md"
-          isIcon
-          onChange={handleDagViewChange}
-          options={dagViewOptions}
-          value={dagView}
-        />
-        <Flex alignItems="center" gap={1} justifyContent="space-between">
+        {dagViewOptions.length > 1 && (
+          <ButtonGroupToggle
+            bg="bg"
+            borderRadius="md"
+            isIcon
+            onChange={handleDagViewChange}
+            options={dagViewOptions}
+            value={dagView}
+          />
+        )}
+        <Flex alignItems="center" gap={1} justifyContent="space-between" ms="auto">
           {dagView !== "graph" && <RunTypeLegend />}
           <ToggleGroups bg="bg" borderRadius="md" />
           {dagView === "graph" && <GraphTaskFilters />}
           <TaskStreamFilter />
-          <Popover.Root autoFocus={false} positioning={{ placement: "bottom-end" }}>
-            <OptionsTrigger label={translate("dag:panel.buttons.options")} />
-            <Portal>
-              <Popover.Positioner>
-                <Popover.Content>
-                  <Popover.Body
-                    display="flex"
-                    flexDirection="column"
-                    gap={4}
-                    maxH="70vh"
-                    overflowY="auto"
-                    p={2}
-                  >
-                    {dagView === "graph" ? (
-                      <>
-                        <DagVersionSelect />
-                        <DagRunSelect limit={limit} />
-
-                        <Switch
-                          checked={showAllDependencies}
-                          data-testid="show-all-dependencies"
-                          onCheckedChange={(details) => setShowAllDependencies(details.checked)}
-                        >
-                          {translate("dag:panel.dependencies.allDagDependencies")}
-                        </Switch>
-
-                        <DirectionDropdown graphId={dagId} />
-                      </>
-                    ) : (
-                      <>
-                        <Select.Root
-                          // @ts-expect-error The expected option type is incorrect
-                          collection={displayRunOptions}
-                          data-testid="display-dag-run-options"
-                          onValueChange={handleLimitChange}
-                          size="sm"
-                          value={[limit.toString()]}
-                        >
-                          <Select.Label>{translate("dag:panel.dagRuns.label")}</Select.Label>
-                          <Select.Control>
-                            <Select.Trigger>
-                              <Select.ValueText />
-                            </Select.Trigger>
-                            <Select.IndicatorGroup>
-                              <Select.Indicator />
-                            </Select.IndicatorGroup>
-                          </Select.Control>
-                          <Select.Positioner>
-                            <Select.Content>
-                              {displayRunOptions.items.map((option) => (
-                                <Select.Item item={option} key={option.value}>
-                                  {option.label}
-                                </Select.Item>
-                              ))}
-                            </Select.Content>
-                          </Select.Positioner>
-                        </Select.Root>
-                        <VStack alignItems="flex-start" px={1}>
-                          <VersionIndicatorSelect
-                            onChange={setShowVersionIndicatorMode}
-                            value={showVersionIndicatorMode}
-                          />
-                        </VStack>
-                      </>
-                    )}
-                  </Popover.Body>
-                </Popover.Content>
-              </Popover.Positioner>
-            </Portal>
-          </Popover.Root>
+          <OptionsPopover>
+            {dagView === "graph" ? (
+              <>
+                <DagVersionSelect />
+                <DagRunSelect limit={limit} />
+                <GraphOptions />
+              </>
+            ) : (
+              <>
+                <Select.Root
+                  // @ts-expect-error The expected option type is incorrect
+                  collection={displayRunOptions}
+                  data-testid="display-dag-run-options"
+                  onValueChange={handleLimitChange}
+                  size="sm"
+                  value={[limit.toString()]}
+                >
+                  <Select.Label>{translate("dag:panel.dagRuns.label")}</Select.Label>
+                  <Select.Control>
+                    <Select.Trigger>
+                      <Select.ValueText />
+                    </Select.Trigger>
+                    <Select.IndicatorGroup>
+                      <Select.Indicator />
+                    </Select.IndicatorGroup>
+                  </Select.Control>
+                  <Select.Positioner>
+                    <Select.Content>
+                      {displayRunOptions.items.map((option) => (
+                        <Select.Item item={option} key={option.value}>
+                          {option.label}
+                        </Select.Item>
+                      ))}
+                    </Select.Content>
+                  </Select.Positioner>
+                </Select.Root>
+                <VStack alignItems="flex-start" px={1}>
+                  <VersionIndicatorSelect
+                    onChange={setShowVersionIndicatorMode}
+                    value={showVersionIndicatorMode}
+                  />
+                </VStack>
+              </>
+            )}
+          </OptionsPopover>
         </Flex>
       </Flex>
 

@@ -31,6 +31,7 @@ import {
   DEFAULT_TASK_GROUPS_EXPANDED_KEY,
   DEFAULT_LANDING_PAGE_KEY,
   DEFAULT_TASK_INSTANCE_TAB_KEY,
+  GRAPH_AS_TAB_KEY,
   SHOW_ALL_DEPENDENCIES_KEY,
 } from "src/constants/localStorage";
 import { BaseWrapper } from "src/utils/Wrapper";
@@ -69,6 +70,7 @@ beforeAll(async () => {
               title: "General",
             },
             graph: {
+              asTab: { helper: "helper", label: "Show Graph as a tab" },
               defaultDirection: { helper: "helper", label: "Default graph direction" },
               showAllDependencies: { helper: "helper", label: "Show all Dag dependencies by default" },
               taskGroupsExpanded: { helper: "helper", label: "Expand task groups by default" },
@@ -201,6 +203,19 @@ describe("all Dag dependencies setting", () => {
     unmount();
     render(<Settings />, { wrapper: BaseWrapper });
     expect(screen.getByTestId("default-show-all-dependencies")).toHaveAttribute("data-state", "checked");
+  });
+});
+
+describe("Graph as a tab setting", () => {
+  it("defaults to off and persists the preference", async () => {
+    const { unmount } = render(<Settings />, { wrapper: BaseWrapper });
+
+    expect(screen.getByTestId("graph-as-tab")).toHaveAttribute("data-state", "unchecked");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show Graph as a tab" }));
+    await waitFor(() => expect(localStorage.getItem(GRAPH_AS_TAB_KEY)).toBe("true"));
+    unmount();
+    render(<Settings />, { wrapper: BaseWrapper });
+    expect(screen.getByTestId("graph-as-tab")).toHaveAttribute("data-state", "checked");
   });
 });
 

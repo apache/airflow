@@ -422,6 +422,20 @@ describe("DagBreadcrumb", () => {
     );
   });
 
+  it("keeps the Graph tab open when switching from a task whose id the URL encodes", async () => {
+    render(<DagBreadcrumb />, {
+      wrapper: createWrapper(`/dags/${DAG_ID}/tasks/t%C3%A4sk_1/graph`, "/dags/:dagId/tasks/:taskId/*"),
+    });
+
+    fireEvent.click(await openTaskSearch());
+
+    await waitFor(() =>
+      expect(screen.getByTestId("location-pathname")).toHaveTextContent(
+        `/dags/${DAG_ID}/tasks/load_orders/graph`,
+      ),
+    );
+  });
+
   it("offers the instance search at the map index level", async () => {
     render(<DagBreadcrumb />, {
       wrapper: createWrapper(
@@ -433,11 +447,12 @@ describe("DagBreadcrumb", () => {
     expect(await screen.findByTestId("switch-map-index")).toBeInTheDocument();
   });
 
-  it("keeps the map index level on the expanded task's summary, so an instance is one click away", async () => {
+  // On either tab, so an instance is one click away.
+  it.each(["mapped", "mapped/graph"])("keeps the map index level on an expanded task's %s", async (path) => {
     render(<DagBreadcrumb />, {
       wrapper: createWrapper(
-        `/dags/${DAG_ID}/runs/run_1/tasks/task_1/mapped`,
-        "/dags/:dagId/runs/:runId/tasks/:taskId/mapped",
+        `/dags/${DAG_ID}/runs/run_1/tasks/task_1/${path}`,
+        `/dags/:dagId/runs/:runId/tasks/:taskId/${path}`,
       ),
     });
 
@@ -446,15 +461,18 @@ describe("DagBreadcrumb", () => {
     expect(screen.getByTestId("switch-map-index")).toBeInTheDocument();
   });
 
-  it("renders one level per URL segment, with only the current one unlinked", async () => {
+  it.each(["", "/graph"])("links every level but the current one, to the same tab: '%s'", async (tab) => {
     render(<DagBreadcrumb />, {
       wrapper: createWrapper(
-        `/dags/${DAG_ID}/runs/run_1/tasks/task_1/mapped/0`,
-        "/dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex",
+        `/dags/${DAG_ID}/runs/run_1/tasks/task_1/mapped/0${tab}`,
+        `/dags/:dagId/runs/:runId/tasks/:taskId/mapped/:mapIndex${tab}`,
       ),
     });
 
-    await screen.findByRole("link", { name: new RegExp(DAG_ID, "u") });
+    expect(await screen.findByRole("link", { name: new RegExp(DAG_ID, "u") })).toHaveAttribute(
+      "href",
+      `/dags/${DAG_ID}${tab}`,
+    );
 
     for (const caption of ["dag_one", "dagRun_one", "taskInstance_other", "mapIndex"]) {
       expect(screen.getByText(caption)).toBeInTheDocument();
@@ -463,14 +481,14 @@ describe("DagBreadcrumb", () => {
     // The caption sits inside the link, so it is part of the accessible name too.
     expect(screen.getByRole("link", { name: /run_1/u })).toHaveAttribute(
       "href",
-      `/dags/${DAG_ID}/runs/run_1`,
+      `/dags/${DAG_ID}/runs/run_1${tab}`,
     );
     // A map index in the URL means the instances are expanded, so the task level links to the list
     // that sits between the run and this instance — even for a task whose own `is_mapped` is false,
     // as happens inside a mapped task group.
     expect(screen.getByRole("link", { name: /task_1/u })).toHaveAttribute(
       "href",
-      `/dags/${DAG_ID}/runs/run_1/tasks/task_1/mapped`,
+      `/dags/${DAG_ID}/runs/run_1/tasks/task_1/mapped${tab}`,
     );
     // The map index names itself but is not a link: every destination it could have is this page,
     // and the trip would drop the region the url carries.

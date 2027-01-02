@@ -23,7 +23,9 @@ import {
   Outlet,
   RouterProvider,
   createMemoryRouter,
+  generatePath,
   matchRoutes,
+  resolvePath,
   type LazyRouteFunction,
   type RouteObject,
 } from "react-router-dom";
@@ -33,9 +35,9 @@ import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
 import { DagRunService, DagService, TaskInstanceService } from "openapi/requests/services.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
-import { TabEntity, TaskInstanceTab } from "src/constants/tab";
+import { TabEntity, TabName, TaskInstanceTab } from "src/constants/tab";
 import { loadRouteModule, reloadAfterFailedRouteModuleLoad } from "src/utils/routeModule";
-import { getTabPath } from "src/utils/tab";
+import { getGraphTabPath, getTabPath } from "src/utils/tab";
 
 import { client } from "./queryClient";
 import { routerConfig, taskInstanceRoutes } from "./router";
@@ -44,6 +46,14 @@ vi.mock("src/pages/DagsList", () => ({ DagsList: () => null }));
 
 const getDescendantRoutes = (routes: ReadonlyArray<RouteObject>): Array<RouteObject> =>
   routes.flatMap((route) => [route, ...getDescendantRoutes(route.children ?? [])]);
+
+const getLevelsWithGraphTab = (routes: ReadonlyArray<RouteObject>, parent = "/"): Array<string> =>
+  routes.flatMap(({ children = [], path = "" }) => {
+    const { pathname } = resolvePath(path, parent);
+    const hasGraphTab = children.some((child) => child.path === TabName.Graph);
+
+    return [...(hasGraphTab ? [pathname] : []), ...getLevelsWithGraphTab(children, pathname)];
+  });
 
 const getAdditionalPath = (pathname: string) => {
   const matches = matchRoutes(routerConfig, pathname) ?? [];
@@ -69,6 +79,22 @@ describe("Dag route handles", () => {
     "preserves the %s Dag tab",
     (tab) => {
       expect(getAdditionalPath(`/dags/example/${tab}`)).toBe(`/${tab}`);
+    },
+  );
+
+  it.each(getLevelsWithGraphTab(routerConfig as Array<RouteObject>))(
+    "tells the Graph tab of %s from the level itself, by route and by path",
+    (level) => {
+      // Every id can be the name of the tab.
+      for (const id of ["example", "graph"]) {
+        const path = generatePath(level, { dagId: id, groupId: id, mapIndex: "0", runId: id, taskId: id });
+
+        for (const getPath of [getAdditionalPath, getGraphTabPath]) {
+          expect(getPath(`${path}/graph`)).toBe("/graph");
+          expect(getPath(`${path}/graph/`)).toBe("/graph");
+          expect(getPath(path)).toBe("");
+        }
+      }
     },
   );
 

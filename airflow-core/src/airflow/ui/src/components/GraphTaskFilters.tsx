@@ -121,16 +121,10 @@ export const GraphTaskFilters = () => {
 
       return;
     }
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-
-        GRAPH_FILTER_KEYS.forEach((key) => next.delete(key));
-
-        return next;
-      },
-      { replace: true },
-    );
+    // Navigating with nothing to clear would only cancel a click whose page is still loading.
+    if (hasActiveFilters) {
+      clearAllFilters();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allOperators, allTaskGroups]);
 
