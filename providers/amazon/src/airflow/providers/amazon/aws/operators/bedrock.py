@@ -918,6 +918,10 @@ class BedrockIngestDataOperator(AwsBaseOperator[BedrockAgentHook]):
     :param knowledge_base_id: The unique identifier of the knowledge base to which to add the data source. (templated)
     :param data_source_id: The unique identifier of the data source to ingest. (templated)
     :param ingest_data_kwargs: Any additional optional parameters to pass to the API call. (templated)
+    :param fail_on_document_failures: Bedrock completes an ingestion job even if some or all of its documents
+        could not be ingested. If True, the task fails when the job has failed documents or returns failure
+        reasons. If False, it logs a warning with the number of failed documents and the reasons. Only used when
+        the operator waits for the job. (default: False)
 
     :param wait_for_completion: Whether to wait for cluster to stop. (default: True)
     :param waiter_delay: Time in seconds to wait between status checks. (default: 60)
@@ -954,6 +958,7 @@ class BedrockIngestDataOperator(AwsBaseOperator[BedrockAgentHook]):
         waiter_delay: int = 60,
         waiter_max_attempts: int = 10,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
+        fail_on_document_failures: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -965,6 +970,7 @@ class BedrockIngestDataOperator(AwsBaseOperator[BedrockAgentHook]):
         self.waiter_delay = waiter_delay
         self.waiter_max_attempts = waiter_max_attempts
         self.deferrable = deferrable
+        self.fail_on_document_failures = fail_on_document_failures
         self.indexing_error_max_attempts = 5
         self.indexing_error_retry_delay = 5
 
@@ -975,8 +981,36 @@ class BedrockIngestDataOperator(AwsBaseOperator[BedrockAgentHook]):
             raise AirflowException(f"Error while running ingestion job: {validated_event}")
 
         self.log.info("Bedrock ingestion job `%s` complete.", validated_event["ingestion_job_id"])
+        self._check_failed_documents(validated_event["ingestion_job_id"])
 
         return validated_event["ingestion_job_id"]
+
+    def _check_failed_documents(self, ingestion_job_id: str) -> None:
+        """Warn or fail if the completed job could not ingest some of its documents."""
+        job = self.hook.conn.get_ingestion_job(
+            knowledgeBaseId=self.knowledge_base_id,
+            dataSourceId=self.data_source_id,
+            ingestionJobId=ingestion_job_id,
+        )["ingestionJob"]
+        statistics = job.get("statistics", {})
+        self.log.info("Bedrock ingestion job statistics: %s", statistics)
+        failed = statistics.get("numberOfDocumentsFailed", 0)
+        reasons = job.get("failureReasons")
+        # Bedrock can ignore a file, for example if its metadata is too large, and only say so in the
+        # reasons: the file is not counted as failed or skipped.
+        if not failed and not reasons:
+            return
+
+        message = (
+            f"Bedrock ingestion job {ingestion_job_id} completed, but not all of its documents were ingested. "
+            f"Failed documents: {failed} of {statistics.get('numberOfDocumentsScanned', 'unknown')} scanned."
+        )
+        if reasons:
+            # The API can return up to 2048 reasons.
+            message += f" First failure reasons: {'; '.join(reasons[:5])}"
+        if self.fail_on_document_failures:
+            raise RuntimeError(message)
+        self.log.warning(message)
 
     def execute(self, context: Context) -> str:
         def start_ingestion_job():
@@ -1034,6 +1068,7 @@ class BedrockIngestDataOperator(AwsBaseOperator[BedrockAgentHook]):
                 dataSourceId=self.data_source_id,
                 ingestionJobId=ingestion_job_id,
             )
+            self._check_failed_documents(ingestion_job_id)
 
         return ingestion_job_id
 

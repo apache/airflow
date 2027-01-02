@@ -751,6 +751,7 @@ class TestBedrockIngestDataOperator:
             _conn.start_ingestion_job.return_value = {
                 "ingestionJob": {"ingestionJobId": self.INGESTION_JOB_ID}
             }
+            _conn.get_ingestion_job.return_value = self._completed_job(failed=0)
             yield _conn
 
     @pytest.fixture
@@ -792,6 +793,82 @@ class TestBedrockIngestDataOperator:
         assert response == self.INGESTION_JOB_ID
         assert mock_get_waiter.call_count == wait_for_completion
         assert self.operator.defer.call_count == deferrable
+
+    def _completed_job(self, *, failed: int, reasons: list[str] | None = None) -> dict:
+        job = {
+            "ingestionJobId": self.INGESTION_JOB_ID,
+            "status": "COMPLETE",
+            "statistics": {"numberOfDocumentsScanned": 6, "numberOfDocumentsFailed": failed},
+        }
+        return {"ingestionJob": job | ({"failureReasons": reasons} if reasons else {})}
+
+    def _finish_job(self, *, deferrable: bool) -> str:
+        """Run the operator up to its end, as after a wait in the task or after a deferral."""
+        self.operator.wait_for_completion = True
+        if deferrable:
+            event = {"status": "success", "ingestion_job_id": self.INGESTION_JOB_ID}
+            return self.operator.execute_complete({}, event)
+        with mock.patch.object(BedrockAgentHook, "get_waiter", autospec=True):
+            return self.operator.execute({})
+
+    @pytest.mark.parametrize("deferrable", [False, True])
+    @pytest.mark.parametrize("fail_on_document_failures", [False, True])
+    def test_no_failed_documents(self, fail_on_document_failures, deferrable, mock_conn, caplog):
+        self.operator.fail_on_document_failures = fail_on_document_failures
+
+        assert self._finish_job(deferrable=deferrable) == self.INGESTION_JOB_ID
+        assert "not all of its documents were ingested" not in caplog.text
+
+    @pytest.mark.parametrize("deferrable", [False, True])
+    def test_failed_documents_log_a_warning_by_default(self, deferrable, mock_conn, caplog):
+        mock_conn.get_ingestion_job.return_value = self._completed_job(
+            failed=5, reasons=["Metadata too large"]
+        )
+
+        assert self._finish_job(deferrable=deferrable) == self.INGESTION_JOB_ID
+
+        mock_conn.get_ingestion_job.assert_called_once_with(
+            knowledgeBaseId="knowledge_base_id",
+            dataSourceId="data_source_id",
+            ingestionJobId=self.INGESTION_JOB_ID,
+        )
+        assert "not all of its documents were ingested. Failed documents: 5 of 6 scanned" in caplog.text
+        assert "Metadata too large" in caplog.text
+
+    @pytest.mark.parametrize("deferrable", [False, True])
+    def test_failed_documents_fail_the_task_when_asked(self, deferrable, mock_conn):
+        self.operator.fail_on_document_failures = True
+        reasons = [f"reason {i}" for i in range(7)]
+        mock_conn.get_ingestion_job.return_value = self._completed_job(failed=5, reasons=reasons)
+
+        with pytest.raises(RuntimeError, match="Failed documents: 5 of 6 scanned") as exc:
+            self._finish_job(deferrable=deferrable)
+        assert "reason 4" in str(exc.value)
+        assert "reason 5" not in str(exc.value)
+
+    @pytest.mark.parametrize("deferrable", [False, True])
+    @pytest.mark.parametrize("fail_on_document_failures", [False, True])
+    def test_failure_reasons_without_failed_documents(
+        self, fail_on_document_failures, deferrable, mock_conn, caplog
+    ):
+        """Bedrock ignores a file with too much metadata, and does not count it as failed."""
+        self.operator.fail_on_document_failures = fail_on_document_failures
+        reason = "Ignored 1 files as the associated metadata was larger than service limit"
+        mock_conn.get_ingestion_job.return_value = self._completed_job(failed=0, reasons=[reason])
+
+        if fail_on_document_failures:
+            with pytest.raises(RuntimeError, match=f"Failed documents: 0 of 6 scanned.*{reason}"):
+                self._finish_job(deferrable=deferrable)
+        else:
+            assert self._finish_job(deferrable=deferrable) == self.INGESTION_JOB_ID
+            assert reason in caplog.text
+
+    def test_failed_documents_are_not_checked_without_waiting(self, mock_conn):
+        self.operator.fail_on_document_failures = True
+
+        self.operator.execute({})
+
+        mock_conn.get_ingestion_job.assert_not_called()
 
     def test_template_fields(self):
         validate_template_fields(self.operator)
