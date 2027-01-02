@@ -579,7 +579,7 @@ class AssetManager(LoggingMixin):
             if not (serdag := SerializedDagModel.get(dag_id=target_dag.dag_id, session=session)):
                 raise RuntimeError(f"Could not find serialized dag for dag_id={target_dag.dag_id}")
 
-            timetable = serdag.dag.timetable
+            timetable = serdag.timetable
             if TYPE_CHECKING:
                 assert isinstance(timetable, PartitionedAssetTimetable)
 

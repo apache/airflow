@@ -49,6 +49,7 @@ from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.taskinstance import TaskInstance
 from airflow.serialization.dag_dependency import DagDependency
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey as UKey
+from airflow.serialization.definitions.dag import decode_dag_timetable
 from airflow.serialization.definitions.deadline import DeadlineAlertFields
 from airflow.serialization.enums import Encoding
 from airflow.serialization.serialized_objects import DagSerialization
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
     from airflow.sdk.importers import DagSourceCode  # noqa: SDK001
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.serialized_objects import LazyDeserializedDAG
+    from airflow.timetables.base import Timetable
 
 
 log = logging.getLogger(__name__)
@@ -983,6 +985,14 @@ class SerializedDagModel(Base):
                 self.__data_cache = self._data
 
         return self.__data_cache
+
+    @property
+    def timetable(self) -> Timetable:
+        """Decode the timetable directly when the serialized Dag format supports it."""
+        data = self.data
+        if isinstance(data, dict) and data.get("__version") in (2, 3):
+            return decode_dag_timetable(data["dag"]["timetable"], self.dag_id)
+        return self.dag.timetable
 
     @property
     def dag(self) -> SerializedDAG:

@@ -111,6 +111,16 @@ class EdgeInfoType(TypedDict):
     label: str | None
 
 
+def decode_dag_timetable(encoded: dict[str, Any], dag_id: str) -> Timetable:
+    """Decode a Dag's timetable, preserving registration errors and adding Dag context to other failures."""
+    try:
+        return decode_timetable(encoded)
+    except TimetableNotRegistered:
+        raise
+    except Exception as err:
+        raise DeserializationError(dag_id) from err
+
+
 @attrs.define(eq=False, hash=False, slots=False)
 class SerializedDAG:
     """
@@ -179,13 +189,8 @@ class SerializedDAG:
     @property
     def timetable(self) -> Timetable:
         if (encoded := self._encoded_timetable) is not None:
-            try:
-                self._timetable = decode_timetable(encoded)
-                self._encoded_timetable = None
-            except TimetableNotRegistered:
-                raise
-            except Exception as err:
-                raise DeserializationError(self.dag_id) from err
+            self._timetable = decode_dag_timetable(encoded, self.dag_id)
+            self._encoded_timetable = None
         return self._timetable
 
     @timetable.setter
