@@ -36,7 +36,7 @@ from airflow.providers.common.compat.sdk import (
     BaseSensorOperator,
     conf,
 )
-from airflow.providers.google.cloud.hooks.cloud_composer import CloudComposerHook
+from airflow.providers.google.cloud.hooks.cloud_composer import CloudComposerHook, get_logical_date_filter
 from airflow.providers.google.cloud.triggers.cloud_composer import (
     CloudComposerDAGRunTrigger,
     CloudComposerExternalTaskTrigger,
@@ -89,6 +89,7 @@ class CloudComposerDAGRunSensor(BaseSensorOperator):
         "region",
         "environment_id",
         "composer_dag_id",
+        "composer_dag_run_id",
         "impersonation_chain",
         "gcp_conn_id",
     )
@@ -130,7 +131,7 @@ class CloudComposerDAGRunSensor(BaseSensorOperator):
         self.deferrable = deferrable
         self.poll_interval = poll_interval
 
-        if self.composer_dag_run_id and self.execution_range:
+        if self.composer_dag_run_id is not None and self.execution_range is not None:
             self.log.warning(
                 "The composer_dag_run_id parameter and execution_range parameter do not work together. This run will ignore execution_range parameter and count only specified composer_dag_run_id parameter."
             )
@@ -159,7 +160,7 @@ class CloudComposerDAGRunSensor(BaseSensorOperator):
         if datetime.now(end_date.tzinfo) < end_date:
             return False
 
-        dag_runs = self._pull_dag_runs()
+        dag_runs = self._pull_dag_runs(start_date=start_date, end_date=end_date)
 
         if len(dag_runs) == 0:
             self.log.info("Dag runs are empty. Sensor waits for dag runs...")
@@ -184,8 +185,8 @@ class CloudComposerDAGRunSensor(BaseSensorOperator):
 
         return allowed_states_status
 
-    def _pull_dag_runs(self) -> list[dict]:
-        """Pull the list of dag runs."""
+    def _pull_dag_runs(self, start_date: datetime, end_date: datetime) -> list[dict]:
+        """Pull the specified dag run, or the list of dag runs in the execution range."""
         try:
             environment = self.hook.get_environment(
                 project_id=self.project_id,
@@ -203,10 +204,22 @@ class CloudComposerDAGRunSensor(BaseSensorOperator):
             self.composer_dag_id,
             self.environment_id,
         )
+        if self.composer_dag_run_id:
+            dag_run = self.hook.get_dag_run(
+                composer_airflow_uri=composer_airflow_uri,
+                composer_dag_id=self.composer_dag_id,
+                composer_dag_run_id=self.composer_dag_run_id,
+                composer_airflow_version=self._composer_airflow_version,
+                timeout=self.timeout,
+            )
+            if dag_run:
+                return [dag_run]
+            # The API also returns 404 for an unknown Dag. Listing its runs fails in that case instead of waiting.
         dag_runs_response = self.hook.get_dag_runs(
             composer_airflow_uri=composer_airflow_uri,
             composer_dag_id=self.composer_dag_id,
             composer_airflow_version=self._composer_airflow_version,
+            query_parameters=get_logical_date_filter(start_date, end_date, self._composer_airflow_version),
             timeout=self.timeout,
         )
         dag_runs = dag_runs_response["dag_runs"]

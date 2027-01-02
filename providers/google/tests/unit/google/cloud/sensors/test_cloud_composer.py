@@ -18,10 +18,11 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest import mock
 
 import pytest
+from requests import HTTPError
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.google.cloud.sensors.cloud_composer import (
@@ -155,6 +156,9 @@ class TestCloudComposerDAGRunSensor:
         mock_hook.return_value.wait_command_execution_result.return_value = TEST_EXEC_RESULT(
             "success", "execution_date" if composer_airflow_version < 3 else "logical_date"
         )
+        mock_hook.return_value.get_dag_run.return_value = TEST_DAG_RUNS_RESULT(
+            "success", "execution_date" if composer_airflow_version < 3 else "logical_date", "dag_run_id"
+        )[0]
         mock_hook.return_value.get_dag_runs.return_value = TEST_GET_RESULT(
             "success", "execution_date" if composer_airflow_version < 3 else "logical_date"
         )
@@ -181,6 +185,9 @@ class TestCloudComposerDAGRunSensor:
         mock_hook.return_value.wait_command_execution_result.return_value = TEST_EXEC_RESULT(
             "running", "execution_date" if composer_airflow_version < 3 else "logical_date"
         )
+        mock_hook.return_value.get_dag_run.return_value = TEST_DAG_RUNS_RESULT(
+            "running", "execution_date" if composer_airflow_version < 3 else "logical_date", "dag_run_id"
+        )[0]
         mock_hook.return_value.get_dag_runs.return_value = TEST_GET_RESULT(
             "running", "execution_date" if composer_airflow_version < 3 else "logical_date"
         )
@@ -199,6 +206,65 @@ class TestCloudComposerDAGRunSensor:
         task._composer_airflow_version = composer_airflow_version
 
         assert not task.poke(context={"logical_date": datetime(2024, 5, 23, 0, 0, 0)})
+
+    @pytest.mark.parametrize(
+        ("composer_airflow_version", "date_key"), [(2, "execution_date"), (3, "logical_date")]
+    )
+    @mock.patch("airflow.providers.google.cloud.sensors.cloud_composer.CloudComposerHook", autospec=True)
+    def test_requests_only_dag_runs_in_execution_range(self, mock_hook, composer_airflow_version, date_key):
+        mock_hook.return_value.get_dag_runs.return_value = TEST_GET_RESULT("success", date_key)
+        task = CloudComposerDAGRunSensor(
+            task_id="task-id",
+            project_id=TEST_PROJECT_ID,
+            region=TEST_REGION,
+            environment_id=TEST_ENVIRONMENT_ID,
+            composer_dag_id="test_dag_id",
+            allowed_states=["success"],
+        )
+        task._composer_airflow_version = composer_airflow_version
+
+        assert task.poke(context={"logical_date": datetime(2024, 5, 23, tzinfo=UTC)})
+        assert mock_hook.return_value.get_dag_runs.call_args.kwargs["query_parameters"] == {
+            f"{date_key}_gte": "2024-05-22T00:00:00+00:00",
+            f"{date_key}_lte": "2024-05-23T00:00:00+00:00",
+        }
+
+    @pytest.mark.parametrize(("state", "expected_result"), [("success", True), ("running", False)])
+    @mock.patch("airflow.providers.google.cloud.sensors.cloud_composer.CloudComposerHook", autospec=True)
+    def test_composer_dag_run_id_requests_the_dag_run(self, mock_hook, state, expected_result):
+        mock_hook.return_value.get_dag_run.return_value = TEST_DAG_RUNS_RESULT(
+            state, "logical_date", "dag_run_id"
+        )[0]
+        task = CloudComposerDAGRunSensor(
+            task_id="task-id",
+            project_id=TEST_PROJECT_ID,
+            region=TEST_REGION,
+            environment_id=TEST_ENVIRONMENT_ID,
+            composer_dag_id="test_dag_id",
+            composer_dag_run_id=TEST_COMPOSER_DAG_RUN_ID,
+            allowed_states=["success"],
+        )
+        task._composer_airflow_version = 3
+
+        assert task.poke(context={"logical_date": datetime(2024, 5, 23)}) is expected_result
+        mock_hook.return_value.get_dag_runs.assert_not_called()
+
+    @mock.patch("airflow.providers.google.cloud.sensors.cloud_composer.CloudComposerHook", autospec=True)
+    def test_composer_dag_run_id_unknown_dag_fails(self, mock_hook):
+        mock_hook.return_value.get_dag_run.return_value = None
+        mock_hook.return_value.get_dag_runs.side_effect = HTTPError("404 Client Error")
+        task = CloudComposerDAGRunSensor(
+            task_id="task-id",
+            project_id=TEST_PROJECT_ID,
+            region=TEST_REGION,
+            environment_id=TEST_ENVIRONMENT_ID,
+            composer_dag_id="unknown_dag_id",
+            composer_dag_run_id=TEST_COMPOSER_DAG_RUN_ID,
+        )
+        task._composer_airflow_version = 3
+
+        with pytest.raises(HTTPError):
+            task.poke(context={"logical_date": datetime(2024, 5, 23)})
 
 
 class TestCloudComposerExternalTaskSensor:

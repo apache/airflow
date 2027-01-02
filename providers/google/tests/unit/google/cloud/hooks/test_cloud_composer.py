@@ -25,7 +25,9 @@ import pytest
 from aiohttp import ClientSession, ClientTimeout
 from google.api_core.gapic_v1.method import DEFAULT
 from google.cloud.orchestration.airflow.service_v1 import EnvironmentsAsyncClient
+from requests import Response
 
+from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.google.cloud.hooks.cloud_composer import CloudComposerAsyncHook, CloudComposerHook
 
 TEST_GCP_REGION = "global"
@@ -299,6 +301,11 @@ class TestCloudComposerHook:
             expected_path = f"/api/v1/dags/{TEST_COMPOSER_DAG_ID}/dagRuns"
 
         self.hook.get_credentials = mock.MagicMock()
+        mock_composer_airflow_api_request.return_value.status_code = 200
+        mock_composer_airflow_api_request.return_value.json.return_value = {
+            "dag_runs": [],
+            "total_entries": 0,
+        }
         self.hook.get_dag_runs(
             composer_airflow_uri=TEST_COMPOSER_AIRFLOW_URI,
             composer_dag_id=TEST_COMPOSER_DAG_ID,
@@ -310,6 +317,70 @@ class TestCloudComposerHook:
             method="GET",
             airflow_uri=TEST_COMPOSER_AIRFLOW_URI,
             path=expected_path,
+            timeout=TEST_TIMEOUT,
+        )
+
+    @pytest.mark.parametrize(("composer_airflow_version", "api_version"), [(2, "v1"), (3, "v2")])
+    @mock.patch(COMPOSER_STRING.format("CloudComposerHook.make_composer_airflow_api_request"), autospec=True)
+    def test_get_dag_runs_requests_all_pages(
+        self, mock_request, composer_airflow_version, api_version
+    ) -> None:
+        mock_request.side_effect = [
+            mock.MagicMock(
+                spec=Response,
+                status_code=200,
+                **{
+                    "json.return_value": {
+                        "dag_runs": [{"dag_run_id": "1"}, {"dag_run_id": "2"}],
+                        "total_entries": 3,
+                    }
+                },
+            ),
+            mock.MagicMock(
+                spec=Response,
+                status_code=200,
+                **{"json.return_value": {"dag_runs": [{"dag_run_id": "3"}], "total_entries": 3}},
+            ),
+        ]
+        query_parameters = {"test_key": "test_value"}
+        result = self.hook.get_dag_runs(
+            composer_airflow_uri=TEST_COMPOSER_AIRFLOW_URI,
+            composer_dag_id=TEST_COMPOSER_DAG_ID,
+            composer_airflow_version=composer_airflow_version,
+            query_parameters=query_parameters,
+            timeout=TEST_TIMEOUT,
+        )
+
+        assert [dag_run["dag_run_id"] for dag_run in result["dag_runs"]] == ["1", "2", "3"]
+        path = f"/api/{api_version}/dags/{TEST_COMPOSER_DAG_ID}/dagRuns?test_key=test_value"
+        assert [call.kwargs["path"] for call in mock_request.call_args_list] == [path, f"{path}&offset=2"]
+        assert query_parameters == {"test_key": "test_value"}
+
+    @pytest.mark.parametrize(("composer_airflow_version", "api_version"), [(2, "v1"), (3, "v2")])
+    @pytest.mark.parametrize(
+        ("status_code", "expected_result"), [(200, {"dag_run_id": "a/b+00:00"}), (404, None)]
+    )
+    @mock.patch(COMPOSER_STRING.format("CloudComposerHook.make_composer_airflow_api_request"), autospec=True)
+    def test_get_dag_run(
+        self, mock_request, status_code, expected_result, composer_airflow_version, api_version
+    ) -> None:
+        mock_request.return_value = mock.MagicMock(
+            spec=Response, status_code=status_code, **{"json.return_value": {"dag_run_id": "a/b+00:00"}}
+        )
+        result = self.hook.get_dag_run(
+            composer_airflow_uri=TEST_COMPOSER_AIRFLOW_URI,
+            composer_dag_id=TEST_COMPOSER_DAG_ID,
+            composer_dag_run_id="a/b+00:00",
+            composer_airflow_version=composer_airflow_version,
+            timeout=TEST_TIMEOUT,
+        )
+
+        assert result == expected_result
+        mock_request.assert_called_once_with(
+            self.hook,
+            method="GET",
+            airflow_uri=TEST_COMPOSER_AIRFLOW_URI,
+            path=f"/api/{api_version}/dags/{TEST_COMPOSER_DAG_ID}/dagRuns/a%2Fb%2B00%3A00",
             timeout=TEST_TIMEOUT,
         )
 
@@ -546,7 +617,7 @@ class TestCloudComposerAsyncHook:
         else:
             expected_path = f"/api/v1/dags/{TEST_COMPOSER_DAG_ID}/dagRuns"
             mock_sync_hook.return_value.get_airflow_rest_api_version = mock.MagicMock(return_value="v1")
-        mock_composer_airflow_api_request.return_value = ({}, 200)
+        mock_composer_airflow_api_request.return_value = ({"dag_runs": [], "total_entries": 0}, 200)
         await self.hook.get_dag_runs(
             composer_airflow_uri=TEST_COMPOSER_AIRFLOW_URI,
             composer_dag_id=TEST_COMPOSER_DAG_ID,
@@ -559,6 +630,79 @@ class TestCloudComposerAsyncHook:
             path=expected_path,
             timeout=TEST_TIMEOUT,
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("composer_airflow_version", "api_version"), [(2, "v1"), (3, "v2")])
+    @mock.patch(
+        COMPOSER_STRING.format("CloudComposerAsyncHook.make_composer_airflow_api_request"), autospec=True
+    )
+    async def test_get_dag_runs_requests_all_pages(
+        self, mock_request, composer_airflow_version, api_version
+    ) -> None:
+        mock_request.side_effect = [
+            ({"dag_runs": [{"dag_run_id": "1"}, {"dag_run_id": "2"}], "total_entries": 3}, 200),
+            ({"dag_runs": [{"dag_run_id": "3"}], "total_entries": 3}, 200),
+        ]
+        query_parameters = {"test_key": "test_value"}
+        result = await self.hook.get_dag_runs(
+            composer_airflow_uri=TEST_COMPOSER_AIRFLOW_URI,
+            composer_dag_id=TEST_COMPOSER_DAG_ID,
+            composer_airflow_version=composer_airflow_version,
+            query_parameters=query_parameters,
+            timeout=TEST_TIMEOUT,
+        )
+
+        assert [dag_run["dag_run_id"] for dag_run in result["dag_runs"]] == ["1", "2", "3"]
+        path = f"/api/{api_version}/dags/{TEST_COMPOSER_DAG_ID}/dagRuns?test_key=test_value"
+        assert [call.kwargs["path"] for call in mock_request.call_args_list] == [path, f"{path}&offset=2"]
+        assert query_parameters == {"test_key": "test_value"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("composer_airflow_version", "api_version"), [(2, "v1"), (3, "v2")])
+    @pytest.mark.parametrize(
+        ("status_code", "expected_result"), [(200, {"dag_run_id": "a/b+00:00"}), (404, None)]
+    )
+    @mock.patch(
+        COMPOSER_STRING.format("CloudComposerAsyncHook.make_composer_airflow_api_request"), autospec=True
+    )
+    async def test_get_dag_run(
+        self, mock_request, status_code, expected_result, composer_airflow_version, api_version
+    ) -> None:
+        mock_request.return_value = ({"dag_run_id": "a/b+00:00"}, status_code)
+        result = await self.hook.get_dag_run(
+            composer_airflow_uri=TEST_COMPOSER_AIRFLOW_URI,
+            composer_dag_id=TEST_COMPOSER_DAG_ID,
+            composer_dag_run_id="a/b+00:00",
+            composer_airflow_version=composer_airflow_version,
+            timeout=TEST_TIMEOUT,
+        )
+
+        assert result == expected_result
+        mock_request.assert_called_once_with(
+            self.hook,
+            method="GET",
+            airflow_uri=TEST_COMPOSER_AIRFLOW_URI,
+            path=f"/api/{api_version}/dags/{TEST_COMPOSER_DAG_ID}/dagRuns/a%2Fb%2B00%3A00",
+            timeout=TEST_TIMEOUT,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error_key", ["title", "detail"])
+    @pytest.mark.parametrize("method", ["get_dag_run", "get_dag_runs"])
+    @mock.patch(
+        COMPOSER_STRING.format("CloudComposerAsyncHook.make_composer_airflow_api_request"), autospec=True
+    )
+    async def test_get_dag_runs_error(self, mock_request, method, error_key) -> None:
+        mock_request.return_value = ({error_key: "Forbidden"}, 403)
+        run_id = {"composer_dag_run_id": "test_run_id"} if method == "get_dag_run" else {}
+
+        with pytest.raises(AirflowException, match="Forbidden"):
+            await getattr(self.hook, method)(
+                composer_airflow_uri=TEST_COMPOSER_AIRFLOW_URI,
+                composer_dag_id=TEST_COMPOSER_DAG_ID,
+                composer_airflow_version=3,
+                **run_id,
+            )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("composer_airflow_version", [2, 3])
