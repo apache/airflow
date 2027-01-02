@@ -1342,6 +1342,9 @@ class DagFileProcessorManager(LoggingMixin):
                     session=session,
                 )
             except Exception:
+                # A failed flush leaves the session unusable until it is rolled back. Without this, the
+                # commit in ``provide_session`` raises and stops the whole Dag processor.
+                session.rollback()
                 self.log.exception(
                     "Failed to persist parsing result for %s in bundle %s; "
                     "keeping previous persisted stats while throttling retries. "
