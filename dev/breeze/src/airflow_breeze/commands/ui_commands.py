@@ -21,8 +21,9 @@ import io
 import json
 import re
 import sys
+from html import escape
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, TextIO
 
 import click
 
@@ -34,6 +35,9 @@ from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 from airflow_breeze.utils.reproduce_ci import SKIP_LOCAL_REPRODUCTION
 from airflow_breeze.utils.run_utils import assert_prek_installed, run_compile_ui_assets
 from airflow_breeze.utils.shared_options import get_verbose
+
+if TYPE_CHECKING:
+    from git import Tree
 
 LOCALES_DIR = AIRFLOW_ROOT_PATH / "airflow-core" / "src" / "airflow" / "ui" / "public" / "i18n" / "locales"
 
@@ -760,6 +764,146 @@ def print_completeness_json(language: str | None, add_missing: bool, remove_unus
 @click.group(cls=BreezeGroup, name="ui", help="Tools for UI development and maintenance")
 def ui_group():
     pass
+
+
+class TranslationRow(NamedTuple):
+    key: str
+    english: str
+    translation: str
+
+
+def _load_translation_files(language: str, tree: Tree | None) -> dict[str, dict[str, str]]:
+    directory = LOCALES_DIR / language
+    if tree is None:
+        files = {path.name: path.read_bytes() for path in directory.glob("*.json")}
+    else:
+        try:
+            folder = tree / directory.relative_to(AIRFLOW_ROOT_PATH).as_posix()
+        except KeyError:
+            return {}
+        from git import Tree
+
+        if not isinstance(folder, Tree):
+            return {}
+        files = {blob.name: blob.data_stream.read() for blob in folder.blobs if blob.name.endswith(".json")}
+
+    result = {}
+    for filename, content in files.items():
+        try:
+            data = json.loads(content)
+        except ValueError as error:
+            raise click.ClickException(f"Cannot read {language}/{filename}: {error}") from error
+        if not isinstance(data, dict):
+            raise click.ClickException(f"Expected a JSON object in {language}/{filename}")
+        result[filename] = flatten_keys_to_values(data)
+    return result
+
+
+def _build_translation_diff(
+    language: str, from_ref: str, to_ref: str | None
+) -> dict[str, list[TranslationRow]]:
+    from git import GitCommandError, Repo
+
+    with Repo(AIRFLOW_ROOT_PATH) as repo:
+
+        def resolve_tree(ref: str) -> Tree:
+            try:
+                commit = repo.git.rev_parse("--verify", "--end-of-options", f"{ref}^{{commit}}")
+            except GitCommandError as error:
+                raise click.UsageError(f"Unknown Git reference: {ref}") from error
+            return repo.tree(commit)
+
+        before = _load_translation_files(language, resolve_tree(from_ref))
+        target = resolve_tree(to_ref) if to_ref is not None else None
+        after = _load_translation_files(language, target)
+        english = _load_translation_files("en", target)
+
+    if not after and not before:
+        raise click.UsageError(f"No translation files found for {language}")
+    report: dict[str, list[TranslationRow]] = {}
+    for filename in sorted(after):
+        previous = before.get(filename, {})
+        source = english.get(filename, {})
+        for key in sorted(after[filename], key=natural_sort_key):
+            value = after[filename][key]
+            if value == previous.get(key) or is_todo_value(value):
+                continue
+            original = source.get(key)
+            if original is None and (base := get_plural_base(key, PLURAL_SUFFIXES[language])):
+                original = source.get(base + "_other", source.get(base + "_one"))
+            if original is not None:
+                report.setdefault(filename, []).append(
+                    TranslationRow(f"{Path(filename).stem}.{key}", original, value)
+                )
+    return report
+
+
+def _escape_markdown_cell(value: str) -> str:
+    return re.sub(r"([\\|`*_\[\]~])", r"\\\1", escape(value, quote=False)).replace("\n", "<br>")
+
+
+@ui_group.command(name="translation-diff", help="Review added and modified translations alongside English.")
+@click.option(
+    "--language",
+    "-l",
+    required=True,
+    type=click.Choice(sorted(PLURAL_SUFFIXES.keys() - {"en"})),
+    help="Translation language.",
+)
+@click.option("--from-ref", default="main", show_default=True, help="Git reference to compare against.")
+@click.option("--to-ref", help="Git reference for translations and English. Defaults to the working tree.")
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(["table", "markdown", "json"]),
+    default="table",
+    show_default=True,
+    help="Report format.",
+)
+@click.option(
+    "--output",
+    type=click.File("w", encoding="utf-8"),
+    default="-",
+    help="Write the report to a file instead of stdout.",
+)
+@click.pass_context
+def translation_diff(
+    ctx: click.Context, language: str, from_ref: str, to_ref: str | None, output_format: str, output: TextIO
+):
+    from rich.console import Console
+    from rich.table import Table
+
+    ctx.meta[SKIP_LOCAL_REPRODUCTION] = True
+    report = _build_translation_diff(language, from_ref, to_ref)
+    if output_format == "json":
+        files = {name: [row._asdict() for row in rows] for name, rows in report.items()}
+        click.echo(
+            json.dumps({"language": language, "files": files}, indent=2, ensure_ascii=False), file=output
+        )
+        return
+    if not report:
+        click.echo("No added or modified translations.", file=output)
+        return
+    headers = ("Key", "English", f"Translation ({language})")
+    if output_format == "markdown":
+        for name, rows in report.items():
+            print(f"## `{name}`\n", file=output)
+            print("| " + " | ".join(headers) + " |", file=output)
+            print("| --- | --- | --- |", file=output)
+            for key, english, translation in rows:
+                escaped_key = key.replace("|", r"\|")
+                print(
+                    f"| `{escaped_key}` | {_escape_markdown_cell(english)} | {_escape_markdown_cell(translation)} |",
+                    file=output,
+                )
+            print(file=output)
+    else:
+        console = Console(file=output, markup=False, highlight=False, emoji=False)
+        for name, rows in report.items():
+            table = Table(*headers, title=name)
+            for row in rows:
+                table.add_row(*row)
+            console.print(table)
 
 
 @ui_group.command(

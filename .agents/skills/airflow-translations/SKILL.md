@@ -161,6 +161,24 @@ prek run --from-ref main --hook-stage pre-commit
 
 ---
 
+## Review added and modified translations
+
+After validation, generate a Markdown review for the target language and link it
+in your response. Replace `<locale>` with the language code.
+
+```bash
+mkdir -p files
+breeze ui translation-diff --language <locale> --format markdown --output files/<locale>-translation-review.md
+```
+
+Each changed file has a table of namespaced keys, English strings and translations.
+By default the comparison runs from `main` to the working tree. Use `--from-ref HEAD`
+for uncommitted changes only, or pass `--from-ref <base> --to-ref <target>` to compare
+two Git references. The English text comes from the same snapshot as the translations.
+Use `check-translation-completeness` for missing, unfinished or unused keys.
+
+---
+
 ## General Translation Rules
 
 The following rules apply globally. If the locale-specific guideline for a

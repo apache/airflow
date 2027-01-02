@@ -21,6 +21,7 @@ import re
 
 import pytest
 from click.testing import CliRunner
+from git import Repo
 
 from airflow_breeze.commands.ui_commands import (
     LocaleFiles,
@@ -34,6 +35,7 @@ from airflow_breeze.commands.ui_commands import (
     get_locale_files,
     get_plural_base,
     natural_sort_key,
+    translation_diff,
 )
 
 
@@ -758,3 +760,116 @@ class TestCheckTranslationCompletenessJson:
             assert "Some translations are not complete!" in result.output
         finally:
             ui_commands.LOCALES_DIR = original_locales_dir
+
+
+class TestTranslationDiff:
+    @pytest.fixture
+    def locales(self, tmp_path, monkeypatch):
+        root = tmp_path / "locales"
+        monkeypatch.setattr("airflow_breeze.commands.ui_commands.AIRFLOW_ROOT_PATH", tmp_path)
+        monkeypatch.setattr("airflow_breeze.commands.ui_commands.LOCALES_DIR", root)
+        with Repo.init(tmp_path, initial_branch="main") as repo:
+            root.mkdir()
+            _write_locale(root, "en", "common.json", {"same": "Old English", "group": {"edit": "Edit"}})
+            _write_locale(
+                root,
+                "pl",
+                "common.json",
+                {"same": "Bez zmian", "group": {"edit": "Stare"}, "removed": "Usunięte"},
+            )
+            repo.index.add(["locales"])
+            repo.index.commit("Initial translations")
+            repo.head.reference = repo.create_head("review")
+            _write_locale(
+                root,
+                "en",
+                "common.json",
+                {"same": "New English", "group": {"edit": "Change"}, "missing": "Missing", "todo": "Later"},
+            )
+            _write_locale(
+                root,
+                "pl",
+                "common.json",
+                {
+                    "same": "Bez zmian",
+                    "group": {"edit": "Zmień"},
+                    "todo": "TODO: translate: Later",
+                    "unused": "Extra",
+                },
+            )
+            _write_locale(root, "en", "tasks.json", {"count_one": "Task", "count_other": "{{count}} Tasks"})
+            _write_locale(root, "pl", "tasks.json", {"count_few": "{{count}} zadania"})
+            repo.index.add(["locales"])
+            repo.index.commit("Review translations")
+            yield root
+
+    def test_compare_commits(self, locales):
+        (locales / "en/common.json").write_text("{}")
+        (locales / "pl/common.json").unlink()
+        result = CliRunner().invoke(
+            translation_diff, ["-l", "pl", "--from-ref", "HEAD~1", "--to-ref", "review", "--format", "json"]
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output) == {
+            "language": "pl",
+            "files": {
+                "common.json": [{"key": "common.group.edit", "english": "Change", "translation": "Zmień"}],
+                "tasks.json": [
+                    {
+                        "key": "tasks.count_few",
+                        "english": "{{count}} Tasks",
+                        "translation": "{{count}} zadania",
+                    }
+                ],
+            },
+        }
+
+    def test_working_tree_markdown(self, locales):
+        _write_locale(locales, "en", "new.json", {"a|b": "<0>One | two</0>"})
+        _write_locale(locales, "pl", "new.json", {"a|b": "Raz\nDwa"})
+        output = locales / "review.md"
+        result = CliRunner().invoke(
+            translation_diff,
+            ["--language", "pl", "--from-ref", "HEAD", "--format", "markdown", "--output", str(output)],
+        )
+        assert result.exit_code == 0, result.output
+        assert result.output == ""
+        assert output.read_text().strip().splitlines() == [
+            "## `new.json`",
+            "",
+            "| Key | English | Translation (pl) |",
+            "| --- | --- | --- |",
+            r"| `new.a\|b` | &lt;0&gt;One \| two&lt;/0&gt; | Raz<br>Dwa |",
+        ]
+
+    def test_defaults(self, locales):
+        result = CliRunner().invoke(translation_diff, ["-l", "pl"])
+        assert result.exit_code == 0, result.output
+        assert "common.json" in result.output
+        assert "tasks.json" in result.output
+        assert "Zmień" in result.output
+
+    def test_no_changes(self, locales):
+        result = CliRunner().invoke(translation_diff, ["-l", "pl", "--from-ref", "HEAD"])
+        assert result.exit_code == 0
+        assert "No added or modified translations" in result.output
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (["-l", "ca"], "No translation files"),
+            (["-l", "pl", "--to-ref", "bad-ref"], "Unknown Git reference"),
+            (["-l", "pl", "--from-ref", "bad-ref"], "Unknown Git reference"),
+        ],
+    )
+    def test_invalid_input(self, locales, args, message):
+        result = CliRunner().invoke(translation_diff, args)
+        assert result.exit_code == 2
+        assert message in result.output
+
+    @pytest.mark.parametrize("data", ["{", "[]"])
+    def test_invalid_json(self, locales, data):
+        (locales / "pl/common.json").write_text(data)
+        result = CliRunner().invoke(translation_diff, ["-l", "pl"])
+        assert result.exit_code == 1
+        assert "pl/common.json" in result.output

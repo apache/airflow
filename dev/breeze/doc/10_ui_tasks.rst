@@ -90,6 +90,37 @@ Example usage:
      breeze ui check-translation-completeness --language de --json
 
 
+Review translation changes
+""""""""""""""""""""""""""
+
+Use ``breeze ui translation-diff`` to review added and modified translations for one language.
+Each table shows the namespaced key, English text and translation for one file.
+The default comparison is between local ``main`` and the working tree, including new files.
+Both text columns come from the working tree unless you specify ``--to-ref``, in which case
+both come from that revision. You can use branches, tags or commit hashes without checking them out.
+
+.. image:: ./images/output_ui_translation-diff.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ui_translation-diff.svg
+  :width: 100%
+  :alt: Breeze translation review options
+
+.. code-block:: bash
+
+     # Review Catalan translations in the terminal
+     breeze ui translation-diff --language ca
+
+     # Save only uncommitted translations for review
+     mkdir -p files
+     breeze ui translation-diff --language ca --from-ref HEAD --format markdown --output files/ca-review.md
+
+     # Compare the last two commits and print JSON to stdout
+     breeze ui translation-diff --language ca --from-ref HEAD~1 --to-ref HEAD --format json
+
+For plural forms without an exact English match, the report uses the English ``_other`` form
+or, if unavailable, ``_one``. The report skips removed entries, TODO placeholders and keys without
+an English counterpart. Use ``check-translation-completeness`` to find missing or unused keys.
+
+
 -----
 
 Next step: Follow the `Registry tasks <11_registry_tasks.rst>`__ instructions to learn about
