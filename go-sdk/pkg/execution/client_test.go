@@ -872,23 +872,29 @@ func TestEncodeJSONValueKeepsWholeFloatUnderKeyThatDependsOnGoVersion(t *testing
 	}
 
 	stringKeys := map[wholeFloatStringKey]any{"a": 5.0, "T-a": 5.0, "b": 5}
-	appendKeys := map[wholeFloatAppendKey]any{{"f"}: 5.0, {"i"}: 5}
 	written, err := json.Marshal(stringKeys)
 	require.NoError(t, err)
-	if string(written) != `{"T-a":5,"a":5,"b":5}` {
+	if string(written) == `{"T-a":5,"a":5,"b":5}` {
+		assert.Equal(t, map[string]any{"a": 5.0, "T-a": 5.0, "b": int64(5)}, decode(stringKeys))
+
+		// encoding/json does not call MarshalText here, so a method that panics must not be called.
+		assert.Equal(t, map[string]any{"": 5.0}, decode(map[wholeFloatStringKey]any{"": 5.0}))
+	} else {
 		assert.Equal(
 			t,
 			map[string]any{"T-a": 5.0, "T-T-a": 5.0, "T-b": int64(5)},
 			decode(stringKeys),
 		)
-		assert.Equal(t, map[string]any{"A-f": 5.0, "A-i": int64(5)}, decode(appendKeys))
-		return
 	}
-	assert.Equal(t, map[string]any{"a": 5.0, "T-a": 5.0, "b": int64(5)}, decode(stringKeys))
-	assert.Equal(t, map[string]any{"M-f": 5.0, "M-i": int64(5)}, decode(appendKeys))
 
-	// encoding/json does not call MarshalText here, so a method that panics must not be called.
-	assert.Equal(t, map[string]any{"": 5.0}, decode(map[wholeFloatStringKey]any{"": 5.0}))
+	appendKeys := map[wholeFloatAppendKey]any{{"f"}: 5.0, {"i"}: 5}
+	written, err = json.Marshal(appendKeys)
+	require.NoError(t, err)
+	prefix := "M-"
+	if string(written) == `{"A-f":5,"A-i":5}` {
+		prefix = "A-"
+	}
+	assert.Equal(t, map[string]any{prefix + "f": 5.0, prefix + "i": int64(5)}, decode(appendKeys))
 }
 
 type wholeFloatUntagged struct {
