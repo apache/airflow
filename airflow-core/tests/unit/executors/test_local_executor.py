@@ -27,6 +27,7 @@ from multiprocessing.queues import SimpleQueue as SimpleQueueType
 from pathlib import Path
 from unittest import mock
 
+import httpx2
 import pytest
 from kgb import spy_on
 from uuid6 import uuid7
@@ -148,6 +149,20 @@ def _hold_workload(workload, **kwargs):
 
 def _run_blocking_worker(**kwargs):
     with mock.patch.object(BaseExecutor, "run_workload", autospec=True, side_effect=_hold_workload):
+        _run_worker(**kwargs)
+
+
+def _fail_with_proxy_error_page(workload, **kwargs):
+    request = httpx2.Request("PATCH", "http://airflow.example.com/execution/task-instances/1/run")
+    raise httpx2.HTTPStatusError(
+        "Server error '502 Bad Gateway'", request=request, response=httpx2.Response(502, request=request)
+    )
+
+
+def _run_worker_behind_failing_proxy(**kwargs):
+    with mock.patch.object(
+        BaseExecutor, "run_workload", autospec=True, side_effect=_fail_with_proxy_error_page
+    ):
         _run_worker(**kwargs)
 
 
@@ -457,6 +472,33 @@ class TestLocalExecutor:
         assert not executor.running
         assert not executor._worker_tasks
         assert executor._unread_messages.value == 0
+
+    @pytest.mark.execution_timeout(30)
+    def test_workload_failing_with_error_that_cannot_be_unpickled_is_reported_failed(self, mocker):
+        ctx = multiprocessing.get_context("fork")
+        executor = LocalExecutor(parallelism=1)
+        mocker.patch.object(executor, "_spawn_workers_with_gc_freeze", autospec=True)
+        executor.start()
+        workload = _make_task_workload()
+        executor.queue_workload(workload, session=mock.create_autospec(Session, instance=True))
+        with mock.patch.object(executor, "_check_workers", autospec=True):
+            executor._process_workloads([workload])
+        proc = ctx.Process(
+            target=_run_worker_behind_failing_proxy,
+            kwargs={
+                "logger_name": executor.log.name,
+                "input": executor.activity_queue,
+                "output": executor.result_queue,
+                "unread_messages": executor._unread_messages,
+                "team_conf": executor.conf,
+            },
+        )
+        proc.start()
+        executor.workers = {proc.pid: proc}
+
+        executor.end()
+
+        assert executor.event_buffer == {executor.get_task_key(workload.ti): (State.FAILED, None)}
 
     @pytest.mark.parametrize("num_workloads", [1, 3])
     def test_process_workloads_drains_results_before_put(self, num_workloads):
