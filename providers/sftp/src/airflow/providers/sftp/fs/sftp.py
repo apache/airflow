@@ -54,7 +54,8 @@ def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -
         options["client_keys"] = [key_file]
 
     if private_key := extras.get("private_key"):
-        options["client_keys"] = [private_key]
+        bytes_private_key = str(private_key).encode("utf-8")
+        options["client_keys"] = [bytes_private_key]
         if passphrase := extras.get("private_key_passphrase"):
             options["passphrase"] = passphrase
 
