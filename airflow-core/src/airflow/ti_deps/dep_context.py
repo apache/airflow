@@ -119,6 +119,22 @@ class DepContext:
     )
     coordinate_resolvers: dict[Session, TaskCoordinateResolver] = attr.ib(factory=dict, repr=False)
     dynamic_dags: dict[int, bool] = attr.ib(factory=dict, repr=False)
+    dags_with_setup_tasks: dict[int, bool] = attr.ib(factory=dict, repr=False)
+
+    def has_setup_tasks(self, ti: TaskInstance) -> bool:
+        """
+        Whether the Dag of ``ti`` contains any setup task, memoized per Dag for the scheduling pass.
+
+        Finding the relevant setups of a task walks all its upstream and downstream relatives, which
+        is linear in the Dag size for each evaluated task instance. A Dag without setup tasks cannot
+        yield any, so the trigger-rule check can skip that walk.
+        """
+        dag = getattr(ti.task, "dag", None)
+        if dag is None:
+            return True
+        if id(dag) not in self.dags_with_setup_tasks:
+            self.dags_with_setup_tasks[id(dag)] = any(task.is_setup for task in dag.task_dict.values())
+        return self.dags_with_setup_tasks[id(dag)]
 
     def has_regions(self, ti: TaskInstance, *, session: Session) -> bool:
         from airflow.models.dynamic_region import DynamicRegion

@@ -773,7 +773,9 @@ class TriggerRuleDep(BaseTIDep):
 
         if not task.is_teardown:
             # a teardown cannot have any indirect setups
-            if relevant_setups := {t.task_id: t for t in task.get_upstreams_only_setups()}:
+            if dep_context.has_setup_tasks(ti) and (
+                relevant_setups := {t.task_id: t for t in task.get_upstreams_only_setups()}
+            ):
                 for status, changed in _evaluate_setup_constraint(relevant_setups=relevant_setups):
                     yield status
                     if not status.passed and changed:

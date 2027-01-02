@@ -38,6 +38,7 @@ from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import task, task_group
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 from airflow.task.trigger_rule import TriggerRule
 from airflow.ti_deps.dep_context import DepContext
 from airflow.ti_deps.deps.trigger_rule_dep import TriggerRuleDep, _UpstreamTIStates
@@ -2047,6 +2048,27 @@ class TestTriggerRuleDepSetupConstraint:
                 session=session,
             )
         )
+
+    @mock.patch.object(SerializedBaseOperator, "get_upstreams_only_setups", autospec=True, return_value=[])
+    def test_setup_lookup_skipped_when_dag_has_no_setup_tasks(self, mock_get_setups, dag_maker, session):
+        with dag_maker(session=session):
+
+            @task
+            def t1():
+                return 1
+
+            @task
+            def t2():
+                return 2
+
+            t1() >> t2()
+        dr = dag_maker.create_dagrun()
+
+        statuses = self.get_dep_statuses(dr, "t2", session=session)
+
+        mock_get_setups.assert_not_called()
+        assert len(statuses) == 1
+        assert statuses[0].reason.startswith("Task's trigger rule 'all_success' requires all upstream tasks")
 
     def test_setup_constraint_blocks_execution(self, dag_maker, session):
         with dag_maker(session=session):
