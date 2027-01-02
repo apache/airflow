@@ -151,8 +151,25 @@ Preserve all `{{variable}}` placeholders exactly. Attach Korean particles outsid
 ## Terminology and Casing
 
 - Keep `Dag` casing exactly as `Dag` (never `DAG`).
-- Reuse established Korean role terms from existing `ko` locale files (for example, `스케줄러`, `오퍼레이터`).
-- Prefer established `ko` glossary by key context (for example, `Dag 실행`, `커넥션`, `변수`), and keep stable technical tokens in English: `XCom`, `REST API`, `JSON`, `URL`, `ID`, `UTC`.
+- Reuse established Korean role terms from existing `ko` locale files (for example, `스케줄러`, `오퍼레이터`), except for the terms kept in English below.
+- Prefer established `ko` glossary by key context (for example, `Dag 실행`, `커넥션`, `변수`), and keep stable technical tokens in English: `XCom`, `Triggerer`, `Provider`, `REST API`, `JSON`, `URL`, `ID`, `UTC`.
+
+### Agreed Terms
+
+The Korean translation team [agreed on these terms](https://discourse.airflow-kr.org/t/airflow-ui/710). They take precedence over different wording in existing `ko` locale files.
+
+| English | Korean | Notes |
+| --- | --- | --- |
+| Clear (task, Dag run) | `초기화` | Resets the state so that it runs again; it does not delete the record |
+| Clear (filter) | `필터 초기화` | Returns the filters to their initial state |
+| Clear (stored data) | `삭제` | Removes the data, for example in `taskStateStore.clearAll` |
+| Clear (search text) | `지우기` | Empties the search box |
+| Duration (run, task, parsing) | `소요 시간` | How long it took; `기간` reads as a date range |
+| Duration (ISO 8601 value) | `기간` | A length of time, for example `P1D` |
+| Any (asset condition) | `하나 이상` | `모든` means All |
+| Scheduled Dags | `스케줄된 Dag` | Dags scheduled on an asset, for example; distinct from the task state `예약됨` (scheduled) |
+
+`Run After` is the earliest time a Dag run can start. It has no fixed translation; choose wording that fits the screen where it appears.
 
 ## Terminology Reference
 
@@ -162,4 +179,4 @@ The established Korean translations are defined in existing locale files. Before
 airflow-core/src/airflow/ui/public/i18n/locales/ko/
 ```
 
-Use the translations found in these files as the authoritative glossary. When translating a term, check how it has been translated elsewhere in the locale to maintain consistency. If a term has not been translated yet, refer to the English source in `en/` and apply the rules in this document. If an existing translation does not match the English source or its use in the UI, fix it instead of reusing it.
+Use the translations found in these files as the authoritative glossary for terms not covered under [Terminology and Casing](#terminology-and-casing). When translating a term, check how it has been translated elsewhere in the locale to maintain consistency. If a term has not been translated yet, refer to the English source in `en/` and apply the rules in this document. If an existing translation does not match the English source or its use in the UI, fix it instead of reusing it.
