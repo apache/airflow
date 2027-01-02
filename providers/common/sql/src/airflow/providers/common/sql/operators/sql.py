@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -52,6 +53,13 @@ def _convert_to_float_if_possible(s: str) -> float | str:
         return float(s)
     except (ValueError, TypeError):
         return s
+
+
+def _compute_max_over_min(cur, ref):
+    # A metric that changed sign has no finite ratio to its reference value.
+    if (cur > 0) != (ref > 0):
+        return math.inf
+    return max(abs(cur), abs(ref)) / min(abs(cur), abs(ref))
 
 
 def _parse_boolean(val: str) -> str | bool:
@@ -1486,8 +1494,9 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
         the two metrics. Assuming cur is the metric of today and ref is
         the metric to today - days_back. Default: 'max_over_min'
 
-        * ``max_over_min``: computes max(cur, ref) / min(cur, ref)
-        * ``relative_diff``: computes abs(cur-ref) / ref
+        * ``max_over_min``: computes max(abs(cur), abs(ref)) / min(abs(cur), abs(ref)),
+          and fails the check when cur and ref have opposite signs
+        * ``relative_diff``: computes abs(cur-ref) / abs(ref)
 
     :param ignore_zero: whether we should ignore zero metrics
     :param metrics_thresholds: a dictionary of ratios indexed by metrics
@@ -1503,13 +1512,13 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
     ui_color = "#fff7e6"
 
     ratio_formulas = {
-        "max_over_min": lambda cur, ref: max(cur, ref) / min(cur, ref),
-        "relative_diff": lambda cur, ref: abs(cur - ref) / ref,
+        "max_over_min": _compute_max_over_min,
+        "relative_diff": lambda cur, ref: abs(cur - ref) / abs(ref),
     }
 
     ratio_formula_expressions = {
-        "max_over_min": "max({current}, {past}) / min({current}, {past})",
-        "relative_diff": "abs({current} - {past}) / {past}",
+        "max_over_min": "max(abs({current}), abs({past})) / min(abs({current}), abs({past}))",
+        "relative_diff": "abs({current} - {past}) / abs({past})",
     }
 
     def __init__(
@@ -1662,6 +1671,12 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
 
         self.log.info("All tests have passed")
 
+    def _interval_check_description(self, details: dict[str, Any]) -> str:
+        description = "Ratio of current metric to historical baseline must be below the threshold"
+        if self.ratio_formula == "max_over_min" and details["ratio"] == math.inf:
+            description += ". The current and past metrics have opposite signs, so max_over_min treats the ratio as infinite"
+        return description
+
     @staticmethod
     def _get_actual_ratio(details: dict[str, Any]) -> str:
         if details["ratio"] is not None:
@@ -1684,7 +1699,7 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
                         current=details["current_metric"], past=details["past_metric"]
                     ),
                     actual=self._get_actual_ratio(details),
-                    description="Ratio of current metric to historical baseline must be below the threshold",
+                    description=self._interval_check_description(details),
                     params={
                         "threshold": details["threshold"],
                         "days_back": self.days_back,
