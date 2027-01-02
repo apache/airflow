@@ -1326,6 +1326,7 @@ class BigQueryCreateTableOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context) -> None:
         bq_hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             location=self.location,
             impersonation_chain=self.impersonation_chain,
@@ -1475,6 +1476,7 @@ class BigQueryDeleteDatasetOperator(GoogleCloudBaseOperator):
         self.log.info("Dataset id: %s Project id: %s", self.dataset_id, self.project_id)
 
         bq_hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             impersonation_chain=self.impersonation_chain,
         )
@@ -1568,6 +1570,7 @@ class BigQueryCreateEmptyDatasetOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context) -> None:
         bq_hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             location=self.location,
             impersonation_chain=self.impersonation_chain,
@@ -1656,6 +1659,7 @@ class BigQueryGetDatasetOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context):
         bq_hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             impersonation_chain=self.impersonation_chain,
         )
@@ -1722,6 +1726,7 @@ class BigQueryGetDatasetTablesOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context):
         bq_hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             impersonation_chain=self.impersonation_chain,
         )
@@ -1800,6 +1805,7 @@ class BigQueryUpdateTableOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context):
         bq_hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             impersonation_chain=self.impersonation_chain,
         )
@@ -1904,6 +1910,7 @@ class BigQueryUpdateDatasetOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context):
         bq_hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             impersonation_chain=self.impersonation_chain,
         )
@@ -1980,6 +1987,7 @@ class BigQueryDeleteTableOperator(GoogleCloudBaseOperator):
         self.log.info("Deleting: %s", self.deletion_dataset_table)
         # Save hook as attribute for further use by OpenLineage
         self.hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             location=self.location,
             impersonation_chain=self.impersonation_chain,
@@ -2079,6 +2087,7 @@ class BigQueryUpsertTableOperator(GoogleCloudBaseOperator):
     def execute(self, context: Context) -> None:
         self.log.info("Upserting Dataset: %s with table_resource: %s", self.dataset_id, self.table_resource)
         hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             location=self.location,
             impersonation_chain=self.impersonation_chain,
@@ -2208,6 +2217,7 @@ class BigQueryUpdateTableSchemaOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context):
         bq_hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id, impersonation_chain=self.impersonation_chain, location=self.location
         )
 
@@ -2839,6 +2849,7 @@ class BigQueryCreateRoutineOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context) -> dict[str, Any]:
         hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             location=self.location,
             impersonation_chain=self.impersonation_chain,
@@ -2931,6 +2942,7 @@ class BigQueryUpdateRoutineOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context) -> dict[str, Any]:
         hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             location=self.location,
             impersonation_chain=self.impersonation_chain,
@@ -3010,6 +3022,7 @@ class BigQueryDeleteRoutineOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context) -> None:
         hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             location=self.location,
             impersonation_chain=self.impersonation_chain,
@@ -3082,6 +3095,7 @@ class BigQueryGetRoutineOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context) -> dict[str, Any]:
         hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             location=self.location,
             impersonation_chain=self.impersonation_chain,
@@ -3160,6 +3174,7 @@ class BigQueryListRoutinesOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context) -> list[dict[str, Any]]:
         hook = BigQueryHook(
+            use_legacy_sql=False,
             gcp_conn_id=self.gcp_conn_id,
             location=self.location,
             impersonation_chain=self.impersonation_chain,
