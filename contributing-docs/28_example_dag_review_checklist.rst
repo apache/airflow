@@ -121,8 +121,9 @@ same turbine readings. Some of them are steps of the walk-through, read in the o
 
 - [ ] ``doc_md`` starts with a ``###`` title and a list of ``Problem``, ``Level`` and ``Concept``.
   A walk-through step also has a ``Walk-through`` line with its step number.
-- [ ] Tags are lowercase: ``example``, one level (``basic`` or ``scenario``), one storyline
-  (``readings-pipeline`` or ``city-reporting``) and the features it shows. Only walk-through
+- [ ] Tags are lowercase: ``example``, one level (``basic`` or ``scenario``) and at least one
+  feature tag. If the example belongs to a storyline, add one storyline tag
+  (``readings-pipeline`` or ``city-reporting``). Standalone examples omit it. Only walk-through
   steps add ``tutorial``.
 - [ ] A new feature tag is added to ``TAILWIND_FEATURE_TAGS``, and a new walk-through step's
   ``dag_id`` to ``WALKTHROUGH_DAG_IDS``, in ``airflow-core/tests/unit/always/test_example_dags.py``

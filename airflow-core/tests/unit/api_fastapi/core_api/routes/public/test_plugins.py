@@ -56,6 +56,7 @@ class TestGetPlugins:
                     "hitl_review",
                     "hive",
                     "kafka_event_producer",
+                    "maintenance_timetable_plugin",
                     "plugin-a",
                     "plugin-b",
                     "plugin-c",
