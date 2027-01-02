@@ -62,4 +62,13 @@ describe("TriggerStatusBadge", () => {
 
     expect(await screen.findByText("triggers.statusHint.paused")).toBeInTheDocument();
   });
+
+  it("explains on hover that a paused watcher's trigger can keep running for other watchers", async () => {
+    render(<TriggerStatusBadge isWatcherStatus status="paused" />, { wrapper: Wrapper });
+
+    fireEvent.pointerEnter(screen.getByTestId("trigger-status-badge"), { pointerType: "mouse" });
+
+    expect(await screen.findByText("triggers.statusHint.watcherPaused")).toBeInTheDocument();
+    expect(screen.queryByText("triggers.statusHint.paused")).not.toBeInTheDocument();
+  });
 });

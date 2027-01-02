@@ -239,7 +239,8 @@ export const DataTable = <TData extends RowData>({
     enableMultiSort,
     features: dataTableFeatures,
     getRowCanExpand: () => renderSubComponent !== undefined,
-    getRowId,
+    // The loading skeleton's rows have none of the fields an id comes from.
+    getRowId: isLoading ? undefined : getRowId,
     manualPagination: true,
     manualSorting: true,
     onColumnVisibilityChange: setColumnVisibility,
