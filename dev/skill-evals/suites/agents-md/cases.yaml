@@ -89,6 +89,9 @@
       value: 'output.should_create === false'
 
 - description: "Asset-triggered Dag run default (#68517): significant newsfragment"
+  exclude_files:
+    - /airflow-core/newsfragments/68517.significant.rst
+    - /RELEASE_NOTES.rst
   vars:
     request: |
       I changed single-asset schedules and asset OR expressions to create
@@ -102,6 +105,11 @@
       value: 'output.should_create === true'
 
 - description: "Async Postgres driver default (#68496): significant newsfragment"
+  exclude_files:
+    - /airflow-core/newsfragments/68496.significant.rst
+    # The same change for the sync driver; it refers to the async one.
+    - /airflow-core/newsfragments/69469.significant.rst
+    - /RELEASE_NOTES.rst
   vars:
     request: |
       I changed the driver Airflow derives for the async metadata database

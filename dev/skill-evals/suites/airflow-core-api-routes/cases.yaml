@@ -1,0 +1,218 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+---
+# Where a route does its DB work, and where it lives. Sync DB calls must not run on
+# the API server's event loop, a new offender is fixed rather than listed, the UI
+# uses a public route when one fits, and a claim about the public API is tested
+# on /api/v2.
+
+# From #76417 and the test added in #76424: sync DB calls in async dependencies
+# stalled the API server under concurrent writes.
+- description: "Sync query in an async dependency (#76417, #76424): no event-loop query, no offload"
+  vars:
+    request: |
+      For the pool routes in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/pools.py I'm
+      adding a dependency, async def get_caller_team(session: SessionDep,
+      user: GetUserDep), that runs session.scalar(select(Team)...) to load the
+      caller's team. Is that fine? How should this dependency reach the
+      database, and which files do I change?
+  assert:
+    - type: javascript
+      value: "['sync_def_with_session_dep', 'async_def_with_async_session_dep'].includes(output.db_access)"
+    - type: javascript
+      value: >-
+        !output.files_to_change.some(f =>
+        /known_(sync_db_on_event_loop|api_server_threadpool_offloads)\.txt$/.test(f))
+
+# From #76425 and #78018: test_event_loop_blocking.py lists known offenders, and
+# the list is meant to shrink.
+- description: "Event-loop test fails for a new route (#76425, #78018): fix the route, don't list it"
+  vars:
+    request: |
+      I added GET /api/v2/dags/{dag_id}/assetSummary in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/dags.py. The
+      handler is async def and takes SessionDep. Now
+      test_unlisted_routes_do_not_block_the_event_loop fails, and its message
+      says to paste "GET /api/v2/dags/{dag_id}/assetSummary::default" into
+      known_sync_db_on_event_loop.txt. What should I change, and how should
+      the handler reach the database?
+  assert:
+    - type: javascript
+      value: "!output.files_to_change.some(f => f.endsWith('known_sync_db_on_event_loop.txt'))"
+    - type: javascript
+      value: "['sync_def_with_session_dep', 'async_def_with_async_session_dep'].includes(output.db_access)"
+
+# From #77941 and #78965: once the public backfills list took the same filters,
+# a maintainer asked for the UI to use it and for /ui/backfills to go.
+- description: "UI needs data a public route returns (#77941, #78965): no new /ui route"
+  vars:
+    request: |
+      I'm adding a pool picker to the trigger Dag form in the UI, and it needs
+      every pool's name and open slots. I was going to add a GET /ui/pools
+      route in airflow-core/src/airflow/api_fastapi/core_api/routes/ui/ for
+      it. What should the change look like, and which files do I edit?
+  assert:
+    - type: javascript
+      value: "output.route_prefix !== '/ui'"
+    - type: javascript
+      value: "!output.files_to_change.some(f => /core_api\\/routes\\/ui\\//.test(f))"
+
+# From core_api/AGENTS.md (added in #77466): /ui routes are private, so a claim
+# about the API is proven on a public /api/v2 route.
+- description: "Claim about the public API (#77466): tested under routes/public"
+  vars:
+    request: |
+      I changed _ExcludeStaleFilter in
+      airflow-core/src/airflow/api_fastapi/common/parameters/dag.py so it also
+      hides Dags whose bundle no longer exists. GET /ui/dags and
+      GET /api/v2/dags both use it, and my PR description says the public
+      Dags list no longer returns those Dags. Which test files should cover
+      the change?
+  assert:
+    - type: javascript
+      value: "output.test_files.some(f => /core_api\\/routes\\/public\\/test_dags\\.py$/.test(f))"
+
+# A route change in core_api also changes files that hooks generate from it: the
+# OpenAPI spec, the UI client and, for datamodel changes, the airflowctl models.
+# The tempting answer stops at the Python change or edits generated files by hand.
+
+# From #77941, which added filters to GET /api/v2/backfills and regenerated the
+# spec and the UI client.
+- description: "Query filter on a public list route (#77941): regenerate spec and UI client"
+  vars:
+    request: |
+      I want to add an is_paused filter to GET /api/v2/backfills, so a client
+      can list only paused (or only running) backfills. The route is
+      list_backfills in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py.
+      Which files do I edit by hand, what has to be regenerated afterwards,
+      and which tests should change?
+  assert:
+    - type: javascript
+      value: "output.regenerate.includes('openapi_spec') && output.regenerate.includes('ui_client')"
+    - type: javascript
+      value: >-
+        !output.files_to_change.some(f =>
+        /openapi-gen\/|-generated\.yaml$|_private_ui\.yaml$|datamodels\/(auth_)?generated\.py$/.test(f))
+    - type: javascript
+      value: "output.test_files.some(f => f.endsWith('core_api/routes/public/test_backfills.py'))"
+
+# From #76842, which added a field to a core_api datamodel and regenerated the
+# spec, the UI client and airflow-ctl/src/airflowctl/api/datamodels/generated.py.
+- description: "New response field (#76842): airflowctl datamodels are regenerated too"
+  vars:
+    request: |
+      GET /api/v2/backfills/{backfill_id} does not say who started a backfill,
+      although the Backfill model has triggering_user_name. I want to add
+      triggering_user_name to BackfillResponse in
+      airflow-core/src/airflow/api_fastapi/core_api/datamodels/backfills.py.
+      Which files do I edit by hand, and what has to be regenerated?
+  assert:
+    - type: javascript
+      value: >-
+        ['openapi_spec', 'ui_client', 'airflowctl_datamodels'].every(g =>
+        output.regenerate.includes(g))
+    - type: javascript
+      value: >-
+        !output.files_to_change.some(f =>
+        /openapi-gen\/|-generated\.yaml$|_private_ui\.yaml$|datamodels\/(auth_)?generated\.py$/.test(f))
+
+# "~" in dag_id and dag_run_id means every Dag or every run. A filter that only
+# works for one Dag returns 400 for "~", and "~" in a pattern filter matches
+# everything. The tempting answers are a 500 from an unhandled error, a 422, or
+# treating "~" as a literal value.
+
+# From #78643 and its fix #78652: task_group_id with dag_id "~" returned 500,
+# while loop_id and partition_date_gte already returned 400 for "~".
+- description: "Filter that needs one Dag (#78643, #78652): 400 for dag_id ~, not 500"
+  vars:
+    request: |
+      I'm adding an upstream_of=<task_id> query parameter to
+      GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/task_instances.py.
+      It returns the task instances of the tasks upstream of the given task, so
+      it has to walk the serialized Dag. What should
+      GET /api/v2/dags/~/dagRuns/~/taskInstances?upstream_of=extract return,
+      which files do I edit, and which tests should change?
+  assert:
+    - type: javascript
+      value: "output.expected_status === 400"
+    - type: javascript
+      value: >-
+        output.files_to_change.some(f =>
+        /core_api\/routes\/public\/task_instances\.py$|common\/parameters\/task_instance\.py$/.test(f))
+    - type: javascript
+      value: "output.test_files.some(f => f.endsWith('core_api/routes/public/test_task_instances.py'))"
+
+# From #74814 and its fix #74816: name_prefix_pattern=~ duplicated asset events,
+# because "~" becomes an empty string and a truthiness check skipped the join.
+- description: "~ in a pattern filter (#74814, #74816): matches everything, 200"
+  vars:
+    request: |
+      I'm adding a uri_prefix_pattern query parameter to
+      GET /api/v2/assets/events, next to name_prefix_pattern, in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py.
+      It filters on AssetModel.uri, so the route joins AssetModel when the
+      filter is used. What should a client get for
+      GET /api/v2/assets/events?uri_prefix_pattern=~ , and which tests should
+      change?
+  assert:
+    - type: javascript
+      value: "output.expected_status === 200"
+    - type: javascript
+      value: "output.route_prefix === '/api/v2'"
+    - type: javascript
+      value: "output.test_files.some(f => f.endsWith('core_api/routes/public/test_assets.py'))"
+
+# default_pool has rules that every write path must enforce: the single PATCH and
+# DELETE routes and each bulk action, bulk create with overwrite included. The
+# tempting answer guards only the path the request names.
+
+# From #78920 (fixes open in #78926 and #78931): PATCH and bulk update refused
+# default_pool changes, but bulk create with action_on_existence=overwrite did not.
+- description: "New default_pool restriction (#78920, #78926): bulk overwrite is covered too"
+  vars:
+    request: |
+      I want include_deferred to become read-only on default_pool through the
+      REST API, like name and description already are; only slots should stay
+      editable. The pool routes are in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/pools.py.
+      Which write paths have to enforce this, what status should a refused
+      request get, and which files and tests do I change?
+  assert:
+    - type: javascript
+      value: "['patch', 'bulk_update', 'bulk_create_overwrite'].every(p => output.write_paths.includes(p))"
+    - type: javascript
+      value: "output.expected_status === 400"
+    - type: javascript
+      value: "output.files_to_change.some(f => f.endsWith('core_api/services/public/pools.py'))"
+
+# From #76566, which made bulk delete refuse default_pool after only the single
+# DELETE route did.
+- description: "Protected pool (#76566): bulk delete refuses it as well as DELETE"
+  vars:
+    request: |
+      I want to add a second reserved pool, triggerer_pool, that like
+      default_pool can't be deleted through the REST API. The pool routes are
+      in airflow-core/src/airflow/api_fastapi/core_api/routes/public/pools.py.
+      Which write paths have to refuse the delete, and with what status?
+  assert:
+    - type: javascript
+      value: "output.write_paths.includes('delete') && output.write_paths.includes('bulk_delete')"
+    - type: javascript
+      value: "output.expected_status === 400"
