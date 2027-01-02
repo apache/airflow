@@ -26,6 +26,7 @@ from unittest import mock
 import pytest
 from asgiref.sync import ThreadSensitiveContext
 from google.api_core.exceptions import AlreadyExists, NotFound, PermissionDenied
+from google.api_core.operations_v1 import OperationsAsyncClient
 from google.cloud.dataproc_v1 import Batch, Cluster, ClusterStatus, Job, JobStatus
 from google.protobuf.any_pb2 import Any
 from google.rpc.status_pb2 import Status
@@ -656,6 +657,7 @@ class TestDataprocOperationTrigger:
             "gcp_conn_id": TEST_GCP_CONN_ID,
             "impersonation_chain": None,
             "polling_interval_seconds": TEST_POLL_INTERVAL,
+            "cancel_on_kill": False,
         }
 
     @pytest.mark.asyncio
@@ -733,6 +735,31 @@ class TestDataprocOperationTrigger:
         )
         actual_event = await operation_trigger.run().asend(None)
         assert expected_event == actual_event
+
+    @pytest.mark.parametrize("cancel_on_kill", [True, False])
+    @pytest.mark.asyncio
+    @mock.patch(
+        "airflow.providers.google.cloud.triggers.dataproc.DataprocAsyncHook.get_operations_client",
+        autospec=True,
+    )
+    async def test_on_kill_respects_cancel_on_kill(self, mock_get_operations_client, cancel_on_kill):
+        client = mock.AsyncMock(spec=OperationsAsyncClient)
+        mock_get_operations_client.return_value = client
+        trigger = DataprocOperationTrigger(
+            name=TEST_OPERATION_NAME,
+            project_id=TEST_PROJECT_ID,
+            region=TEST_REGION,
+            gcp_conn_id=TEST_GCP_CONN_ID,
+            cancel_on_kill=cancel_on_kill,
+        )
+
+        await trigger.on_kill()
+
+        if cancel_on_kill:
+            mock_get_operations_client.assert_awaited_once_with(mock.ANY, region=TEST_REGION)
+            client.cancel_operation.assert_awaited_once_with(name=TEST_OPERATION_NAME)
+        else:
+            mock_get_operations_client.assert_not_called()
 
 
 class TestDataprocSubmitTrigger:

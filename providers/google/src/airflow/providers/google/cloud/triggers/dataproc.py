@@ -788,10 +788,17 @@ class DataprocOperationTrigger(DataprocBaseTrigger):
     Trigger that periodically polls information on a long running operation from Dataproc API to verify status.
 
     Implementation leverages asynchronous transport.
+
+    :param name: The name of the operation to poll.
+    :param operation_type: The type of the operation, which decides the shape of the emitted event.
+    :param cancel_on_kill: Whether to cancel the operation when the user marks the deferred task
+        failed or succeeded, or clears it (Airflow 3.3+).
     """
 
-    def __init__(self, name: str, operation_type: str | None = None, **kwargs: Any):
-        super().__init__(**kwargs)
+    def __init__(
+        self, name: str, operation_type: str | None = None, cancel_on_kill: bool = False, **kwargs: Any
+    ):
+        super().__init__(cancel_on_kill=cancel_on_kill, **kwargs)
         self.name = name
         self.operation_type = operation_type
 
@@ -806,8 +813,18 @@ class DataprocOperationTrigger(DataprocBaseTrigger):
                 "gcp_conn_id": self.gcp_conn_id,
                 "impersonation_chain": self.impersonation_chain,
                 "polling_interval_seconds": self.polling_interval_seconds,
+                "cancel_on_kill": self.cancel_on_kill,
             },
         )
+
+    async def on_kill(self) -> None:
+        """Cancel the operation when the task is killed by a user action."""
+        if not self.cancel_on_kill:
+            return
+        self.log.info("Cancelling Dataproc operation: %s.", self.name)
+        client = await self.get_async_hook().get_operations_client(region=self.region)
+        await client.cancel_operation(name=self.name)
+        self.log.info("Requested cancellation of Dataproc operation: %s.", self.name)
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         hook = self.get_async_hook()
