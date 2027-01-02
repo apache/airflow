@@ -25,7 +25,7 @@ from uuid import uuid4
 
 import pendulum
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from airflow._shared.timezones import timezone
@@ -37,6 +37,7 @@ from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun, DagRunNote
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import (
     TaskInstance,
     TaskInstanceNote,
@@ -1031,6 +1032,45 @@ class TestGetGridDataEndpoint:
         # Optional None fields are excluded from response due to response_model_exclude_none=True
         assert "is_mapped" not in t4
         assert "children" not in t4
+
+    def test_structure_reuses_cached_dag_versions_across_requests(self, test_client, monkeypatch):
+        deserialized_versions = []
+        dag_property = SerializedDagModel.dag
+
+        def _counting_dag(serdag):
+            deserialized_versions.append(serdag.dag_version_id)
+            return dag_property.fget(serdag)
+
+        monkeypatch.setattr(SerializedDagModel, "dag", property(_counting_dag))
+
+        first = test_client.get(f"/grid/structure/{DAG_ID_3}")
+        deserialized_by_first_request = len(deserialized_versions)
+        second = test_client.get(f"/grid/structure/{DAG_ID_3}")
+
+        assert first.status_code == second.status_code == 200
+        assert second.json() == first.json()
+        assert len(set(deserialized_versions)) == deserialized_by_first_request > 1
+        assert len(deserialized_versions) == deserialized_by_first_request
+
+    def test_structure_uses_highest_version_number_as_latest(self, session, dag_maker, test_client):
+        dag_id = "test_structure_latest_version"
+        for task_id in ("old_task", "new_task"):
+            with dag_maker(dag_id=dag_id, serialized=True, session=session):
+                EmptyOperator(task_id=task_id)
+        old_version_id = session.scalar(
+            select(DagVersion.id).where(DagVersion.dag_id == dag_id, DagVersion.version_number == 1)
+        )
+        session.execute(
+            update(SerializedDagModel)
+            .where(SerializedDagModel.dag_version_id == old_version_id)
+            .values(created_at=timezone.utcnow() + timedelta(days=1))
+        )
+        session.commit()
+
+        response = test_client.get(f"/grid/structure/{dag_id}")
+
+        assert response.status_code == 200
+        assert [node["id"] for node in response.json()] == ["new_task"]
 
     def test_task_converted_to_task_group_doesnt_crash(self, session, dag_maker, test_client):
         """Test that converting a Task to a TaskGroup with same name doesn't crash grid view.
