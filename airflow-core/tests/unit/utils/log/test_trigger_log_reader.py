@@ -48,6 +48,7 @@ from airflow.utils.log.trigger_log_reader import (
 )
 
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.markers import skip_if_not_installed
 
 TRY_LOG = "dag_id=d/run_id=r/task_id=t/attempt=2.log"
 
@@ -984,6 +985,61 @@ def test_after_a_remote_read_fails_older_jobs_are_read_only_locally(
         "Could not read remote logs: connect timeout",
         trigger_log_reader._REMOTE_NOT_READ_AFTER_FAILURE,
         f"{_dir(8)}/trigger.log",
+    ]
+
+
+def _get_s3_io_refused_to_list(base_log_folder):
+    from airflow.providers.amazon.aws.hooks.s3 import S3Hook
+    from airflow.providers.amazon.aws.log.s3_task_handler import S3RemoteLogIO
+
+    remote_io = S3RemoteLogIO(remote_base="s3://b", base_log_folder=base_log_folder, delete_local_copy=False)
+    remote_io.hook = mock.Mock(spec=S3Hook)
+    remote_io.hook.parse_s3_url.side_effect = S3Hook.parse_s3_url
+    remote_io.hook.list_keys.side_effect = PermissionError("denied")
+    return remote_io, remote_io.hook.list_keys
+
+
+def _get_gcs_io_refused_to_list(base_log_folder):
+    from google.cloud.storage import Client
+
+    from airflow.providers.google.cloud.log.gcs_task_handler import GCSRemoteLogIO
+
+    remote_io = GCSRemoteLogIO(remote_base="gs://b", base_log_folder=base_log_folder, delete_local_copy=False)
+    remote_io.client = mock.Mock(spec=Client)
+    remote_io.client.list_blobs.side_effect = PermissionError("denied")
+    return remote_io, remote_io.client.list_blobs
+
+
+@pytest.mark.parametrize(
+    ("get_io_refused_to_list", "scheme"),
+    [
+        pytest.param(
+            _get_s3_io_refused_to_list,
+            "s3",
+            marks=skip_if_not_installed("airflow.providers.amazon"),
+            id="s3",
+        ),
+        pytest.param(
+            _get_gcs_io_refused_to_list,
+            "gs",
+            marks=skip_if_not_installed("airflow.providers.google"),
+            id="gcs",
+        ),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
+def test_a_listing_the_store_refuses_is_not_asked_again_for_older_jobs(
+    get_remote_task_log, triggerer_jobs, base_log_folder, get_io_refused_to_list, scheme
+):
+    triggerer_jobs.return_value = [10, 9, 8]
+    get_remote_task_log.return_value, list_objects = get_io_refused_to_list(base_log_folder)
+
+    messages = _read()
+
+    list_objects.assert_called_once()
+    assert messages[0].sources == [
+        f"Could not read remote logs: could not list {scheme}://b/{_dir(10)}/ with error: denied",
+        trigger_log_reader._REMOTE_NOT_READ_AFTER_FAILURE,
     ]
 
 
