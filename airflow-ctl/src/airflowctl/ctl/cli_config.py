@@ -880,22 +880,31 @@ class CommandFactory:
                 except AttributeError:
                     annotation = field_type.annotation
 
-            commands.append(
-                self._create_arg(
-                    arg_flags=(f"--{self._sanitize_arg_parameter_key(field)}",),
-                    arg_type=self._python_type_from_string(annotation),
-                    arg_action=argparse.BooleanOptionalAction if annotation is bool else None,  # type: ignore
-                    arg_help=f"{field} for {parameter_key} operation",
-                    arg_default=(
-                        self._get_bool_arg_default(field_type.default) if annotation is bool else None
-                    ),
-                    arg_required=(
-                        field_type.is_required()  # no default?
-                        and annotation is not bool  # not a bool flag
-                        and not self._allows_none(field_type.annotation)  # None not acceptable
-                    ),
-                )
+            is_required_positional = (
+                field_type.is_required()  # no default?
+                and annotation is not bool  # not a bool flag
+                and not self._allows_none(field_type.annotation)  # None not acceptable
             )
+            if is_required_positional:
+                commands.append(
+                    self._create_positional_arg(
+                        parameter_key=field,
+                        arg_type=self._python_type_from_string(annotation),
+                        arg_help=f"{field} for {parameter_key} operation",
+                    )
+                )
+            else:
+                commands.append(
+                    self._create_arg(
+                        arg_flags=(f"--{self._sanitize_arg_parameter_key(field)}",),
+                        arg_type=self._python_type_from_string(annotation),
+                        arg_action=argparse.BooleanOptionalAction if annotation is bool else None,  # type: ignore
+                        arg_help=f"{field} for {parameter_key} operation",
+                        arg_default=(
+                            self._get_bool_arg_default(field_type.default) if annotation is bool else None
+                        ),
+                    )
+                )
         return commands
 
     def _create_args_map_from_operation(self):

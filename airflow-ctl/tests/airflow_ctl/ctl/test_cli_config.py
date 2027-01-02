@@ -595,22 +595,26 @@ class TestCommandFactory:
         assert limit_arg.kwargs["type"] is int
 
     @pytest.mark.parametrize(
-        ("group", "command", "required_flags"),
+        ("group", "command", "expected_positional"),
         [
             pytest.param(
-                "connections", "create", {"--connection-id", "--conn-type"}, id="connections-create"
+                "connections", "create", {"connection_id", "conn_type"}, id="connections-create"
             ),
-            pytest.param("pools", "create", {"--name", "--slots"}, id="pools-create"),
+            pytest.param("pools", "create", {"name", "slots"}, id="pools-create"),
         ],
     )
-    def test_required_datamodel_fields_become_required_flags(self, group, command, required_flags):
-        """Required fields of a body model are generated as required ``--flags``."""
+    def test_required_datamodel_fields_become_positional_args(
+        self, group, command, expected_positional
+    ):
+        """Required non-bool, non-nullable fields of a body model are generated as positional args."""
         command_factory = CommandFactory()
         group_command = next(g for g in command_factory.group_commands if g.name == group)
         sub_command = next(c for c in group_command.subcommands if c.name == command)
 
-        required = {arg.flags[0] for arg in sub_command.args if arg.kwargs.get("required") is True}
-        assert required == required_flags
+        positional = {
+            arg.flags[0] for arg in sub_command.args if not arg.flags[0].startswith("-")
+        }
+        assert expected_positional <= positional
 
         for arg in sub_command.args:
             action = arg.kwargs.get("action")
@@ -627,7 +631,7 @@ class TestCommandFactory:
         for arg in sub_command.args:
             arg.add_to_parser(parser)
 
-        namespace = parser.parse_args(["--connection-id", "c1", "--conn-type", "http"])
+        namespace = parser.parse_args(["c1", "http"])
 
         assert namespace.connection_id == "c1"
         assert namespace.conn_type == "http"
@@ -1411,15 +1415,15 @@ class TestCliConfigMethods:
         assert "--port" in message
         assert "required" not in message
 
-    def test_create_command_without_required_option_is_rejected_by_parser(self, capsys):
-        """Test argparse rejects ``connections create`` without --conn-type: exit code 2, message on stderr."""
+    def test_create_command_without_required_positional_is_rejected_by_parser(self, capsys):
+        """Test argparse rejects ``connections create`` without conn_type: exit code 2, message on stderr."""
         parser = cli_parser.get_parser()
 
         with pytest.raises(SystemExit) as ctx:
-            parser.parse_args(["connections", "create", "--api-token", "token", "--connection-id", "my_conn"])
+            parser.parse_args(["connections", "create", "--api-token", "token", "my_conn"])
 
         assert ctx.value.code == 2
-        assert "the following arguments are required: --conn-type" in capsys.readouterr().err
+        assert "the following arguments are required: conn_type" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         ("group_name", "subcommand_name", "expected_help"),
@@ -1520,9 +1524,7 @@ class TestCliConfigMethods:
     def test_connections_test_reaches_the_printer(self, mocked_test, mocked_print_as):
         """``connections test`` has no CRUD-verb prefix, so argparse used to leave ``args.output`` undefined."""
         mocked_test.return_value = ConnectionTestResponse(status=True, message="ok")
-        args = cli_parser.get_parser().parse_args(
-            ["connections", "test", "--connection-id", "my_conn", "--conn-type", "http"]
-        )
+        args = cli_parser.get_parser().parse_args(["connections", "test", "my_conn", "http"])
 
         args.func(args, api_client=mock.MagicMock(spec=Client))
 
@@ -1532,9 +1534,7 @@ class TestCliConfigMethods:
     @mock.patch.object(ConnectionsOperations, "test", autospec=True)
     def test_failed_connections_test_prints_result_and_exits_non_zero(self, mocked_test, mocked_print_as):
         mocked_test.return_value = ConnectionTestResponse(status=False, message="Connection refused")
-        args = cli_parser.get_parser().parse_args(
-            ["connections", "test", "--connection-id", "my_conn", "--conn-type", "http"]
-        )
+        args = cli_parser.get_parser().parse_args(["connections", "test", "my_conn", "http"])
 
         with pytest.raises(SystemExit) as exc_info:
             args.func(args, api_client=mock.MagicMock(spec=Client))
@@ -1705,7 +1705,7 @@ class TestCliConfigMethods:
         self, mocked_update, mocked_print_as, extra_argv, expected_include_deferred
     ):
         args = cli_parser.get_parser().parse_args(
-            ["pools", "update", "--pool", "p", "--slots", "10", *extra_argv]
+            ["pools", "update", "p", "10", *extra_argv]
         )
 
         args.func(args, api_client=mock.MagicMock(spec=Client))
@@ -1718,7 +1718,7 @@ class TestCliConfigMethods:
     @mock.patch.object(PoolsOperations, "update", autospec=True)
     def test_pools_update_requires_include_deferred(self, mocked_update, mocked_print_as):
         """Omitting ``--include-deferred`` must neither send ``include_deferred=False`` nor reach the server."""
-        args = cli_parser.get_parser().parse_args(["pools", "update", "--pool", "p", "--slots", "10"])
+        args = cli_parser.get_parser().parse_args(["pools", "update", "p", "10"])
 
         with pytest.raises(SystemExit, match="Provide --include-deferred or --no-include-deferred"):
             args.func(args, api_client=mock.MagicMock(spec=Client))
@@ -1743,11 +1743,8 @@ class TestCliConfigMethods:
             [
                 "backfill",
                 "create",
-                "--dag-id",
                 "d",
-                "--from-date",
                 "2024-01-01T00:00:00Z",
-                "--to-date",
                 "2024-01-02T00:00:00Z",
                 *extra_argv,
             ]
