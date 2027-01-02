@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from unittest.mock import MagicMock, Mock, PropertyMock, patch, sentinel
 
@@ -27,13 +28,16 @@ pytest.importorskip("airflow.providers.fab")
 
 from flask import url_for
 
+from airflow.models.connection import Connection
 from airflow.models.dagrun import DagRun
 from airflow.models.taskinstance import TaskInstanceKey
 from airflow.providers.common.compat.sdk import AirflowException, AirflowPlugin, BaseOperator, TaskGroup
+from airflow.providers.databricks.hooks.databricks import DatabricksHook
 from airflow.providers.databricks.operators.databricks_workflow import WorkflowRunMetadata
 from airflow.providers.databricks.plugins.databricks_workflow import (
     REPAIR_URL_PREFIX,
     DatabricksWorkflowPlugin,
+    RepairConnectionNotSupportedError,
     WorkflowJobRepairAllFailedLink,
     WorkflowJobRepairSingleTaskLink,
     WorkflowJobRunLink,
@@ -60,6 +64,21 @@ TASK_INSTANCE_KEY = TaskInstanceKey(dag_id=DAG_ID, task_id=TASK_ID, run_id=RUN_I
 DATABRICKS_CONN_ID = "databricks_default"
 DATABRICKS_RUN_ID = 12345
 GROUP_ID = "test_group"
+WORKER_ONLY_CONNECTIONS = [
+    pytest.param(name, {field: value}, id=f"{name}-{field}")
+    for name, field, value in [
+        ("federated_token_provider", "extra", {"federated_token_provider": "x"}),
+        ("k8s_projected_volume_token_path", "extra", {"k8s_projected_volume_token_path": "x"}),
+        ("k8s_token_path", "extra", {"k8s_token_path": "x"}),
+        ("k8s_namespace_path", "extra", {"k8s_namespace_path": "x"}),
+        ("use_azure_managed_identity", "extra", {"use_azure_managed_identity": True}),
+        ("use_default_azure_credential", "extra", {"use_default_azure_credential": True}),
+        ("federated_k8s", "extra", {"federated_k8s": True}),
+        ("federated_k8s", "login", "federated_k8s"),
+        ("federated_aws", "extra", {"federated_aws": True}),
+        ("federated_aws", "login", "federated_aws"),
+    ]
+]
 LOG = MagicMock()
 TASK_MAP = {
     "task1": MagicMock(dag_id=DAG_ID, task_id="task1", databricks_task_key="task_key1"),
@@ -92,6 +111,7 @@ def test_get_dagrun_airflow2():
 @patch("airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook")
 def test_repair_task(mock_databricks_hook):
     mock_hook_instance = mock_databricks_hook.return_value
+    mock_hook_instance.databricks_conn = Connection(conn_id=DATABRICKS_CONN_ID)
     mock_hook_instance.get_latest_repair_id.return_value = 100
     mock_hook_instance.repair_run.return_value = 200
 
@@ -105,9 +125,24 @@ def test_repair_task(mock_databricks_hook):
     assert mock_hook_instance.repair_run.call_args[0][0]["rerun_dependent_tasks"] is True
 
 
+@pytest.mark.parametrize(("name", "conn_args"), WORKER_ONLY_CONNECTIONS)
+def test_repair_task_rejects_worker_only_connection(name, conn_args):
+    connection = Connection(conn_id="c", conn_type="databricks", **conn_args)
+    with (
+        patch.object(DatabricksHook, "get_connection", _mocked_get_connection(connection)),
+        patch.object(
+            DatabricksHook, "_do_api_call", side_effect=RuntimeError("unexpected call"), autospec=True
+        ) as mock_api_call,
+        pytest.raises(RepairConnectionNotSupportedError, match=name),
+    ):
+        _repair_task("c", DATABRICKS_RUN_ID, ["task1"], LOG)
+    mock_api_call.assert_not_called()
+
+
 @patch("airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook")
 def test_repair_task_with_params(mock_databricks_hook):
     mock_hook_instance = mock_databricks_hook.return_value
+    mock_hook_instance.databricks_conn = Connection(conn_id=DATABRICKS_CONN_ID)
     mock_hook_instance.get_latest_repair_id.return_value = 100
     mock_hook_instance.repair_run.return_value = 200
     mock_hook_instance.get_run.return_value = {
@@ -298,6 +333,10 @@ def test_appbuilder_views_airflow2(plugin):
     assert repair_view.default_view == "repair"
 
 
+def _mocked_get_connection(connection):
+    return Mock(spec=DatabricksHook.get_connection, return_value=connection)
+
+
 def _patched_create_session(dag_run, run_task_ids=("grp.nb",)):
     """Return a ``create_session`` replacement whose session yields ``dag_run`` and the run's tasks.
 
@@ -465,6 +504,7 @@ class TestDatabricksWorkflowPluginAirflow3:
                 patch.object(m, "_repair_task", autospec=True) as mock_repair,
                 patch.object(m, "_clear_repaired_and_downstream", autospec=True) as mock_clear,
             ):
+                mock_hook.return_value.databricks_conn = Connection(conn_id="c")
                 mock_hook.return_value.get_run_failed_task_keys.return_value = ["EXPLICIT_KEY"]
                 client = TestClient(m.repair_app)
                 resp = client.post(
@@ -505,6 +545,7 @@ class TestDatabricksWorkflowPluginAirflow3:
                 patch.object(m, "DatabricksHook", autospec=True) as mock_hook,
                 patch.object(m, "_clear_repaired_and_downstream", autospec=True) as mock_clear,
             ):
+                mock_hook.return_value.databricks_conn = Connection(conn_id="c")
                 mock_hook.return_value.get_run_failed_task_keys.side_effect = Exception("secret token abc")
                 client = TestClient(m.repair_app, raise_server_exceptions=False)
                 resp = client.post(
@@ -535,6 +576,7 @@ class TestDatabricksWorkflowPluginAirflow3:
                 patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", return_value=dag, autospec=True),
                 patch("airflow.utils.session.create_session", _patched_create_session(dag_run)),
                 patch.object(m, "_read_launch_metadata", return_value=metadata, autospec=True),
+                patch.object(m, "_get_repair_hook", autospec=True),
                 patch.object(m, "_repair_task", autospec=True) as mock_repair,
                 patch.object(m, "_clear_repaired_and_downstream", autospec=True),
             ):
@@ -568,6 +610,7 @@ class TestDatabricksWorkflowPluginAirflow3:
                 patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", return_value=dag, autospec=True),
                 patch("airflow.utils.session.create_session", _patched_create_session(dag_run)),
                 patch.object(m, "_read_launch_metadata", return_value=metadata, autospec=True),
+                patch.object(m, "_get_repair_hook", autospec=True),
                 patch.object(m, "_repair_task", autospec=True) as mock_repair,
                 patch.object(m, "_clear_repaired_and_downstream", autospec=True),
             ):
@@ -708,6 +751,7 @@ class TestDatabricksWorkflowPluginAirflow3:
                 patch.object(m, "_clear_repaired_and_downstream", autospec=True) as mock_clear,
                 patch.object(m.log, "warning", autospec=True) as mock_warning,
             ):
+                mock_hook.return_value.databricks_conn = Connection(conn_id="c")
                 mock_hook.return_value.get_run_failed_task_keys.return_value = ["KNOWN_KEY", "LEGACY_KEY"]
                 client = TestClient(m.repair_app)
                 resp = client.post(
@@ -741,6 +785,7 @@ class TestDatabricksWorkflowPluginAirflow3:
                 patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", return_value=dag, autospec=True),
                 patch("airflow.utils.session.create_session", _patched_create_session(dag_run)),
                 patch.object(m, "_read_launch_metadata", return_value=metadata, autospec=True),
+                patch.object(m, "_get_repair_hook", autospec=True),
                 patch.object(m, "_repair_task", autospec=True),
                 patch.object(m, "_clear_repaired_and_downstream", autospec=True),
             ):
@@ -752,6 +797,149 @@ class TestDatabricksWorkflowPluginAirflow3:
                 )
             assert resp.status_code == 303
             assert resp.headers["location"] == "/airflow/dags/my_dag/runs/run1"
+        finally:
+            m.repair_app.dependency_overrides.clear()
+
+    @staticmethod
+    def _session_with_xcom(value):
+        session = MagicMock(spec=Session)
+        session.scalars.return_value.first.return_value = Mock(spec=["value"], value=value)
+        return session
+
+    @pytest.mark.parametrize("as_text", [True, False])
+    @pytest.mark.parametrize("task_key_map", [None, {"grp.nb": "KEY"}])
+    def test_read_launch_metadata(self, task_key_map, as_text):
+        from airflow.providers.databricks.plugins import databricks_workflow as m
+
+        value = {"conn_id": "c", "job_id": 1, "run_id": 2}
+        if task_key_map is not None:
+            value["task_key_map"] = task_key_map
+        session = self._session_with_xcom(json.dumps(value) if as_text else value)
+
+        metadata = m._read_launch_metadata("d", "r", "grp.launch", session)
+
+        assert metadata == WorkflowRunMetadata("c", 1, 2, task_key_map or {})
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(None, id="none"),
+            pytest.param("not json", id="not-json"),
+            pytest.param([1], id="list"),
+            pytest.param({"conn_id": "c", "job_id": 1}, id="missing-run-id"),
+            pytest.param({"conn_id": 5, "job_id": 1, "run_id": 2}, id="conn-id-type"),
+            pytest.param({"conn_id": "c", "job_id": 1, "run_id": "2"}, id="run-id-type"),
+            pytest.param({"conn_id": "c", "job_id": 1, "run_id": 2, "task_key_map": ["x"]}, id="map-type"),
+            pytest.param({"conn_id": "c", "job_id": 1, "run_id": 2, "task_key_map": []}, id="empty-map-type"),
+            pytest.param(
+                {"conn_id": "c", "job_id": 1, "run_id": 2, "task_key_map": {"t": 1}}, id="map-value-type"
+            ),
+            pytest.param(
+                {"__classname__": "builtins.dict", "__version__": 1, "__data__": {"conn_id": "c"}},
+                id="serialized-object",
+            ),
+        ],
+    )
+    def test_read_launch_metadata_rejects_other_values(self, value):
+        from fastapi import HTTPException
+
+        from airflow.models.xcom import XComModel
+        from airflow.providers.databricks.plugins import databricks_workflow as m
+
+        with patch.object(XComModel, "deserialize_value", autospec=True) as mock_deserialize:
+            with pytest.raises(HTTPException) as ctx:
+                m._read_launch_metadata("d", "r", "grp.launch", self._session_with_xcom(json.dumps(value)))
+
+        assert ctx.value.status_code == 400
+        mock_deserialize.assert_not_called()
+
+    @pytest.mark.parametrize("repair_all", [True, False])
+    @pytest.mark.parametrize(("name", "conn_args"), WORKER_ONLY_CONNECTIONS)
+    def test_post_rejects_worker_only_connection(self, name, conn_args, repair_all):
+        """The request ends before any call to Databricks, and the tasks are not cleared."""
+        from fastapi.testclient import TestClient
+
+        from airflow.providers.databricks.plugins import databricks_workflow as m
+
+        m.repair_app.dependency_overrides[m._require_dag_run_edit] = lambda: None
+        dag_run = Mock(spec=["dag_id", "run_id"], dag_id="my_dag", run_id="run1")
+        connection = Connection(conn_id="c", conn_type="databricks", **conn_args)
+        params = {"launch_task_id": "grp.launch"}
+        params.update({"repair_all": "true"} if repair_all else {"task_id": "grp.nb"})
+        try:
+            with (
+                patch(
+                    "airflow.models.dagbag.DBDagBag.get_dag_for_run", return_value=sentinel.dag, autospec=True
+                ),
+                patch("airflow.utils.session.create_session", _patched_create_session(dag_run)),
+                patch.object(
+                    m,
+                    "_read_launch_metadata",
+                    return_value=WorkflowRunMetadata(conn_id="c", job_id=1, run_id=1),
+                    autospec=True,
+                ),
+                patch.object(m.DatabricksHook, "get_connection", _mocked_get_connection(connection)),
+                patch.object(
+                    m.DatabricksHook,
+                    "_do_api_call",
+                    side_effect=RuntimeError("unexpected call"),
+                    autospec=True,
+                ) as mock_api_call,
+                patch.object(m, "_clear_repaired_and_downstream", autospec=True) as mock_clear,
+            ):
+                resp = TestClient(m.repair_app).post("/my_dag/run1", params=params, follow_redirects=False)
+            assert resp.status_code == 400
+            assert name not in resp.text
+            mock_api_call.assert_not_called()
+            mock_clear.assert_not_called()
+        finally:
+            m.repair_app.dependency_overrides.clear()
+
+    def test_post_reads_the_connection_once(self):
+        """The repair uses the connection that was checked, also when it changes in between."""
+        from fastapi.testclient import TestClient
+
+        from airflow.providers.databricks.plugins import databricks_workflow as m
+
+        m.repair_app.dependency_overrides[m._require_dag_run_edit] = lambda: None
+        dag_run = Mock(spec=["dag_id", "run_id"], dag_id="my_dag", run_id="run1")
+        connection = Connection(
+            conn_id="c",
+            conn_type="databricks",
+            host="h",
+            password="p",
+            extra={
+                "federated_k8s": False,
+                "use_azure_managed_identity": False,
+                "federated_token_provider": "",
+            },
+        )
+        mock_get_connection = _mocked_get_connection(connection)
+        metadata = WorkflowRunMetadata(conn_id="c", job_id=1, run_id=1, task_key_map={"grp.nb": "KEY"})
+        try:
+            with (
+                patch(
+                    "airflow.models.dagbag.DBDagBag.get_dag_for_run", return_value=sentinel.dag, autospec=True
+                ),
+                patch("airflow.utils.session.create_session", _patched_create_session(dag_run)),
+                patch.object(m, "_read_launch_metadata", return_value=metadata, autospec=True),
+                patch.object(m.DatabricksHook, "get_connection", mock_get_connection),
+                patch.object(
+                    m.DatabricksHook, "get_run_failed_task_keys", return_value=["KEY"], autospec=True
+                ),
+                patch.object(m.DatabricksHook, "get_latest_repair_id", return_value=None, autospec=True),
+                patch.object(m.DatabricksHook, "get_run", return_value={}, autospec=True),
+                patch.object(m.DatabricksHook, "repair_run", return_value=7, autospec=True) as mock_repair,
+                patch.object(m, "_clear_repaired_and_downstream", autospec=True),
+            ):
+                resp = TestClient(m.repair_app).post(
+                    "/my_dag/run1",
+                    params={"launch_task_id": "grp.launch", "repair_all": "true"},
+                    follow_redirects=False,
+                )
+            assert resp.status_code == 303
+            mock_repair.assert_called_once()
+            mock_get_connection.assert_called_once()
         finally:
             m.repair_app.dependency_overrides.clear()
 

@@ -94,3 +94,12 @@ Flask-AppBuilder view. In both cases the repair links are authorized with Dag-ru
     On Airflow 3 the repair endpoint reads the ``launch`` task's XCom result directly from the metadata
     database on the API server. Repair is therefore not supported when a custom XCom backend stores XCom
     values outside the metadata database.
+
+.. note::
+
+    The repair runs in the API server (the webserver on Airflow 2), not on a worker. It is not supported
+    when the Databricks connection uses code, files or the identity of the worker to authenticate:
+    ``federated_token_provider``, ``federated_k8s``, ``federated_aws``, ``use_azure_managed_identity``,
+    ``use_default_azure_credential``, ``k8s_projected_volume_token_path``, ``k8s_token_path`` or
+    ``k8s_namespace_path``. Repair such a run in Databricks, or clear the task group in Airflow to start a
+    new run.
