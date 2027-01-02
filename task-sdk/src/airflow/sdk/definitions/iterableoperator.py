@@ -1798,7 +1798,7 @@ class IndexedTaskLifecycle:
                     result = await runner.arun(context)
             else:
                 # Entered and exited in the worker thread with execute, so what the exit does runs
-                # there too, as the reports below do (see _report).
+                # there too, as the reports below do when there are callbacks (see _report).
 
                 def run_indexed_task():
                     with runner:
@@ -2157,14 +2157,15 @@ class IndexedTaskLifecycle:
 
     async def _report(self, report: Callable[[], None], callbacks: Sequence[Callable]) -> None:
         """
-        Run the indexed task's success or skip report where its code ran.
+        Run the indexed task's success or skip report in a worker thread when it has callbacks.
 
-        On the loop for an async operator, in a worker thread for a sync one, where a synchronous
-        SDK call made from the callback waits its turn for the channel instead of holding up the loop.
+        Callbacks are sync callables, so running the report in a worker thread for async operators
+        too keeps the event loop free for other iterations in flight, and a synchronous SDK call
+        made from the callback waits its turn for the channel instead of holding up the loop.
         Without ``callbacks`` the report only sets the state and ``end_date``, which makes no SDK
         call, so it runs on the loop and spares the indexed task a thread hand-off.
         """
-        if self.task.is_async or not callbacks:
+        if not callbacks:
             report()
         else:
             await self._executor.run_sync(report)

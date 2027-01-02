@@ -1739,10 +1739,10 @@ class IndexedTaskRunner(LoggingMixin):
         Report this indexed task as succeeded: its state, ``end_date`` and ``on_success_callback``.
 
         Called by ``IndexedTaskLifecycle`` once the SUCCESS outcome is recorded and the result is
-        pushed, where the indexed task's code ran: the callback speaks for work a retry will not
-        run again, and can read the result. An attempt that ends before the callback ran leaves the
-        outcome marked as not reported (see ``IndexedTaskState.unreported``), and the retry that
-        replays the indexed task reports it.
+        pushed, in a worker thread when there are callbacks: the callback speaks for work a retry
+        will not run again, and can read the result. An attempt that ends before the callback ran
+        leaves the outcome marked as not reported (see ``IndexedTaskState.unreported``), and the
+        retry that replays the indexed task reports it.
         """
         self.task_instance.end_date = datetime.now(tz=UTC)
         self.task_instance.state = TaskInstanceState.SUCCESS
