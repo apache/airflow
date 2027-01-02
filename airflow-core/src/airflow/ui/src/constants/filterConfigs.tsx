@@ -41,7 +41,6 @@ import {
 } from "react-icons/md";
 import { PiQueue } from "react-icons/pi";
 
-import { useTeamsServiceListTeams } from "openapi/queries";
 import { $TriggerKind, $TriggerStatus } from "openapi/requests/schemas.gen";
 import type { DagRunState, DagRunType, TaskInstanceState } from "openapi/requests/types.gen";
 
@@ -49,6 +48,7 @@ import type { FilterConfig } from "src/components/FilterBar";
 import { LoopFilter } from "src/components/FilterBar/filters/LoopFilter";
 import { RunStateFilter } from "src/components/FilterBar/filters/RunStateFilter";
 import { TagsFilter } from "src/components/FilterBar/filters/TagsFilter";
+import { TeamsFilter } from "src/components/FilterBar/filters/TeamsFilter";
 import { TimetableTypeFilter } from "src/components/FilterBar/filters/TimetableTypeFilter";
 import { loopFromSearchParams, loopToSearchParams } from "src/components/FilterBar/filters/loopParams";
 import {
@@ -73,7 +73,6 @@ import {
   jobTypeOptions,
   taskInstanceStateOptions,
 } from "src/constants/stateOptions";
-import { useConfig } from "src/queries/useConfig";
 
 import { SearchParamsKeys } from "./searchParams";
 
@@ -106,10 +105,6 @@ export const useFilterConfigs = () => {
     "dags",
     "hitl",
   ]);
-  const multiTeamEnabled = Boolean(useConfig("multi_team"));
-  const { data: teamsData } = useTeamsServiceListTeams({ orderBy: ["name"] }, undefined, {
-    enabled: multiTeamEnabled,
-  });
 
   const runStateOptions = withoutAllOption(dagRunStateOptions.items).map((option) => ({
     label: <StateBadge state={option.value as DagRunState}>{translate(option.label)}</StateBadge>,
@@ -610,9 +605,9 @@ export const useFilterConfigs = () => {
       type: FilterTypes.SELECT,
     },
     [SearchParamsKeys.TEAMS]: {
+      EditorComponent: TeamsFilter,
       icon: <FiUsers />,
       label: translate("common:dagDetails.team"),
-      options: (teamsData?.teams ?? []).map((team) => ({ label: team.name, value: team.name })),
       type: FilterTypes.MULTISELECT,
     },
     [SearchParamsKeys.TIMETABLE_TYPE]: {

@@ -21,7 +21,7 @@ import { useTranslation } from "react-i18next";
 import type { FilterPluginProps } from "../types";
 import { MultiSelectPill } from "./MultiSelectPill";
 
-/** Multiselect over a static ``config.options`` list (teams, owners). */
+/** Multiselect over a static ``config.options`` list. */
 export const MultiSelectFilter = ({ filter, onChange, onRemove }: FilterPluginProps) => {
   const { t: translate } = useTranslation();
 
