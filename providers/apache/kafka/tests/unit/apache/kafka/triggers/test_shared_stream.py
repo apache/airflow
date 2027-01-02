@@ -209,6 +209,10 @@ class TestKafkaSharedStreamProducer:
         producer = KafkaSharedStreamProducer(topics=["orders"])
         assert producer.get_advance_lane(KafkaBrokerPayload("orders", 3, 99)) == ("orders", 3)
 
+    def test_get_event_position_returns_offset(self):
+        producer = KafkaSharedStreamProducer(topics=["orders"])
+        assert producer.get_event_position(KafkaBrokerPayload("orders", 3, 99)) == 99
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("batch", "expected_offset"),

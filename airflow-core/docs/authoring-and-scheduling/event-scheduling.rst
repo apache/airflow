@@ -446,6 +446,24 @@ before any event is broadcast. This is a best-effort window — it reduces
 but does not eliminate the risk of a slow-rejoining trigger missing
 events.
 
+**Leaving and coming back**: a trigger that leaves a stream other triggers
+still read — its Dag is paused, or its filter raised and the trigger is
+restarted — misses the events the others consume meanwhile. They are
+committed, and the trigger comes back at the current position. A trigger
+alone on its stream is different: nothing is committed while it is away,
+so the broker redelivers those events when it comes back. A Dag that must
+not miss events while it is paused needs a stream of its own, for example
+a separate connection with its own consumer group.
+
+The triggerer logs a warning when such a trigger comes back, with the
+number of events broadcast per lane while it was away; an event the
+broker redelivered is counted again. If the producer overrides
+:meth:`~airflow.triggers.shared_stream.SharedStreamProducer.get_event_position`,
+the warning also gives the lowest and highest position of those events
+(for Kafka, the offsets in each partition). This is kept in the
+triggerer's memory, so there is no warning after a triggerer restart, or
+when the trigger comes back on another triggerer.
+
 **Durability**: the broker advance is gated on persistence. A subscriber's
 resolution completes only after every ``TriggerEvent`` it derived from the
 event has been stored in the metadata database; the confirmation reaches
