@@ -373,3 +373,60 @@ def test_main_prints_problems_and_link_to_docs(
 
     assert check_agent_skills.main() == expected_exit_code
     assert capsys.readouterr().out == expected_output
+
+
+SKILL_WITH_PATHS = VALID_HEADER.format(name="alpha") + (
+    "Edit `docs/guide.md`, then `docs/missing.md`.\n"  # line 7
+    "Prose is not checked: docs/missing.md.\n"
+    "Folders count: `docs`, `docs/`. Patterns and placeholders do not: `docs/*.md`, `docs/.../x.md`.\n"
+    "```bash\n"
+    "cat docs/missing.md\n"
+    "```\n"
+    "``` `docs/also-missing.md` ``` is inline code, not a fence.\n"  # line 13
+    "A URL is not a path: `https://example.com/docs/missing.md`.\n"
+)
+
+
+def test_reports_untracked_path_in_inline_code(repo: Path):
+    (repo / "docs").mkdir()
+    (repo / "docs" / "guide.md").write_text("A guide.\n")
+    write_skill(repo, "alpha", SKILL_WITH_PATHS)
+    run_git(repo, "add", "-A")
+
+    fix = "correct the path, or add it to UNTRACKED_PATHS_NAMED_ON_PURPOSE if the skill names it on purpose"
+    assert check_agent_skills.check_agent_skills(repo) == [
+        Problem(
+            ".agents/skills/alpha/SKILL.md:7",
+            "names docs/missing.md, which git does not track (it is missing, renamed or ignored)",
+            fix,
+        ),
+        Problem(
+            ".agents/skills/alpha/SKILL.md:13",
+            "names docs/also-missing.md, which git does not track (it is missing, renamed or ignored)",
+            fix,
+        ),
+    ]
+
+
+def test_reports_path_that_git_ignores(repo: Path):
+    # The file exists, but git ignores it, like a generated build fingerprint.
+    (repo / "docs").mkdir()
+    (repo / "docs" / "guide.md").write_text("A guide.\n")
+    (repo / "docs" / ".gitignore").write_text("hash.txt\n")
+    (repo / "docs" / "hash.txt").write_text("abc\n")
+    write_skill(repo, "alpha", VALID_HEADER.format(name="alpha") + "Commit `docs/hash.txt`.\n")
+    run_git(repo, "add", "-A")
+
+    assert [problem.path for problem in check_agent_skills.check_agent_skills(repo)] == [
+        ".agents/skills/alpha/SKILL.md:7"
+    ]
+
+
+def test_skips_paths_named_on_purpose(repo: Path):
+    (repo / "docs").mkdir()
+    (repo / "docs" / "guide.md").write_text("A guide.\n")
+    write_skill(repo, "alpha", VALID_HEADER.format(name="alpha") + "Run in `docs/tmp/run` and `docs/tmp`.\n")
+    run_git(repo, "add", "-A")
+
+    with mock.patch.dict(check_agent_skills.UNTRACKED_PATHS_NAMED_ON_PURPOSE, {"docs/tmp": "a test folder"}):
+        assert check_agent_skills.check_agent_skills(repo) == []

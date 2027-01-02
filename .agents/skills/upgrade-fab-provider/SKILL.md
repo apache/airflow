@@ -70,9 +70,8 @@ first when in doubt: `git show c72b6613fd`.
    a green alignment test does not prove the transplant is unnecessary — a
    security fix may live inside a method Airflow vendors (see the 5.2.2 worked
    example below).
-7. `providers/fab/src/airflow/providers/fab/www/**` + `providers/fab/www-hash.txt`
-   — only if the new FAB ships changed static assets / templates that are
-   re-vendored (see Step 6).
+7. `providers/fab/src/airflow/providers/fab/www/**` — only if the new FAB
+   ships changed static assets / templates that are re-vendored (see Step 6).
 8. `providers/fab/src/airflow/providers/fab/migrations/versions/**` — only if the
    new FAB version ships DB migrations (see Step 7).
 
@@ -173,17 +172,20 @@ uv run --project providers/fab python -c \
 
 If the new FAB changed frontend assets that Airflow vendors under
 `providers/fab/src/airflow/providers/fab/www/` (templates in
-`templates/appbuilder/`, static JS/CSS), re-vendor them, then regenerate the
-fingerprint:
+`templates/appbuilder/`, static JS/CSS), re-vendor them, then check that they
+still build:
 
 ```bash
 prek run compile-fab-assets --all-files
 ```
 
-This runs `scripts/ci/prek/compile_provider_assets.py fab` (pnpm build over
-`www/`) and rewrites `providers/fab/www-hash.txt`. A patch bump usually does
-**not** touch assets — skip this step unless FAB's templates/static changed.
-Commit the regenerated `www-hash.txt` if it changed.
+A patch bump usually does **not** touch assets, so skip this step unless FAB's
+templates/static changed. The command runs
+`scripts/ci/prek/compile_provider_assets.py fab` (pnpm build over `www/`). Its
+output in `www/static/dist/` and `providers/fab/www-hash.txt` are both
+git-ignored. The package build compiles the assets again
+(`providers/fab/hatch_build.py`), and the hash only lets later local runs skip
+an unchanged build. Commit only the source files you changed under `www/`.
 
 ### Step 7 — DB migrations (only if FAB ships them)
 

@@ -101,6 +101,15 @@ Airflow's own skills live in `.agents/skills/<name>/`. Agents that look in
 To rename or remove a skill, rename or delete both symlinks and the
 `.gitignore` line as well.
 
+The hook also reads the repository paths that a skill's Markdown names in
+inline code, such as `` `providers/fab/README.rst` ``, and reports each one
+that git does not track, so a skill cannot send agents to a file that was
+moved, removed or is git-ignored. Paths with `*`, `<...>` or `...` in them are
+patterns, not files, and are not checked. Paths in code blocks are not
+checked either. If a skill names an untracked path on purpose, for example a
+folder it creates, add it to `UNTRACKED_PATHS_NAMED_ON_PURPOSE` in
+`scripts/ci/prek/check_agent_skills.py` with the reason.
+
 On Windows, turn on Developer Mode and run `git config core.symlinks true`
 before step 2. In Git Bash, also run `export MSYS=winsymlinks:nativestrict`,
 because `ln -s` copies the folder instead of linking it by default. The hook
