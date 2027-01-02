@@ -355,6 +355,73 @@ class TestBaseOperator:
                 xend_task.operator for xend_task in xend_tasks
             }
 
+    def test_set_dependencies_between_tasks_in_different_dags_raises(self):
+        dag1 = DAG(dag_id="test_dag1", schedule=None)
+        dag2 = DAG(dag_id="test_dag2", schedule=None)
+        op1 = BaseOperator(task_id="op1", dag=dag1)
+        op2 = BaseOperator(task_id="op2", dag=dag2)
+
+        with pytest.raises(RuntimeError, match="more than one Dag"):
+            op1 >> op2
+
+    def test_set_dependencies_between_equal_dags(self):
+        with DAG("same", schedule=None, start_date=DEFAULT_DATE) as dag:
+            a = BaseOperator(task_id="a")
+            BaseOperator(task_id="b")
+        other = copy.deepcopy(dag)
+        assert dag is not other
+        assert dag == other
+
+        b = other.get_task("b")
+        a >> b
+        assert a.downstream_task_ids == {"b"}
+        assert b.upstream_task_ids == {"a"}
+
+    @pytest.mark.parametrize("fan_out", [True, False])
+    def test_set_dependencies_does_not_hash_the_dag(self, fan_out):
+        with DAG("test_dag", schedule=None):
+            a, b, c = (BaseOperator(task_id=f"t_{i}") for i in range(3))
+
+        with mock.patch.object(DAG, "__hash__", side_effect=AssertionError("DAG hashed")):
+            if fan_out:
+                a >> [b, c]
+            else:
+                [b, c] >> a
+
+        if fan_out:
+            assert a.downstream_task_ids == {b.task_id, c.task_id}
+        else:
+            assert a.upstream_task_ids == {b.task_id, c.task_id}
+
+    @pytest.mark.parametrize("orphan_first", [True, False])
+    def test_set_dependencies_attaches_orphan_task_to_dag(self, orphan_first):
+        with DAG("test_dag", schedule=None):
+            anchored = BaseOperator(task_id="anchored")
+        orphan = BaseOperator(task_id="orphan")
+        assert not orphan.has_dag()
+
+        if orphan_first:
+            orphan >> anchored
+        else:
+            anchored >> orphan
+
+        assert orphan.dag is anchored.dag
+        assert anchored.dag.get_task("orphan") is orphan
+        assert anchored.upstream_task_ids == {"orphan"}
+        assert orphan.downstream_task_ids == {"anchored"}
+
+    def test_set_dependencies_with_label_does_not_hash_the_dag(self):
+        with DAG("test_dag", schedule=None):
+            a = BaseOperator(task_id="a")
+            b = BaseOperator(task_id="b")
+
+        with mock.patch.object(DAG, "__hash__", side_effect=AssertionError("DAG hashed")):
+            a >> Label("test_label") >> b
+
+        assert a.downstream_task_ids == {"b"}
+        assert b.upstream_task_ids == {"a"}
+        assert a.dag.get_edge_info(upstream_task_id="a", downstream_task_id="b") == {"label": "test_label"}
+
     def test_chain(self):
         dag = DAG(dag_id="test_chain", schedule=None, start_date=datetime.now())
 
