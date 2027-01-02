@@ -27,6 +27,7 @@ import structlog
 from pydantic import BaseModel, Field, field_validator
 
 from airflow.executors.workloads.base import BaseDagBundleWorkload, BundleInfo, WorkloadType
+from airflow.models.dag_version import _resolve_bundle_name, _resolve_version_data
 from airflow.utils.state import CallbackState
 
 if TYPE_CHECKING:
@@ -125,11 +126,9 @@ class ExecuteCallback(BaseDagBundleWorkload):
     ) -> ExecuteCallback:
         """Create an ExecuteCallback workload from a Callback ORM model."""
         if not bundle_info:
-            from airflow.models.dag_version import _resolve_version_data
-
             version_data = _resolve_version_data(dag_run.created_dag_version, dag_run.bundle_version)
             bundle_info = BundleInfo(
-                name=dag_run.dag_model.bundle_name,
+                name=_resolve_bundle_name(dag_run, dag_run.dag_model.bundle_name),
                 version=dag_run.bundle_version,
                 version_data=version_data,
             )

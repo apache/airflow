@@ -27,6 +27,7 @@ from sqlalchemy.orm import object_session
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance, task_instance_to_runtime
 from airflow.configuration import conf
 from airflow.executors.workloads.base import BaseDagBundleWorkload, BundleInfo, WorkloadType
+from airflow.models.dag_version import _resolve_bundle_name, _resolve_version_data
 from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
@@ -117,10 +118,8 @@ class ExecuteTask(BaseDagBundleWorkload):
             )[ti.id]
         ser_ti = task_instance_to_runtime(ti, model=TaskInstanceDTO, map_index=log_context.map_index)
         if not bundle_info:
-            from airflow.models.dag_version import _resolve_version_data
-
             bundle_info = BundleInfo(
-                name=ti.dag_model.bundle_name,
+                name=_resolve_bundle_name(ti.dag_run, ti.dag_model.bundle_name),
                 version=ti.dag_run.bundle_version,
                 # Source version_data from the run's pinned version (matching ``version`` above),
                 # not the TI's dag_version. A mid-run DAG re-parse can bump the TI's dag_version

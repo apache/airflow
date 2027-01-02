@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
 
+    from airflow.models.dagrun import DagRun
     from airflow.models.serialized_dag import SerializedDagModel
     from airflow.models.taskinstance import TaskInstance
 
@@ -429,11 +430,28 @@ def _resolve_version_data(
     return None
 
 
+def _resolve_bundle_name(dag_run: DagRun, current_bundle_name: str) -> str:
+    """Return the name of the bundle a run executes from."""
+    # A pinned run keeps the bundle of the DagVersion it was created with after its Dag moves to another
+    # bundle: once a version has task instances, a changed bundle name starts a new DagVersion.
+    # Unpinned runs follow the Dag's current bundle.
+    dag_version = dag_run.created_dag_version
+    # A renamed bundle is no longer configured, and its new name can check out the pinned version.
+    # Only Dag processors that own every bundle deactivate a dropped one, so a processor started with
+    # ``--bundle-name`` leaves it active and a run for it still fails.
+    bundle = dag_version.bundle if dag_version is not None and dag_run.bundle_version is not None else None
+    if bundle is None or bundle.active is False:
+        return current_bundle_name
+    return bundle.name
+
+
 def _resolve_ti_callback_bundle_info(
     ti: TaskInstance,
 ) -> tuple[str, str | None, dict[str, Any] | None]:
     """Resolve bundle metadata for task callbacks and emails using the run's execution bundle."""
-    bundle_name = ti.dag_version.bundle_name if ti.dag_version else ti.dag_model.bundle_name
+    bundle_name = _resolve_bundle_name(
+        ti.dag_run, ti.dag_version.bundle_name if ti.dag_version else ti.dag_model.bundle_name
+    )
     # A code-only update can advance the DagVersion's bundle while the run stays pinned.
     bundle_version = ti.dag_run.bundle_version
     version_data = _resolve_version_data(ti.dag_run.created_dag_version, ti.dag_run.bundle_version)

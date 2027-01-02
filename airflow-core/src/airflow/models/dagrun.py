@@ -90,6 +90,7 @@ from airflow.listeners.listener import get_listener_manager
 from airflow.models import Deadline, Log
 from airflow.models.backfill import Backfill
 from airflow.models.base import Base, StringID
+from airflow.models.dag_version import _resolve_bundle_name, _resolve_version_data
 from airflow.models.dynamic_region import (
     LOOP_DECISION_REASON_KEY,
     SENTINEL_REGION_ID,
@@ -1775,8 +1776,6 @@ class DagRun(Base, LoggingMixin):
     ) -> DagCallbackRequest | None:
         """Create a callback request for the DAG, or execute the callbacks directly if instructed, and return None."""
         if not execute:
-            from airflow.models.dag_version import _resolve_version_data
-
             last_ti = (
                 self._build_callback_last_ti(relevant_ti, session=session)
                 if relevant_ti is not None
@@ -1789,7 +1788,7 @@ class DagRun(Base, LoggingMixin):
                 filepath=self.dag_model.relative_fileloc,
                 dag_id=self.dag_id,
                 run_id=self.run_id,
-                bundle_name=self.dag_model.bundle_name,
+                bundle_name=_resolve_bundle_name(self, self.dag_model.bundle_name),
                 bundle_version=self.bundle_version,
                 version_data=version_data,
                 context_from_server=DagRunContext(

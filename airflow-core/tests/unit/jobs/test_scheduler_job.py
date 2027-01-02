@@ -5683,15 +5683,27 @@ class TestSchedulerJob:
         autospec=True,
         wraps=prepare_task_log_contexts,
     )
+    @pytest.mark.parametrize(
+        ("bundle_active", "expected_name"),
+        [
+            pytest.param(True, "old_bundle", id="active-bundle"),
+            pytest.param(False, "dag_maker", id="inactive-bundle"),
+        ],
+    )
     def test_dag_deleted_while_workloads_are_built_with_a_pinned_bundle_version(
-        self, mock_prepare, dag_maker, session
+        self, mock_prepare, bundle_active, expected_name, dag_maker, session
     ):
         with dag_maker(dag_id="pinned_bundle", session=session):
             EmptyOperator(task_id="t1")
         dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
         (ti,) = dr.get_task_instances(session=session)
         ti.state = TaskInstanceState.SCHEDULED
+        old_bundle = DagBundleModel(name="old_bundle")
+        old_bundle.active = bundle_active
+        session.add(old_bundle)
+        dag_maker.created_bundle_names.add("old_bundle")
         dr.bundle_version = "v1"
+        dr.created_dag_version.bundle_name = "old_bundle"
         dr.created_dag_version.bundle_version = "v1"
         dr.created_dag_version.version_data = {"manifest": "v1"}
         job = Job()
@@ -5710,7 +5722,15 @@ class TestSchedulerJob:
         # workload is sent, and the server rejects the start of the deleted task instance.
         assert self.job_runner._do_scheduling(session) == 1
         (workload,) = self.null_exec.executor_queues[WorkloadType.EXECUTE_TASK].values()
-        assert (workload.bundle_info.version, workload.bundle_info.version_data) == ("v1", {"manifest": "v1"})
+        assert (
+            workload.bundle_info.name,
+            workload.bundle_info.version,
+            workload.bundle_info.version_data,
+        ) == (
+            expected_name,
+            "v1",
+            {"manifest": "v1"},
+        )
 
     @pytest.mark.parametrize(
         "error",
@@ -12483,6 +12503,38 @@ class TestSchedulerJob:
 
             self.job_runner._find_and_purge_task_instances_without_heartbeats()
         executor.callback_sink.send.assert_not_called()
+
+    @mock.patch("airflow.executors.executor_loader.ExecutorLoader.load_executor", autospec=True)
+    def test_purged_task_instance_of_a_pinned_run_names_its_bundle(
+        self, mock_load_executor, dag_maker, session
+    ):
+        with dag_maker(dag_id="pinned_heartbeat", session=session):
+            EmptyOperator(task_id="t1")
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        session.add(DagBundleModel(name="old_bundle"))
+        dag_maker.created_bundle_names.add("old_bundle")
+        dr.bundle_version = "v1"
+        dr.created_dag_version.bundle_name = "old_bundle"
+        dr.created_dag_version.bundle_version = "v1"
+        executor = MockExecutor()
+        mock_load_executor.return_value = executor
+        scheduler_job = Job()
+        self.job_runner = SchedulerJobRunner(job=scheduler_job)
+        (ti,) = dr.get_task_instances(session=session)
+        ti.state = State.RUNNING
+        ti.start_date = timezone.utcnow() - timedelta(minutes=10)
+        ti.last_heartbeat_at = timezone.utcnow() - timedelta(minutes=6)
+        ti.queued_by_job_id = scheduler_job.id
+        session.commit()
+        executor.running.add(TaskInstanceUuid(ti.id))
+        tis_without_heartbeats = self.job_runner._find_task_instances_without_heartbeats(session=session)
+        # The purge must not lazy-load the run's bundle row once the objects are detached.
+        session.expunge_all()
+
+        self.job_runner._purge_task_instances_without_heartbeats(tis_without_heartbeats, session=session)
+
+        (callback_request,) = executor.callback_sink.send.call_args.args
+        assert (callback_request.bundle_name, callback_request.bundle_version) == ("old_bundle", "v1")
 
     @pytest.mark.usefixtures("testing_dag_bundle")
     def test_find_and_purge_task_instances_without_heartbeats(self, session, create_dagrun):

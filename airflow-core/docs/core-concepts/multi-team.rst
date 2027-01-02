@@ -74,6 +74,12 @@ Teams are associated with Dags through **Dag Bundles**. A Dag bundle can be owne
 
     The relationship chain is: **Task/Callback → Dag → Dag Bundle → Team**
 
+.. note::
+
+    A run pinned to a bundle version keeps that version's code, but not its team.  If a Dag moves to a
+    bundle owned by another team, rerunning one of its earlier pinned runs executes the original bundle's
+    code, while it is still configured, with the current team's executor, Variables and Connections.
+
 Resource Isolation
 ^^^^^^^^^^^^^^^^^^
 
