@@ -24,7 +24,7 @@ import logging
 import os
 import pathlib
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import attrs
 
@@ -60,6 +60,7 @@ class S3RemoteLogIO(LoggingMixin):  # noqa: D101
     acl_policy: str | None = None
 
     processors = ()
+    clears_local_copy: ClassVar[bool] = True
 
     @classmethod
     def from_config(cls) -> S3RemoteLogIO:

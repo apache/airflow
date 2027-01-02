@@ -22,7 +22,7 @@ import inspect
 import os
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlsplit, urlunsplit
 
 import attrs
@@ -50,6 +50,7 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
     wasb_container: str
 
     processors = ()
+    clears_local_copy: ClassVar[bool] = True
 
     @classmethod
     def from_config(cls) -> WasbRemoteLogIO:

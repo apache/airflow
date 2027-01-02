@@ -53,6 +53,11 @@ class OSSRemoteLogIO(LoggingMixin):  # noqa: D101
 
     processors = ()
 
+    @property
+    def clears_local_copy(self) -> bool:
+        """Return whether local logs are removed after a successful upload."""
+        return self.delete_local_copy
+
     @classmethod
     def from_config(cls) -> OSSRemoteLogIO:
         """Build the remote log IO from Airflow logging configuration."""

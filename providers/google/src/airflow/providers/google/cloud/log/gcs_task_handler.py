@@ -24,7 +24,7 @@ import os
 from collections.abc import Collection
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import attrs
 
@@ -70,6 +70,7 @@ class GCSRemoteLogIO(LoggingMixin):  # noqa: D101
     scopes: Collection[str] | None = _DEFAULT_SCOPESS
 
     processors = ()
+    clears_local_copy: ClassVar[bool] = True
 
     @classmethod
     def from_config(cls) -> GCSRemoteLogIO:

@@ -672,6 +672,13 @@ class FileTaskHandler(logging.Handler):
             worker_log_full_path = Path(self.local_base, worker_log_rel_path)
             sources, local_logs = self._read_from_local(worker_log_full_path)
             source_list.extend(sources)
+        elif self._local_logs_cleared_on_upload():
+            # Handlers that delete or truncate local logs after a successful upload only leave
+            # non-empty files behind when an upload failed (e.g. refusing to overwrite an
+            # unreadable remote log). Read those kept lines so they appear alongside remote logs.
+            worker_log_full_path = Path(self.local_base, worker_log_rel_path)
+            sources, local_logs = self._read_from_local(worker_log_full_path, skip_empty=True)
+            source_list.extend(sources)
         if ti.state in (TaskInstanceState.RUNNING, TaskInstanceState.DEFERRED) and not has_executor_log:
             sources, served_logs = self._read_from_logs_server(ti, worker_log_rel_path)
             source_list.extend(sources)
@@ -876,6 +883,8 @@ class FileTaskHandler(logging.Handler):
     def _read_from_local(
         self,
         worker_log_path: Path,
+        *,
+        skip_empty: bool = False,
     ) -> StreamingLogResponse:
         sources: LogSourceInfo = []
         log_streams: list[RawLogStream] = []
@@ -904,11 +913,20 @@ class FileTaskHandler(logging.Handler):
             # successful ``open`` so ``sources`` and ``log_streams`` stay
             # aligned.
             try:
-                log_stream = _stream_lines_by_chunk(open(resolved_path, encoding="utf-8"))
+                fh = open(resolved_path, encoding="utf-8")
             except OSError:
                 continue
+            if skip_empty:
+                try:
+                    is_empty = os.fstat(fh.fileno()).st_size == 0
+                except OSError:
+                    fh.close()
+                    continue
+                if is_empty:
+                    fh.close()
+                    continue
             sources.append(os.fspath(path))
-            log_streams.append(log_stream)
+            log_streams.append(_stream_lines_by_chunk(fh))
         return sources, log_streams
 
     def _read_from_logs_server(
@@ -977,6 +995,23 @@ class FileTaskHandler(logging.Handler):
                 sources.append(f"Could not read served logs: {e}")
                 logger.exception("Could not read served logs")
         return sources, log_streams
+
+    @staticmethod
+    def _local_logs_cleared_on_upload() -> bool:
+        """
+        Return whether the active remote log handler clears local files on successful upload.
+
+        When True, any non-empty local log remaining for a finished task represents lines whose
+        upload failed and should still be merged into the log view.
+        """
+        try:
+            from airflow.logging_config import get_remote_task_log
+
+            remote_io = get_remote_task_log()
+        except Exception:
+            return False
+
+        return bool(getattr(remote_io, "clears_local_copy", False))
 
     def _read_remote_logs(self, ti, try_number, metadata=None) -> LogResponse | StreamingLogResponse:
         """

@@ -414,3 +414,13 @@ def test_upload_delete_local_copy_removes_empty_parent_and_keeps_base_folder(tmp
         subject.upload(root_log)
         assert not root_log.exists()
         assert tmp_path.exists()
+
+
+@pytest.mark.parametrize("delete_local_copy", [True, False])
+def test_hdfsremotelogio_clears_local_copy_matches_delete_local_copy(tmp_path, delete_local_copy):
+    io = HdfsRemoteLogIO(
+        remote_base="/logs",
+        base_log_folder=tmp_path,
+        delete_local_copy=delete_local_copy,
+    )
+    assert io.clears_local_copy is delete_local_copy
