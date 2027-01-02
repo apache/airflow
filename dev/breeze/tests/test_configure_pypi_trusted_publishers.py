@@ -20,7 +20,10 @@ import argparse
 import importlib.util
 import shlex
 import sys
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -119,3 +122,101 @@ def test_resume_after_rate_limit_selects_only_the_remaining(script, monkeypatch,
     resumed = resume.parse_args(shlex.split(script.build_resume_options(names, stopped_at, only)))
 
     assert script.find_distributions(resumed.only, resumed.start_from) == remaining
+
+
+class FakePublisherForm:
+    """The publisher form; every locator chain on it leads back to the form."""
+
+    def __init__(self, submit):
+        self.click = submit
+        self.first = self
+
+    def filter(self, has):
+        return self
+
+    def locator(self, _selector):
+        return self
+
+    def fill(self, _value):
+        pass
+
+
+class FakePyPIPage:
+    """
+    The publishing page of a project, as PyPI shows it to Playwright.
+
+    While a password is due, PyPI answers with its prompt at the same URL and drops a submitted form.
+    """
+
+    def __init__(self, password_due: bool, due_after_first_submit: bool = False, status: int = 200):
+        self.url = ""
+        self.password_due = password_due
+        self.due_after_first_submit = due_after_first_submit
+        self.status = status
+        self.shows_prompt = False
+        self.publishers: list[str] = []
+        self.submissions = 0
+
+    def goto(self, url):
+        self.url = url
+        self.shows_prompt = self.password_due
+        return SimpleNamespace(status=200 if self.shows_prompt else self.status, headers={})
+
+    def give_password(self, _message):
+        assert self.shows_prompt
+        self.password_due = False
+
+    def submit(self):
+        self.submissions += 1
+        if self.due_after_first_submit and self.submissions == 1:
+            self.password_due = True
+        self.shows_prompt = self.password_due
+        if not self.shows_prompt:
+            self.publishers.append(_publisher())
+
+    def locator(self, selector):
+        if selector == "form[action='/account/reauthenticate/']":
+            return SimpleNamespace(count=lambda: int(self.shows_prompt))
+        if selector == "form":
+            if self.shows_prompt:
+                raise TimeoutError("no publisher form on the password prompt")
+            return FakePublisherForm(self.submit)
+        texts = self.publishers if "publisher-list" in selector else []
+        return SimpleNamespace(all_inner_texts=lambda: texts, inner_text=lambda: "")
+
+    @contextmanager
+    def expect_response(self, _predicate):
+        yield SimpleNamespace(value=SimpleNamespace(status=200, headers={}))
+
+    def wait_for_load_state(self, _state):
+        pass
+
+
+@pytest.mark.parametrize(
+    ("page", "passwords", "submissions"),
+    [
+        pytest.param(FakePyPIPage(password_due=False), 0, 1, id="no-prompt"),
+        pytest.param(FakePyPIPage(password_due=True), 1, 1, id="prompt-on-opening"),
+        pytest.param(
+            FakePyPIPage(password_due=False, due_after_first_submit=True), 1, 2, id="prompt-on-submitting"
+        ),
+    ],
+)
+def test_publisher_is_added_after_the_password_prompt(script, page, passwords, submissions):
+    report = script.Report()
+    with mock.patch.object(script.console, "input", autospec=True, side_effect=page.give_password) as prompt:
+        script.configure(page, AMAZON, report)
+
+    assert report.added == [AMAZON]
+    assert prompt.call_count == passwords
+    assert page.submissions == submissions
+
+
+def test_project_of_another_owner_is_reported_after_the_password_prompt(script):
+    page = FakePyPIPage(password_due=True, status=404)
+    report = script.Report()
+    with mock.patch.object(script.console, "input", autospec=True, side_effect=page.give_password):
+        script.configure(page, AMAZON, report)
+
+    assert report.failed == {AMAZON: "HTTP 404: are you an owner of the project?"}
+    assert page.submissions == 0

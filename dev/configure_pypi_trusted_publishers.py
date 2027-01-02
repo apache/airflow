@@ -75,6 +75,8 @@ REPOSITORY = "airflow"
 WORKFLOW = "publish-providers-to-pypi.yml"
 ENVIRONMENT = "providers-pypi"
 
+REAUTHENTICATION_FORM = "form[action='/account/reauthenticate/']"
+
 
 @dataclass
 class Report:
@@ -134,14 +136,25 @@ def publishing_url(name: str) -> str:
     return f"{PYPI}/manage/project/{name}/settings/publishing/"
 
 
-def wait_for_reauthentication(page, url: str) -> None:
-    """PyPI asks for the password again before some changes; let the user give it in the browser."""
-    while "/account/reauthenticate" in page.url or "/account/login" in page.url:
+def is_authentication_needed(page) -> bool:
+    """
+    Whether PyPI shows its login page or its password prompt.
+
+    The prompt, due 30 minutes after the last password entry, replaces the page without changing its URL.
+    """
+    return "/account/login" in page.url or page.locator(REAUTHENTICATION_FORM).count() > 0
+
+
+def open_authenticated(page, url: str):
+    """Open the page, letting the user log in or confirm the password first; return its response."""
+    response = page.goto(url)
+    while is_authentication_needed(page):
         console.input(
             "[yellow]PyPI asks you to log in or confirm your password in the browser. "
             "Do it there, then press Enter here.[/]"
         )
-        page.goto(url)
+        response = page.goto(url)
+    return response
 
 
 def parse_retry_after(value: str | None) -> float | None:
@@ -183,7 +196,7 @@ def has_publisher(page) -> bool:
     return is_publisher_listed(page.locator("table.table--publisher-list tbody td small").all_inner_texts())
 
 
-def add_publisher(page, name: str) -> None:
+def submit_publisher(page) -> None:
     form = page.locator("form").filter(has=page.locator("input[name='workflow_filename']")).first
     form.locator("input[name='owner']").fill(OWNER)
     form.locator("input[name='repository']").fill(REPOSITORY)
@@ -195,7 +208,14 @@ def add_publisher(page, name: str) -> None:
     page.wait_for_load_state("load")
     if is_rate_limited(page, response.status):
         raise RateLimited(parse_retry_after(response.headers.get("retry-after")))
-    wait_for_reauthentication(page, publishing_url(name))
+
+
+def add_publisher(page, name: str) -> None:
+    submit_publisher(page)
+    while is_authentication_needed(page):
+        # PyPI drops the form that it answers with a password prompt.
+        open_authenticated(page, publishing_url(name))
+        submit_publisher(page)
     if not has_publisher(page):
         errors = page.locator(".notification-bar--danger, .form-errors, .form-error").all_inner_texts()
         raise RuntimeError("; ".join(e.strip() for e in errors if e.strip()) or "the publisher is not listed")
@@ -203,10 +223,9 @@ def add_publisher(page, name: str) -> None:
 
 def configure(page, name: str, report: Report) -> None:
     url = publishing_url(name)
-    response = page.goto(url)
+    response = open_authenticated(page, url)
     if response is not None and response.status == 429:
         raise RateLimited(parse_retry_after(response.headers.get("retry-after")))
-    wait_for_reauthentication(page, url)
     if response is not None and response.status in (403, 404):
         report.failed[name] = f"HTTP {response.status}: are you an owner of the project?"
         return
@@ -346,8 +365,7 @@ def main() -> int:
             str(args.profile_dir), channel=args.channel, headless=False
         )
         page = context.pages[0] if context.pages else context.new_page()
-        page.goto(f"{PYPI}/manage/projects/")
-        wait_for_reauthentication(page, f"{PYPI}/manage/projects/")
+        open_authenticated(page, f"{PYPI}/manage/projects/")
         stopped_at = process(page, on_pypi, report, args)
         context.close()
 
