@@ -117,6 +117,23 @@ if TYPE_CHECKING:
     )
 
 
+def _format_termination_reason(failure_details: FailureDetails) -> str:
+    """Describe why a worker pod failed, using whatever details Kubernetes reported."""
+    reason = (
+        failure_details.get("pod_reason") or failure_details.get("container_reason") or "an unknown reason"
+    )
+    message = f"Pod failed because of {reason}"
+    details = {
+        "pod_message": failure_details.get("pod_message"),
+        "container_name": failure_details.get("container_name"),
+        "container_reason": failure_details.get("container_reason"),
+        "exit_code": failure_details.get("exit_code"),
+        "container_message": failure_details.get("container_message"),
+    }
+    extra = ", ".join(f"{name}: {value}" for name, value in details.items() if value is not None)
+    return f"{message} ({extra})" if extra else message
+
+
 @dataclass
 class _PodLaunchAttempt:
     """
@@ -931,8 +948,7 @@ class KubernetesExecutor(BaseExecutor):
                 container_type = failure_details.get("container_type")
                 container_name = failure_details.get("container_name")
 
-                termination_reason = f"Pod failed because of {pod_reason}"
-
+                termination_reason = _format_termination_reason(failure_details)
                 task_key_str = str(key)
                 self.log.warning(
                     "Task %s failed in pod %s/%s. Pod phase: %s, reason: %s, message: %s, "
