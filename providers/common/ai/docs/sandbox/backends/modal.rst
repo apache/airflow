@@ -143,13 +143,13 @@ provisioned:
      - Nothing
      - Open egress
    * - ``allow_egress_to_cidrs=[...]``
-     - ``outbound_cidr_allowlist``
+     - An ``outbound_policy`` with an IP route
      - Enforced on the destination address, for any port and protocol
    * - ``allow_egress_to=[...]``
      - Nothing; the sandbox is not created
      - The task fails, unless the backend has ``egress_enforcement="sni"``
    * - ``allow_egress_to=[...]`` with ``egress_enforcement="sni"``
-     - ``outbound_domain_allowlist``
+     - An ``outbound_policy`` with a TLS route
      - Matched against the hostname in the TLS handshake, with the caveats below
    * - Either allowlist with ``block_network=False``
      - Nothing; the sandbox is not created
@@ -175,9 +175,9 @@ Allow an address range
 ^^^^^^^^^^^^^^^^^^^^^^
 
 ``allow_egress_to_cidrs`` needs no opt-in: Modal decides on the destination address, for
-any port and protocol. Measured on 2026-09-22 with
+any port and protocol. Measured on 2026-12-25 with
 ``["1.1.1.1/32"]``: the listed address connected on 443 and on 53, and an unlisted
-address timed out on both. It suits one service at a fixed public address. It cannot
+address was refused on both. It suits one service at a fixed public address. It cannot
 serve a package registry behind a CDN, whose addresses rotate faster than a sandbox
 lives. To allow two ranges:
 
@@ -195,17 +195,20 @@ lives. To allow two ranges:
   network needs a public address, or a way onto your network that Modal provides and
   this backend does not configure. Modal's allowlist also rejects IPv6 ranges, and the
   sandbox has no IPv6 route.
-- **Hostnames still resolve.** Modal's resolver inside the sandbox answers every
-  lookup, so ``pypi.org`` resolves and a connection to it then times out. The tool
-  description tells the model this, so that a successful lookup is not read as a
-  reachable host. DNS is still a channel out; only ``block_network=True`` with no
-  allowlist closes it.
+- **Hostnames do not resolve.** Modal answers DNS only for names on the hostname list, so
+  under an address list alone every lookup fails, including one for a name that points at
+  a listed address. The tool description tells the model to connect by IP address. For a
+  service that needs its name, for TLS or a ``Host`` header, have the client map the name to
+  the address, as ``curl --resolve api.example.com:443:203.0.113.10`` does.
+- **A listed DNS server still answers.** Modal filters its own resolver, not queries sent
+  to a listed address. ``1.1.1.1/32``, for example, lets sandbox code look up any name and
+  carry data out in the queries.
 - **Entries are canonical CIDR.** A bare address is written as ``/32``. A range with
   host bits set is refused rather than widened, because that is not what was written:
 
   .. code-block:: text
 
-      airflow.providers.common.ai.sandbox.base.SandboxTerminalError: SandboxSpec.allow_egress_to_cidrs must contain IPv4 address ranges in CIDR notation, such as '203.0.113.0/24' or '203.0.113.7/32', because Modal matches them against the destination address without checking them. These entries are not: ['203.0.113.1/24']. A hostname belongs in allow_egress_to; a range with host bits set, such as '203.0.113.1/24', must be written as the network it means; and Modal's allowlist does not support IPv6.
+      airflow.providers.common.ai.sandbox.base.SandboxTerminalError: SandboxSpec.allow_egress_to_cidrs must contain IPv4 address ranges in CIDR notation, such as '203.0.113.0/24' or '203.0.113.7/32', because Modal matches them against the destination address. These entries are not: ['203.0.113.1/24']. A hostname belongs in allow_egress_to; a range with host bits set, such as '203.0.113.1/24', must be written as the network it means; and Modal's allowlist does not support IPv6.
 
   ``0.0.0.0/0`` is refused too, because an allowlist of every address is an open
   network:
@@ -217,28 +220,26 @@ lives. To allow two ranges:
 Allow a hostname
 ^^^^^^^^^^^^^^^^
 
-Modal enforces a hostname allowlist only by matching the name in the TLS handshake, so the
-backend refuses ``allow_egress_to`` by default:
+The backend enforces a hostname allowlist by matching the name in the TLS handshake, so it
+refuses ``allow_egress_to`` by default:
 
 .. code-block:: text
 
-    airflow.providers.common.ai.sandbox.base.SandboxTerminalError: SandboxSpec names a hostname allowlist, which Modal can only enforce by matching the TLS SNI: it allows TLS on port 443 to those hosts, but leaves DNS open for every hostname and cannot stop a host that shares a TLS endpoint with an allowed one from being reached. Pass ModalSandboxBackend(egress_enforcement='sni') to accept that, use allow_egress_to_cidrs for a destination with a fixed address, which Modal enforces at the address layer, or use SandboxSpec(block_network=True) with no allowlist, which Modal enforces exactly and which also blocks DNS.
+    airflow.providers.common.ai.sandbox.base.SandboxTerminalError: SandboxSpec names a hostname allowlist, which this backend enforces by matching the TLS SNI: it allows TLS on port 443 to those hosts, but cannot stop a host that shares a TLS endpoint with an allowed one from being reached. Pass ModalSandboxBackend(egress_enforcement='sni') to accept that, use allow_egress_to_cidrs for a destination with a fixed address, which Modal enforces at the address layer, or use SandboxSpec(block_network=True) with no allowlist, which Modal enforces exactly.
 
 With the opt-in, TLS on port 443 to a listed host connects and any other host is refused
 at once. Everything else follows from matching only the name:
 
-- **Non-TLS traffic is dropped, not refused.** A plain HTTP connection to a listed
-  host stalls until the client gives up, around two minutes of TCP retries for one
-  address, so with the 60 s default command budget the model reads
-  ``[timed out after 60s]`` and concludes its command was slow, never that the
-  network stopped it.
+- **Only TLS on port 443 gets through.** A plain HTTP connection to a listed host fails.
 - **The destination address is not part of the decision.** A connection opened to
   an unrelated address while presenting a listed name is routed to the listed host
   and answered by it: connecting to ``8.8.8.8:443`` with ``pypi.org`` in the
   handshake returns the certificate and content of ``pypi.org``.
-- **DNS resolution stays open for every hostname**, listed or not, against
-  authoritative servers outside Modal. A freshly generated label under a domain the
-  operator controls resolves and returns its answer, so this is a two-way channel.
+- **A wildcard does not cover the domain itself.** ``*.example.com`` matches
+  ``www.example.com`` but not ``example.com``. List both if the agent needs both.
+- **DNS answers only for the listed names.** Any other lookup returns ``NXDOMAIN``. A
+  wildcard entry lets lookups through for names under it, so list one only for a domain
+  whose operator you trust.
 - **A host that shares a TLS endpoint with a listed one can be reached** by
   presenting the listed name in the handshake and the other in the request. With
   ``pypi.org`` as the only allowed host, a TLS session opened to
@@ -247,7 +248,10 @@ at once. Everything else follows from matching only the name:
   co-tenancy of the same TLS endpoint that matters, which you cannot check from
   outside and which can change without notice.
 
-To accept that and have the allowlist applied, pass ``egress_enforcement="sni"``:
+Modal also has HTTPS routes, which check the ``Host`` header as well. They decrypt the
+sandbox's TLS traffic, so the backend does not use them.
+
+To accept the limits above and have the allowlist applied, pass ``egress_enforcement="sni"``:
 
 .. code-block:: python
 
@@ -256,13 +260,12 @@ To accept that and have the allowlist applied, pass ``egress_enforcement="sni"``
         spec=SandboxSpec(block_network=True, allow_egress_to=["pypi.org", "files.pythonhosted.org"]),
     )
 
-Entries must be bare hostnames or one leading ``*.`` label, because Modal applies the
-list without checking it, and anything else would silently match nothing or, for a bare
-``*``, everything:
+Entries must be bare hostnames or one leading ``*.`` label. The backend refuses anything
+else, including a bare ``*``, which Modal would accept and match against every host:
 
 .. code-block:: text
 
-    airflow.providers.common.ai.sandbox.base.SandboxTerminalError: SandboxSpec.allow_egress_to must contain bare hostnames, optionally with a leading '*.' wildcard label, because Modal matches them against the hostname in the TLS handshake. These entries are not hostnames and would silently match nothing, or everything: ['https://pypi.org']. Write 'pypi.org' or '*.pythonhosted.org', not a URL, a host:port, a bare '*', or a single label such as 'localhost'.
+    airflow.providers.common.ai.sandbox.base.SandboxTerminalError: SandboxSpec.allow_egress_to must contain bare hostnames, optionally with a leading '*.' wildcard label, because Modal matches them against the hostname in the TLS handshake. These entries are not hostnames it can match: ['https://pypi.org']. Write 'pypi.org' or '*.pythonhosted.org', not a URL, a host:port, a bare '*', or a single label such as 'localhost'.
 
 **Combining the two lists weakens the address one.** Modal applies them together, and
 traffic matching either passes. Measured, adding ``pypi.org`` to the hostname list
