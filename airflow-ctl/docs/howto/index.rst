@@ -179,6 +179,11 @@ These visual references show the full command syntax, options, and parameters fo
   :width: 60%
   :alt: airflowctl Connections Command
 
+When importing connections from JSON in a multi-team deployment, include
+``"team_name": "analytics"`` in a connection's details to set its team. When
+overwriting an existing connection, omit ``team_name`` to keep its current
+team or specify ``"team_name": null`` to clear it.
+
 **Dags**
 ''''''''
 .. image:: ../images/output_dags.svg

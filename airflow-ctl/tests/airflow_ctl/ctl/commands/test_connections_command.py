@@ -170,29 +170,44 @@ class TestCliConnectionCommands:
                 api_client=api_client,
             )
 
-        # Verify that ``extra`` was passed as None (not {} which would fail
-        # Pydantic validation) and all other absent keys default correctly.
+        # Absent keys (``extra`` included) are not passed at all: they stay unset instead of
+        # being sent as ``{}`` (which fails validation) or as an explicit ``None``.
         mock_body.assert_called_once_with(
             connection_id=self.connection_id,
             conn_type="test_type",
             host="test_host",
-            login=None,
-            password=None,
-            port=None,
-            extra=None,
-            description="",
         )
 
-    def test_import_preserves_schema(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "supplied_fields",
+        [
+            pytest.param({}, id="none-supplied"),
+            pytest.param(
+                {
+                    "host": "test_host",
+                    "login": "test_login",
+                    "password": "test_password",
+                    "port": 5432,
+                    "extra": "{}",
+                    "description": "test description",
+                    "schema": "warehouse",
+                    "team_name": "analytics",
+                },
+                id="all-supplied",
+            ),
+            pytest.param(
+                dict.fromkeys(
+                    ("host", "login", "password", "port", "extra", "description", "schema", "team_name")
+                ),
+                id="all-explicit-null",
+            ),
+            pytest.param({"schema": "warehouse", "team_name": None}, id="some-supplied"),
+        ],
+    )
+    def test_import_sends_only_supplied_optional_fields(self, tmp_path, monkeypatch, supplied_fields):
         monkeypatch.chdir(tmp_path)
         json_path = tmp_path / self.export_file_name
-        connection_file = {
-            self.connection_id: {
-                "conn_type": "postgres",
-                "host": "test_host",
-                "schema": "warehouse",
-            }
-        }
+        connection_file = {self.connection_id: {"conn_type": "postgres", **supplied_fields}}
 
         json_path.write_text(json.dumps(connection_file))
 
@@ -201,8 +216,13 @@ class TestCliConnectionCommands:
             assert request.url.path == "/api/v2/connections"
             request_body = json.loads(request.content.decode())
             entity = request_body["actions"][0]["entities"][0]
-            assert entity["schema"] == "warehouse"
-            assert "schema_" not in entity
+            # Omitted fields must be left out of the payload so an overwrite keeps the stored values,
+            # while supplied values (an explicit ``null`` included) are sent as they are.
+            assert entity == {
+                "connection_id": self.connection_id,
+                "conn_type": "postgres",
+                **supplied_fields,
+            }
             return httpx.Response(200, json=self.bulk_response_success.model_dump())
 
         api_client = Client(

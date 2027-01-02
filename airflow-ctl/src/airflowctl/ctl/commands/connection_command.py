@@ -34,6 +34,19 @@ from airflowctl.api.datamodels.generated import (
 )
 from airflowctl.ctl.utils.validation import split_validation_errors
 
+# Passed to ``ConnectionBody`` only when the file sets them: an omitted field stays unset, so the bulk
+# request leaves it out and an overwrite keeps the stored value, while an explicit ``null`` still clears it.
+_OPTIONAL_CONNECTION_FIELDS = (
+    "host",
+    "login",
+    "password",
+    "port",
+    "extra",
+    "description",
+    "schema",
+    "team_name",
+)
+
 
 def _build_connection_body(connection_id: str, details: dict[str, Any], filename: str) -> ConnectionBody:
     """Build a ``ConnectionBody``, exiting with a readable message naming the connection if it is invalid."""
@@ -41,13 +54,7 @@ def _build_connection_body(connection_id: str, details: dict[str, Any], filename
         return ConnectionBody(
             connection_id=connection_id,
             conn_type=details.get("conn_type"),  # type: ignore[arg-type]
-            host=details.get("host"),
-            login=details.get("login"),
-            password=details.get("password"),
-            port=details.get("port"),
-            extra=details.get("extra"),
-            description=details.get("description", ""),
-            **({"schema": details["schema"]} if "schema" in details else {}),
+            **{key: details[key] for key in _OPTIONAL_CONNECTION_FIELDS if key in details},
         )
     except ValidationError as e:
         missing, invalid = split_validation_errors(ConnectionBody, e, str)
