@@ -548,15 +548,17 @@ class ShellParams:
             if self.docker_host.startswith(unix_prefix):
                 # Socket is locally available
                 socket_path = Path(self.docker_host[len(unix_prefix) :])
-                if (
-                    get_host_os() == "darwin"
-                    and socket_path.resolve() == (Path.home() / ".docker" / "run" / "docker.sock").resolve()
-                ):
-                    # We are running on MacOS and the socket is the default "user" bound one
-                    # We need to pretend that we are running on Linux and use the default socket
-                    # in the VM instead - see https://github.com/docker/for-mac/issues/6545
-                    compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_DOCKER_SOCKET_PATH)
-                    return
+                if get_host_os() == "darwin":
+                    # Docker Desktop and Colima forward the daemon socket to the host. Bind
+                    # mounts are resolved inside the VM, where the forwarded path doesn't exist.
+                    resolved = socket_path.resolve()
+                    home = Path.home()
+                    if resolved == (home / ".docker" / "run" / "docker.sock").resolve() or (
+                        resolved.parent.parent == (home / ".colima").resolve()
+                        and resolved.name == "docker.sock"
+                    ):
+                        compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_DOCKER_SOCKET_PATH)
+                        return
                 if socket_path.is_socket():
                     generated_compose_file.write_text(generated_socket_compose_file(socket_path.as_posix()))
                     compose_file_list.append(generated_compose_file)
