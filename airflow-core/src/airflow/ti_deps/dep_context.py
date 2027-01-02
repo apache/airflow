@@ -40,6 +40,12 @@ if TYPE_CHECKING:
 
 
 @attr.define
+class _FinishedTIsLookup:
+    source: list[SchedulingTI] | None = None
+    by_task_id: dict[str, list[SchedulingTI]] = attr.ib(factory=dict)
+
+
+@attr.define
 class DepContext:
     """
     A base class for dependency contexts.
@@ -186,7 +192,17 @@ class DepContext:
     task mid-pass adds task instances but not skip decisions, so it never needs invalidating.
     """
 
-    def ensure_finished_tis(self, dag_run: DagRun, session: Session) -> list[SchedulingTI]:
+    finished_tis_lookup: _FinishedTIsLookup = attr.ib(factory=_FinishedTIsLookup, repr=False)
+    """
+    Per-pass lookup of :attr:`finished_tis` by task id, so a dependency reads only its upstream task ids
+    instead of scanning the whole list.
+
+    ``attrs.evolve`` copies share it (``init=True``, see :attr:`upstream_task_id_counts`). It is rebuilt
+    when ``finished_tis`` is a different list, such as one a copy fetched for itself. Code that changes
+    the list in place must call :meth:`invalidate_finished_tis_lookup`.
+    """
+
+    def _ensure_finished_tis(self, dag_run: DagRun, session: Session) -> list[SchedulingTI]:
         """
         Ensure finished_tis is populated if it's currently None, which allows running tasks without dag_run.
 
@@ -206,6 +222,24 @@ class DepContext:
         else:
             finished_tis = self.finished_tis
         return finished_tis
+
+    def get_finished_tis_by_task_id(
+        self, dag_run: DagRun, *, session: Session
+    ) -> Mapping[str, list[SchedulingTI]]:
+        """Return the finished task instances of the run by task id, see :attr:`finished_tis_lookup`."""
+        finished_tis = self._ensure_finished_tis(dag_run, session=session)
+        lookup = self.finished_tis_lookup
+        if lookup.source is not finished_tis:
+            by_task_id: dict[str, list[SchedulingTI]] = {}
+            for finished_ti in finished_tis:
+                by_task_id.setdefault(finished_ti.task_id, []).append(finished_ti)
+            lookup.source = finished_tis
+            lookup.by_task_id = by_task_id
+        return lookup.by_task_id
+
+    def invalidate_finished_tis_lookup(self) -> None:
+        """Drop the lookup of :attr:`finished_tis` after the list was changed in place."""
+        self.finished_tis_lookup.source = None
 
     mapped_ti_counts: dict[tuple[str, str, str, frozenset[tuple[str, ProducerContext]]], int] = attr.ib(
         factory=dict, repr=False
