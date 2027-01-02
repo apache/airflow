@@ -69,6 +69,18 @@ def test_sandbox_example_dag_file_loads():
     assert always_defined <= set(dagbag.dag_ids)
 
 
+def test_sandbox_example_runs_the_harness_container_without_network():
+    # Skipped in the test, not for the module: the other examples do not need the harness.
+    docker_container = pytest.importorskip("pydantic_ai_harness.docker_container")
+    with conf_vars({("core", "load_examples"): "False"}):
+        dagbag = DagBag(dag_folder=str(EXAMPLE_DAGS_DIR / "example_sandbox_toolset.py"))
+
+    assert dagbag.import_errors == {}
+    task = dagbag.dags["example_sandbox_harness_docker"].get_task("run_script")
+    (container,) = [item for item in task.capabilities if isinstance(item, docker_container.DockerContainer)]
+    assert container.allow_internet_access is False
+
+
 def test_http_toolset_example_dag_file_loads():
     with conf_vars({("core", "load_examples"): "False"}):
         dagbag = DagBag(dag_folder=str(EXAMPLE_DAGS_DIR / "example_http_toolset.py"))
