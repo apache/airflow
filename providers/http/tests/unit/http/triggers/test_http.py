@@ -24,7 +24,9 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from aiohttp import web
 from aiohttp.client_reqrep import ClientResponse
+from aiohttp.test_utils import TestServer
 from multidict import CIMultiDict, CIMultiDictProxy
 from requests.structures import CaseInsensitiveDict
 from yarl import URL
@@ -196,6 +198,44 @@ class TestHttpTrigger:
         assert response.encoding == client_response.get_encoding()
         assert response.reason == client_response.reason
         assert dict(response.cookies) == dict(client_response.cookies)
+
+    @pytest.mark.asyncio
+    async def test_trigger_follows_a_redirect(self, create_connection_without_db):
+        async def moved(request: web.Request) -> web.Response:
+            # No charset, so the encoding of this response cannot be guessed from its body either.
+            return web.Response(
+                status=302, body=b"moved", content_type="text/html", headers={"Location": "/final"}
+            )
+
+        async def final(request: web.Request) -> web.Response:
+            return web.json_response({"ok": True})
+
+        app = web.Application()
+        app.router.add_get("/moved", moved)
+        app.router.add_get("/final", final)
+        async with TestServer(app) as server:
+            create_connection_without_db(
+                Connection(
+                    conn_id="http_redirect_live",
+                    conn_type="http",
+                    host=server.host,
+                    port=server.port,
+                    schema="http",
+                )
+            )
+            trigger = HttpTrigger(http_conn_id="http_redirect_live", method="GET", endpoint="moved")
+
+            event = await trigger.run().asend(None)
+
+        assert event.payload["status"] == "success", event.payload
+        response = HttpResponseSerializer.deserialize(event.payload["response"])
+        assert response.json() == {"ok": True}
+        [redirect] = response.history
+        assert redirect.status_code == 302
+        assert redirect.headers["Location"] == "/final"
+        # aiohttp releases redirect responses without reading them, so their bodies are not available.
+        assert redirect.content == b""
+        assert redirect.encoding == "ISO-8859-1"
 
     @pytest.mark.asyncio
     @mock.patch("aiohttp.client.ClientSession.post", autospec=True)

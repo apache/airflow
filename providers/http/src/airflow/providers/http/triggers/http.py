@@ -30,6 +30,7 @@ import requests
 from asgiref.sync import sync_to_async
 from requests.cookies import RequestsCookieJar
 from requests.structures import CaseInsensitiveDict
+from requests.utils import get_encoding_from_headers
 
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_0_PLUS
@@ -201,15 +202,27 @@ class HttpTrigger(BaseTrigger):
             return response
 
     @staticmethod
-    async def _convert_response(client_response: ClientResponse) -> requests.Response:
-        """Convert aiohttp.client_reqrep.ClientResponse to requests.Response."""
+    async def _convert_response(
+        client_response: ClientResponse, *, read_body: bool = True
+    ) -> requests.Response:
+        """
+        Convert aiohttp.client_reqrep.ClientResponse to requests.Response.
+
+        :param read_body: Whether to read the body. aiohttp releases the responses of redirects
+            it follows without reading them, so their bodies cannot be read.
+        """
         response = requests.Response()
-        response._content = await client_response.read()
+        response._content = await client_response.read() if read_body else b""
         response.status_code = client_response.status
         response.headers = CaseInsensitiveDict(client_response.headers)
         response.url = str(client_response.url)
-        response.history = [await HttpTrigger._convert_response(h) for h in client_response.history]
-        response.encoding = client_response.get_encoding()
+        response.history = [
+            await HttpTrigger._convert_response(h, read_body=False) for h in client_response.history
+        ]
+        # Without a body, get_encoding() cannot guess a charset, so use the headers like requests does.
+        response.encoding = (
+            client_response.get_encoding() if read_body else get_encoding_from_headers(response.headers)
+        )
         response.reason = str(client_response.reason)
         cookies = RequestsCookieJar()
         for k, v in client_response.cookies.items():
