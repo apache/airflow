@@ -40,6 +40,7 @@ from airflow.providers.common.ai.exceptions import HITLMaxIterationsError
 from airflow.providers.common.ai.mixins.hitl_review import (
     _MAX_CONSECUTIVE_XCOM_PULL_FAILURES,
     HITLReviewMixin,
+    _push_review_xcom,
 )
 from airflow.providers.common.ai.utils.hitl_review import (
     XCOM_AGENT_OUTPUT_PREFIX,
@@ -56,7 +57,7 @@ from airflow.providers.standard.exceptions import (
     HITLTimeoutError,
     HITLTriggerEventError,
 )
-from airflow.sdk.execution_time.comms import GetXCom, XComResult
+from airflow.sdk.execution_time.comms import GetXCom, SetXCom, XComResult
 
 from unit.common.ai.notifiers import CallbackNotifier, RecordingNotifier
 
@@ -65,6 +66,8 @@ if AIRFLOW_V_3_3_PLUS:
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.notifier import BaseNotifier
+
+pytestmark = pytest.mark.usefixtures("review_xcoms_on_ti")
 
 MIXIN = "airflow.providers.common.ai.mixins.hitl_review"
 REVIEW_SUBJECT = "Review the output of task `test_task`"
@@ -192,6 +195,26 @@ class TestToString:
         HITLReviewMixin._to_string(_NoSchema())
 
         assert any("Cannot serialize a _NoSchema" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize("map_index", [-1, 3])
+def test_review_xcoms_are_written_without_the_xcom_backend(mock_supervisor_comms, map_index):
+    ti = _make_mock_ti_with_xcom_from_supervisor(None, map_index=map_index)
+    value = wrap_review_text("Output", dag_id="test_dag")
+
+    _push_review_xcom(ti, key=f"{XCOM_AGENT_OUTPUT_PREFIX}1", value=value)
+
+    ti.xcom_push.assert_not_called()
+    mock_supervisor_comms.send.assert_called_once_with(
+        SetXCom(
+            key=f"{XCOM_AGENT_OUTPUT_PREFIX}1",
+            value=value,
+            dag_id="test_dag",
+            run_id="run_1",
+            task_id="test_task",
+            map_index=map_index,
+        )
+    )
 
 
 class TestHITLReviewMixin:

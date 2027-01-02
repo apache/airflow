@@ -25,6 +25,14 @@
 Changelog
 ---------
 
+.. note::
+  Human reviews of agent output (``enable_hitl_review``) no longer use a custom ``[core] xcom_backend``
+
+  The session, outputs and feedback of a review are stored in the metadata database whatever
+  their size, and the API server reads them from there. It no longer needs the backend or access
+  to its storage for reviews. A review started before the upgrade with a backend that keeps values
+  outside the database cannot be shown after it: clear the task to start the review again.
+
 .. warning::
   **More tool output is now masked before other capabilities see it**
 

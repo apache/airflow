@@ -41,6 +41,7 @@ if AIRFLOW_V_3_1_PLUS:
 
     from fastapi import Depends, FastAPI, HTTPException, Query
     from fastapi.staticfiles import StaticFiles
+    from pydantic import ValidationError
     from sqlalchemy import delete, select
     from sqlalchemy.orm import Session
 
@@ -67,7 +68,7 @@ if AIRFLOW_V_3_1_PLUS:
         unwrap_review_text,
         wrap_review_text,
     )
-    from airflow.providers.common.compat.sdk import XCom, timezone
+    from airflow.providers.common.compat.sdk import timezone
     from airflow.sdk import TaskInstanceState
     from airflow.utils.session import create_session
 
@@ -89,10 +90,16 @@ if AIRFLOW_V_3_1_PLUS:
 
     SessionDep = Annotated[Session, Depends(_get_session)]
 
-    def _load_xcom_value(row: XComModel) -> Any:
-        """Resolve an XCom row through the configured XCom backend, the way workers read it."""
-        # Where it exists, ``_load`` prefers a backend's ``load_value`` over ``deserialize_value``.
-        return getattr(XCom, "_load", XCom.deserialize_value)(row)
+    def _parse_session(raw: Any) -> AgentSessionData:
+        """Validate the stored review session."""
+        try:
+            return AgentSessionData.model_validate(raw)
+        except ValidationError:
+            raise HTTPException(
+                status_code=409,
+                detail="The review session stored for this task cannot be read. A review started by an earlier "
+                "version of the common.ai provider with a custom XCom backend has to be started again: clear the task.",
+            )
 
     def _read_xcom(
         session: Session,
@@ -104,7 +111,7 @@ if AIRFLOW_V_3_1_PLUS:
         region_id: UUID | None,
         key: str,
     ):
-        """Read a single XCom value through the configured XCom backend."""
+        """Read a single XCom value as the plain JSON stored in the database, without the XCom backend."""
         scope: dict[str, Any] = (
             {"region_id": region_id, "include_node_regions": False} if AIRFLOW_V_3_4_PLUS else {}
         )
@@ -118,9 +125,7 @@ if AIRFLOW_V_3_1_PLUS:
             **scope,
         )
         row = session.scalars(read).first()
-        if row is None:
-            return None
-        return _load_xcom_value(row)
+        return None if row is None else row.value
 
     def _read_xcom_by_prefix(
         session: Session,
@@ -135,9 +140,9 @@ if AIRFLOW_V_3_1_PLUS:
         """
         Read all iteration-keyed XCom entries matching *prefix* (e.g. ``airflow_hitl_review_agent_output_``).
 
-        Each entry is read through the XCom backend, and its text is taken from what ``wrap_review_text``
-        wrapped for this Dag. Any other value, such as one written before entries were wrapped, is returned
-        as stored: a reference in it may point to another Dag's XCom, so what it resolves to is not shown.
+        Each entry is read as the plain JSON stored in the database, and its text is taken from what
+        ``wrap_review_text`` wrapped for this Dag. Any other value, such as one written before entries were
+        wrapped or a reference an XCom backend stored, is returned as stored.
         """
         if AIRFLOW_V_3_4_PLUS:
             read = XComModel.get_many(
@@ -162,7 +167,7 @@ if AIRFLOW_V_3_1_PLUS:
         for row in session.scalars(query):
             suffix = row.key[len(prefix) :]
             if suffix.isdigit():
-                text = unwrap_review_text(_load_xcom_value(row), dag_id=dag_id)
+                text = unwrap_review_text(row.value, dag_id=dag_id)
                 result[int(suffix)] = row.value if text is None else text
         return result
 
@@ -318,7 +323,7 @@ if AIRFLOW_V_3_1_PLUS:
         )
         if raw is None:
             return None
-        sess_data = AgentSessionData.model_validate(raw)
+        sess_data = _parse_session(raw)
         outputs = _read_xcom_by_prefix(
             session,
             dag_id=dag_id,
@@ -517,7 +522,7 @@ if AIRFLOW_V_3_1_PLUS:
         raw = _read_xcom(session, **coordinates, key=XCOM_AGENT_SESSION)
         if raw is None:
             raise HTTPException(status_code=404, detail="No matching session found.")
-        sess_data = AgentSessionData.model_validate(raw)
+        sess_data = _parse_session(raw)
         if sess_data.status != SessionStatus.PENDING_REVIEW:
             raise HTTPException(
                 status_code=409,
