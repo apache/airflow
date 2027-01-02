@@ -534,16 +534,15 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         **kwargs: Any,
     ) -> None:
         """
-        Create a file with data in the file system.
+        Write a local file to a file in the file system, as :meth:`load_file` does.
 
         :param file_system_name: Name of the file system or instance of FileSystemProperties.
-        :param file_name: Name of the file to be created with name.
-        :param file_path: Path to the file to load.
-        :param overwrite: Boolean flag to overwrite an existing file or not.
+        :param file_name: Name of the file to be created, directories included.
+        :param file_path: Path of the local file to write.
+        :param overwrite: Whether to replace an existing file. See :meth:`load_file`.
+        :param kwargs: Options of ``DataLakeFileClient.upload_data``. See :meth:`load_file`.
         """
-        file_client = self.create_file(file_system_name, file_name)
-        with open(file_path, "rb") as data:
-            file_client.upload_data(data, overwrite=overwrite, **kwargs)
+        self.load_file(file_system_name, file_name, file_path, overwrite=overwrite, **kwargs)
 
     @staticmethod
     def _split_upload_options(
@@ -694,18 +693,22 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         **kwargs: Any,
     ) -> None:
         """
-        Upload data to a file.
+        Write a local file to a file in a directory of the file system, as :meth:`load_file` does.
 
         :param file_system_name: Name of the file system or instance of FileSystemProperties.
         :param directory_name: Name of the directory.
-        :param file_name: Name of the file to be created with name.
-        :param file_path: Path to the file to load.
-        :param overwrite: Boolean flag to overwrite an existing file or not.
+        :param file_name: Name of the file to be created in the directory.
+        :param file_path: Path of the local file to write.
+        :param overwrite: Whether to replace an existing file. See :meth:`load_file`.
+        :param kwargs: Options of ``DataLakeFileClient.upload_data``. See :meth:`load_file`.
         """
-        directory_client = self.get_directory_client(file_system_name, directory_name=directory_name)
-        file_client = directory_client.create_file(file_name, **kwargs)
-        with open(file_path, "rb") as data:
-            file_client.upload_data(data, overwrite=overwrite, **kwargs)
+        self.load_file(
+            file_system_name,
+            f"{directory_name.strip('/')}/{file_name}",
+            file_path,
+            overwrite=overwrite,
+            **kwargs,
+        )
 
     def list_files_directory(
         self, file_system_name: FileSystemProperties | str, directory_name: str
