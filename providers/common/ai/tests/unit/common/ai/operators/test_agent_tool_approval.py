@@ -358,6 +358,24 @@ class TestPause:
             with pytest.raises(UnsupportedToolDeferralError, match="need external execution"):
                 _operator(model, [FunctionToolset(tools=[slow_job])]).execute(_context(_FakeTaskStateStore()))
 
+    @pytest.mark.parametrize(("emit", "pushes"), [(True, True), (False, False)])
+    def test_a_refused_pause_pushes_the_transcript_it_got_to(self, emit, pushes):
+        def slow_job() -> str:
+            raise CallDeferred
+
+        def model(messages, info):
+            return ModelResponse(parts=[ToolCallPart("slow_job", {})])
+
+        ctx = _context(_FakeTaskStateStore())
+        with patch(UPSERT, autospec=True):
+            with pytest.raises(UnsupportedToolDeferralError, match="need external execution"):
+                _operator(model, [FunctionToolset(tools=[slow_job])], emit_message_history=emit).execute(ctx)
+
+        pushed = {c.kwargs["key"]: c.kwargs["value"] for c in ctx["task_instance"].xcom_push.call_args_list}
+        assert ("failed_message_history" in pushed) is pushes
+        if pushes:
+            assert "slow_job" in pushed["failed_message_history"]
+
 
 class TestNotifiers:
     """``tool_approval_notifiers`` tell the reviewer about each request the task writes."""
@@ -834,6 +852,44 @@ class TestResume:
         pushed = {c.kwargs["key"]: c.kwargs["value"] for c in ctx["task_instance"].xcom_push.call_args_list}
         assert "order 1 costs $10" in pushed["message_history"]
         assert "refunded order 1" in pushed["message_history"]
+
+    @pytest.mark.parametrize(("kwargs", "pushes"), [({"message_history": []}, True), ({}, False)])
+    def test_a_failed_resume_pushes_the_transcript_it_got_to(self, kwargs, pushes):
+        shop, store = _Shop(), _FakeTaskStateStore()
+        model = _fails_once_after_refund(_lookup_and_refund)
+        paused = _pause(_operator(model, [shop.toolset()], **kwargs), _context(store))
+        ctx = _context(store)
+
+        with pytest.raises(RuntimeError, match="model unavailable"):
+            _operator(model, [shop.toolset()], **kwargs).resume_after_tool_approval(
+                ctx, **paused.kwargs, event=APPROVE
+            )
+
+        pushed = {c.kwargs["key"]: c.kwargs["value"] for c in ctx["task_instance"].xcom_push.call_args_list}
+        assert ("failed_message_history" in pushed) is pushes
+        if pushes:
+            assert "refunded order 1" in pushed["failed_message_history"]
+            assert "message_history" not in pushed
+
+    def test_an_approved_tool_that_raises_on_resume_pushes_the_transcript_it_got_to(self):
+        shop, store = _Shop(), _FakeTaskStateStore()
+        paused = _pause(
+            _operator(_lookup_and_refund, [shop.toolset()], emit_message_history=True), _context(store)
+        )
+
+        def refund(order_id: int) -> str:
+            raise RuntimeError("refund service down")
+
+        failing = FunctionToolset(tools=[refund]).approval_required(lambda ctx, tool_def, args: True)
+        ctx = _context(store)
+        with pytest.raises(RuntimeError, match="refund service down"):
+            _operator(_lookup_and_refund, [failing], emit_message_history=True).resume_after_tool_approval(
+                ctx, **paused.kwargs, event=APPROVE
+            )
+
+        pushed = {c.kwargs["key"]: c.kwargs["value"] for c in ctx["task_instance"].xcom_push.call_args_list}
+        assert "c-refund" in pushed["failed_message_history"]
+        assert "message_history" not in pushed
 
     @staticmethod
     def _seed_earlier_attempts_spend(store: _FakeTaskStateStore, requests: int) -> None:
