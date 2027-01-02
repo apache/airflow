@@ -202,7 +202,7 @@ class NeptuneImportTaskCompleteTrigger(AwsBaseWaiterTrigger):
     """
     Triggers when a Neptune import task successfully completes.
 
-    :param task_id: Import task id to monitor
+    :param import_task_id: Import task id to monitor
     :param waiter_delay: The amount of time in seconds to wait between attempts.
     :param waiter_max_attempts: The maximum number of attempts to be made.
     :param aws_conn_id: The Airflow connection used for AWS credentials.
@@ -244,7 +244,7 @@ class NeptuneImportTaskCancelledTrigger(AwsBaseWaiterTrigger):
     """
     Triggers when a Neptune import task is successfully cancelled.
 
-    :param task_id: Import task id to monitor.
+    :param task_identifier: Import task id to monitor.
     :param waiter_delay: The amount of time in seconds to wait between attempts.
     :param waiter_max_attempts: The maximum number of attempts to be made.
     :param aws_conn_id: The Airflow connection used for AWS credentials.

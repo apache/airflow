@@ -71,7 +71,7 @@ class BedrockInvokeModelOperator(AwsBaseOperator[BedrockRuntimeHook]):
     :param model_id: The ID of the Bedrock model. (templated)
     :param input_data: Input data in the format specified in the content-type request header. (templated)
     :param content_type: The MIME type of the input data in the request. (templated) Default: application/json
-    :param accept: The desired MIME type of the inference body in the response.
+    :param accept_type: The desired MIME type of the inference body in the response.
         (templated) Default: application/json
 
     :param aws_conn_id: The Airflow connection used for AWS credentials.
