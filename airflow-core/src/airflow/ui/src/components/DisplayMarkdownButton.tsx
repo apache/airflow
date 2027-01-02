@@ -16,9 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 
-import { Heading, VStack, type ButtonProps } from "@chakra-ui/react";
+import { Button, Heading, VStack, type ButtonProps } from "@chakra-ui/react";
 
 import { Dialog, IconButton, MARKDOWN_DIALOG_STORAGE_KEY, ResizableWrapper } from "src/system-components";
 
@@ -35,34 +35,35 @@ const DisplayMarkdownButton = ({
   readonly icon?: ReactElement;
   readonly mdContent: string;
   readonly text: string;
-} & ButtonProps) => {
-  const [isDocsOpen, setIsDocsOpen] = useState(false);
-
-  return (
-    <div>
-      <IconButton {...rest} data-testid="markdown-button" label={text} onClick={() => setIsDocsOpen(true)}>
-        {icon}
-      </IconButton>
-      <Dialog.Root
-        data-testid="markdown-modal"
-        onOpenChange={() => setIsDocsOpen(false)}
-        open={isDocsOpen}
-        size="md"
-      >
-        <Dialog.Content backdrop maxHeight="none" maxWidth="none" padding={0} width="auto">
-          <ResizableWrapper storageKey={MARKDOWN_DIALOG_STORAGE_KEY}>
-            <Dialog.Header alignItems="center" flexShrink={0} justifyContent="space-between">
+} & ButtonProps) => (
+  <div>
+    <Dialog.Root data-testid="markdown-modal" lazyMount size="md">
+      <Dialog.Trigger asChild>
+        {icon === undefined ? (
+          <Button {...rest} data-testid="markdown-button">
+            {text}
+          </Button>
+        ) : (
+          <IconButton {...rest} data-testid="markdown-button" label={text}>
+            {icon}
+          </IconButton>
+        )}
+      </Dialog.Trigger>
+      <Dialog.Content backdrop maxHeight="none" maxWidth="none" padding={0} width="auto">
+        <ResizableWrapper storageKey={MARKDOWN_DIALOG_STORAGE_KEY}>
+          <Dialog.Header alignItems="center" flexShrink={0} justifyContent="space-between">
+            <Dialog.Title asChild>
               <Heading size="xl">{header}</Heading>
-              <Dialog.CloseTrigger closeButtonProps={{ size: "xl" }} />
-            </Dialog.Header>
-            <Dialog.Body alignItems="flex-start" as={VStack} flex="1" gap="0" overflow="auto">
-              <ReactMarkdown>{mdContent}</ReactMarkdown>
-            </Dialog.Body>
-          </ResizableWrapper>
-        </Dialog.Content>
-      </Dialog.Root>
-    </div>
-  );
-};
+            </Dialog.Title>
+            <Dialog.CloseTrigger closeButtonProps={{ size: "xl" }} />
+          </Dialog.Header>
+          <Dialog.Body alignItems="flex-start" as={VStack} flex="1" gap="0" overflow="auto">
+            <ReactMarkdown>{mdContent}</ReactMarkdown>
+          </Dialog.Body>
+        </ResizableWrapper>
+      </Dialog.Content>
+    </Dialog.Root>
+  </div>
+);
 
 export default DisplayMarkdownButton;

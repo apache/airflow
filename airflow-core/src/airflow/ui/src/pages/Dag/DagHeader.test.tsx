@@ -34,7 +34,14 @@ beforeAll(async () => {
     lng: "en",
     resources: {
       en: {
-        common: { dagDetails: { bundleVersion: "Bundle Version", latestDagVersion: "Latest Dag Version" } },
+        common: {
+          dagDetails: {
+            bundleVersion: "Bundle Version",
+            description: "Description",
+            latestDagVersion: "Latest Dag Version",
+          },
+          expand: { expand: "Expand" },
+        },
         components: { versionSelect: { versionCode: "v{{versionCode}}" } },
       },
     },
@@ -57,6 +64,48 @@ const dagWithVersion = {
   bundle_version: "newer-fetched-version",
   latest_dag_version: storedVersion,
 } as unknown as DAGDetailsResponse;
+
+describe("Dag header description", () => {
+  it("keeps a long Dag name in the heading and shows its description after the stats", () => {
+    const name = "nightly_inventory_reconciliation_for_all_regional_distribution_centers";
+    const description =
+      "Reconciles inventory across all regional distribution centers after the nightly warehouse imports, " +
+      "checks for discrepancies, and publishes a summary for the morning operations team.";
+
+    render(<Header dag={{ ...dagWithVersion, dag_display_name: name, description }} />, { wrapper: Wrapper });
+
+    const header = within(screen.getByTestId("header-card"));
+    const heading = header.getByRole("heading", { name });
+    const details = header.getByText(description);
+
+    expect(heading).toBeVisible();
+    expect(details).toBeVisible();
+    expect(header.getByText("Latest Dag Version")).toAppearBefore(details);
+    expect(heading).toAppearBefore(details);
+  });
+
+  it("opens the full description as Markdown from the header", async () => {
+    const description = "Reconciles inventories overnight.\n\n## Recovery\n\n- Retry the failed region.";
+
+    render(<Header dag={{ ...dagWithVersion, description }} />, { wrapper: Wrapper });
+
+    const header = within(screen.getByTestId("header-card"));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(header.getByRole("button", { name: "Expand" }));
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Description" }));
+
+    expect(dialog.getByRole("heading", { name: "Recovery" })).toBeVisible();
+    expect(dialog.getByRole("listitem")).toHaveTextContent("Retry the failed region.");
+  });
+
+  it("omits Expand when the description has only whitespace", () => {
+    render(<Header dag={{ ...dagWithVersion, description: " \n " }} />, { wrapper: Wrapper });
+
+    expect(screen.queryByRole("button", { name: "Expand" })).not.toBeInTheDocument();
+  });
+});
 
 describe("Dag header bundle version", () => {
   it.each([false, true])(
