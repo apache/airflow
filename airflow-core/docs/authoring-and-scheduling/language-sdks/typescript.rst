@@ -527,7 +527,7 @@ Returning a result from the Dag
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Set ``returnsDagResult`` on a task to make its return value the Dag run's result. The
-``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
+``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait`` API then returns it under the task id, as it does
 for a Python :ref:`Dag result <dag-result>`:
 
 .. code-block:: typescript
@@ -545,15 +545,16 @@ for a Python :ref:`Dag result <dag-result>`:
 
     {"state": "success", "results": {"total": 16}}
 
-Any number of tasks can be a result. A task, a setup or a teardown can set ``returnsDagResult``; a condition from
-``if``, a switch from ``switch`` and the gate of a ``loop`` cannot, and declaring one with it set to ``true``
-throws. Only the return value is part of the result, so a value a task writes with ``getClient().setXCom`` under
-another key is not returned. A handler that returns ``undefined``, unless it writes ``return_value`` itself, and a
-task from ``triggerDagRun`` add nothing to it. A handler that returns ``null`` is in the result as ``null``, where
-Python leaves out a task that returns ``None``.
+Any number of tasks can be a result. A task, a setup or a teardown can set ``returnsDagResult``. A condition from
+``if``, a switch from ``switch`` and the gate of a ``loop`` cannot. Nor can a task from ``triggerDagRun``, which
+returns no value. Declaring any of these with ``returnsDagResult: true`` throws.
 
-A result task cannot sit inside a task loop, and it cannot set ``doXcomPush`` to ``false``, because it would
-have nothing to return. The Dag fails to load in both cases.
+Only the return value is part of the result. A value a task writes with ``getClient().setXCom`` under another key
+is not returned. A handler that returns ``undefined`` adds nothing, unless it writes ``return_value`` itself. A
+handler that returns ``null`` is in the result as ``null``, where Python leaves out a task that returns ``None``.
+
+A task inside a task loop cannot be a result, as in Python, and fails when the Dag is read. A result task cannot
+set ``doXcomPush`` to ``false`` either, because it would have nothing to return. Declaring one throws.
 
 For a Python Dag, put ``@result`` above ``@task.stub``. The handler does not change; it returns the value as
 any task does.

@@ -2237,11 +2237,9 @@ describe("coordinator runtime integration", () => {
       expect(pushed).toMatchObject({ key: "return_value", dag_result: true });
     });
 
-    it("pushes nothing when the task sets doXcomPush to false", async () => {
-      testDag.task("quiet", async () => 16, undefined, {
-        returnsDagResult: true,
-        doXcomPush: false,
-      });
+    it("pushes nothing when the task sets doXcomPush to false, though Airflow flags it", async () => {
+      // Declaring returnsDagResult with doXcomPush false throws, so only the server's flag marks it.
+      testDag.task("quiet", async () => 16, undefined, { doXcomPush: false });
 
       const result = await driveSupervisor(
         makeStartupDetails("quiet", "test_dag", "r1", FLAGGED),

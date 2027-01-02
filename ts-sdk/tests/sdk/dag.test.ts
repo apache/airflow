@@ -37,6 +37,7 @@ import {
   type WeightRule,
 } from "../../src/sdk/dag.js";
 import { Bundle } from "../../src/sdk/bundle.js";
+import { triggerDagRun } from "../../src/sdk/trigger-dag-run.js";
 import { brandOperator, type Operator } from "../../src/sdk/operator.js";
 import { untyped } from "../helpers/casts.js";
 
@@ -1570,4 +1571,59 @@ describe.each([true, "yes"])("returnsDagResult %j on a deciding task", (value) =
       expect(dag.taskIds).toEqual([]);
     },
   );
+});
+
+describe("returnsDagResult true with doXcomPush false", () => {
+  it.each([
+    ["dag.task", (dag: Dag, spec: object) => dag.task("t", async () => 1, undefined, spec)],
+    ["dag.setup", (dag: Dag, spec: object) => dag.setup("t", async () => 1, undefined, spec)],
+    ["dag.teardown", (dag: Dag, spec: object) => dag.teardown("t", async () => 1, undefined, spec)],
+  ])("is rejected by %s when the task is declared", (_, declare) => {
+    const dag = new Dag("d");
+
+    expect(() => declare(dag, { returnsDagResult: true, doXcomPush: false })).toThrowError(
+      'Task "t" of Dag "d" sets returnsDagResult and doXcomPush: false; a result task must push ' +
+        "its return value, so leave doXcomPush unset",
+    );
+    expect(dag.taskIds).toEqual([]);
+  });
+
+  it("leaves a task that does not return the Dag result free to set doXcomPush false", () => {
+    const dag = new Dag("d");
+
+    dag.task("t", async () => 1, undefined, { returnsDagResult: false, doXcomPush: false });
+
+    expect(dag.taskIds).toEqual(["t"]);
+  });
+});
+
+describe("returnsDagResult true on a task from triggerDagRun", () => {
+  it.each([
+    [
+      "dag.task",
+      (dag: Dag, spec: object) => dag.task(triggerDagRun({ dagId: "downstream" }), undefined, spec),
+    ],
+    [
+      "dag.teardown",
+      (dag: Dag, spec: object) =>
+        dag.teardown(triggerDagRun({ dagId: "downstream" }), undefined, spec),
+    ],
+    [
+      "dag.setup",
+      (dag: Dag, spec: object) =>
+        dag.setup(triggerDagRun({ dagId: "downstream" }), undefined, spec),
+    ],
+    [
+      'taskGroup("g").task',
+      (dag: Dag, spec: object) =>
+        dag.taskGroup("g").task(triggerDagRun({ dagId: "downstream" }), undefined, spec),
+    ],
+  ])("is rejected by %s, as such a task returns no value", (_, declare) => {
+    const dag = new Dag("d");
+
+    expect(() => declare(dag, { taskId: "trigger", returnsDagResult: true })).toThrowError(
+      /^Task "(g\.)?trigger" of Dag "d" is a triggerDagRun task, which returns no value, so it cannot set returnsDagResult$/,
+    );
+    expect(dag.taskIds).toEqual([]);
+  });
 });
