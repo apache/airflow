@@ -9260,6 +9260,146 @@ class TestBulkTaskInstances(TestTaskInstanceEndpoint):
         assert response.status_code == 200
         assert listener.ti_note_at_listener == "listener_note"
 
+    @staticmethod
+    def _create_failed_run(dag_maker, session):
+        dr = dag_maker.create_dagrun(run_id="run", state=DagRunState.FAILED)
+        for ti in dr.task_instances:
+            ti.state = State.FAILED
+        session.commit()
+
+    @staticmethod
+    def _bulk_mark_success(test_client, session, *batches, url=WILDCARD_ENDPOINT, **options):
+        """Send one update action per batch; return the result and the state of every task instance."""
+        defaults = {"dag_id": "bulk_dag", "dag_run_id": "run", "new_state": "success"}
+        actions = [
+            {"action": "update", "entities": [{**defaults, **entity} for entity in batch], **options}
+            for batch in batches
+        ]
+        response = test_client.patch(url, json={"actions": actions})
+        assert response.status_code == 200, response.text
+        session.expire_all()
+        tis = session.scalars(select(TaskInstance).where(TaskInstance.dag_id == "bulk_dag"))
+        return response.json()["update"], {(ti.task_id, ti.map_index): ti.state for ti in tis}
+
+    @pytest.mark.parametrize("url", [WILDCARD_ENDPOINT, "/dags/bulk_dag/dagRuns/run/taskInstances"])
+    def test_bulk_update_continues_after_task_already_in_state(self, test_client, dag_maker, session, url):
+        with dag_maker("bulk_dag", serialized=True):
+            for i in range(5):
+                MockOperator(task_id=f"t{i}")
+        self._create_failed_run(dag_maker, session)
+        session.execute(update(TaskInstance).where(TaskInstance.task_id == "t1").values(state=State.SUCCESS))
+        session.commit()
+
+        result, states = self._bulk_mark_success(
+            test_client, session, [{"task_id": f"t{i}", "map_index": -1} for i in range(5)], url=url
+        )
+
+        assert result == {
+            "success": [f"bulk_dag.run.t{i}[-1]" for i in (0, 2, 3, 4)],
+            "errors": [{"error": "Task id t1 is already in success state", "status_code": 409}],
+        }
+        assert set(states.values()) == {State.SUCCESS}
+
+    @pytest.mark.parametrize("separate_actions", [False, True])
+    def test_bulk_update_reports_tasks_covered_by_another_entity_as_success(
+        self, test_client, dag_maker, session, separate_actions
+    ):
+        with dag_maker("bulk_dag", serialized=True):
+            MockOperator(task_id="first") >> MockOperator(task_id="second")
+            MockOperator(task_id="unrelated")
+        self._create_failed_run(dag_maker, session)
+
+        task_ids = ["first", "second", "unrelated"]
+        entities = [{"task_id": task_id, "map_index": -1, "include_downstream": True} for task_id in task_ids]
+        batches = [[entity] for entity in entities] if separate_actions else [entities]
+        result, states = self._bulk_mark_success(test_client, session, *batches)
+
+        assert result == {"success": [f"bulk_dag.run.{task_id}[-1]" for task_id in task_ids], "errors": []}
+        assert set(states.values()) == {State.SUCCESS}
+
+    def test_bulk_update_reports_partly_covered_mapped_task_as_success(self, test_client, dag_maker, session):
+        with dag_maker("bulk_dag", serialized=True):
+            MockOperator(task_id="first") >> MockOperator.partial(task_id="mapped").expand(arg2=[1, 2])
+        self._create_failed_run(dag_maker, session)
+        session.execute(
+            update(TaskInstance)
+            .where(TaskInstance.task_id == "mapped", TaskInstance.map_index == 0)
+            .values(state=State.SUCCESS)
+        )
+        session.commit()
+
+        result, states = self._bulk_mark_success(
+            test_client, session, [{"task_id": "first", "include_downstream": True}, {"task_id": "mapped"}]
+        )
+
+        assert result == {
+            "success": ["bulk_dag.run.first[-1]", "bulk_dag.run.mapped[0]", "bulk_dag.run.mapped[1]"],
+            "errors": [],
+        }
+        assert set(states.values()) == {State.SUCCESS}
+
+    def test_bulk_update_continues_after_task_removed_from_dag(self, test_client, dag_maker, session):
+        with dag_maker("bulk_dag", serialized=True):
+            for i in range(5):
+                MockOperator(task_id=f"t{i}")
+        self._create_failed_run(dag_maker, session)
+        with dag_maker("bulk_dag", serialized=True):
+            for i in range(1, 5):
+                MockOperator(task_id=f"t{i}")
+        session.commit()
+
+        result, states = self._bulk_mark_success(
+            test_client,
+            session,
+            [{"task_id": f"t{i}", "map_index": -1} for i in range(5)],
+            action_on_non_existence="skip",
+        )
+
+        assert result == {
+            "success": [f"bulk_dag.run.t{i}[-1]" for i in range(1, 5)],
+            "errors": [{"error": "Task 't0' not found in Dag 'bulk_dag'", "status_code": 404}],
+        }
+        assert states == {("t0", -1): State.FAILED, **{(f"t{i}", -1): State.SUCCESS for i in range(1, 5)}}
+
+    def test_bulk_update_without_map_index_updates_all_mapped_instances(
+        self, test_client, dag_maker, session
+    ):
+        with dag_maker("bulk_dag", serialized=True):
+            MockOperator.partial(task_id="mapped").expand(arg2=[1, 2, 3])
+        self._create_failed_run(dag_maker, session)
+
+        result, states = self._bulk_mark_success(test_client, session, [{"task_id": "mapped"}])
+
+        assert result == {"success": [f"bulk_dag.run.mapped[{i}]" for i in range(3)], "errors": []}
+        assert states == {("mapped", i): State.SUCCESS for i in range(3)}
+
+    def test_bulk_update_without_map_index_changes_nothing_when_a_task_is_missing(
+        self, test_client, dag_maker, session
+    ):
+        with dag_maker("bulk_dag", serialized=True):
+            for i in range(2):
+                MockOperator(task_id=f"t{i}")
+        self._create_failed_run(dag_maker, session)
+
+        result, states = self._bulk_mark_success(
+            test_client,
+            session,
+            [{"task_id": task_id} for task_id in ("t0", "missing_1", "t1", "missing_2")],
+            action_on_non_existence="fail",
+        )
+
+        assert result == {
+            "success": [],
+            "errors": [
+                {
+                    "error": f"No task instances found for dag_id: bulk_dag, run_id: run, task_id: {task_id}",
+                    "status_code": 404,
+                }
+                for task_id in ("missing_1", "missing_2")
+            ],
+        }
+        assert set(states.values()) == {State.FAILED}
+
 
 class TestPatchTaskGroup(TestTaskInstanceEndpoint):
     DAG_ID = "example_task_group"
