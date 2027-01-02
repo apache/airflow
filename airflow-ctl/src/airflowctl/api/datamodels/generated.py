@@ -403,7 +403,7 @@ class Port(RootModel[int]):
 
 
 class TeamName(RootModel[str]):
-    root: Annotated[str, Field(max_length=50, title="Team Name")]
+    root: Annotated[str, Field(max_length=50, min_length=1, title="Team Name")]
 
 
 class ConnectionBody(BaseModel):

@@ -1708,3 +1708,56 @@ class TestBulkPools(TestPoolsEndpoint):
         after = session.scalar(select(Pool).where(Pool.pool == POOL1_NAME))
         assert after.team_name == "other"
         assert after.slots == 7
+
+
+class TestEmptyPoolTeamName(TestPoolsEndpoint):
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_post_rejects_empty_team_name_without_writing(self, test_client, session):
+        response = test_client.post("/pools", json={"name": "empty_team_pool", "slots": 1, "team_name": ""})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Team '' does not exist"
+        assert session.scalar(select(Pool).where(Pool.pool == "empty_team_pool")) is None
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_bulk_create_rejects_empty_team_name_without_writing(self, test_client, session):
+        response = test_client.patch(
+            "/pools",
+            json={
+                "actions": [
+                    {
+                        "action": "create",
+                        "entities": [{"name": "empty_team_pool", "slots": 1, "team_name": ""}],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 422
+        assert session.scalar(select(Pool).where(Pool.pool == "empty_team_pool")) is None
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_patch_rejects_empty_team_name_without_writing(self, test_client, session):
+        self.create_pools()
+
+        response = test_client.patch(
+            f"/pools/{POOL1_NAME}",
+            json={"name": POOL1_NAME, "slots": 99, "include_deferred": False, "team_name": ""},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Team '' does not exist"
+        assert session.scalar(select(Pool.slots).where(Pool.pool == POOL1_NAME)) == POOL1_SLOT
+
+    @pytest.mark.parametrize("team_fields", [{}, {"team_name": None}])
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_patch_accepts_omitted_or_null_team_name(self, test_client, session, team_fields):
+        self.create_pools()
+
+        response = test_client.patch(
+            f"/pools/{POOL1_NAME}",
+            json={"name": POOL1_NAME, "slots": 99, "include_deferred": False, **team_fields},
+        )
+
+        assert response.status_code == 200, response.json()
+        assert response.json()["slots"] == 99
