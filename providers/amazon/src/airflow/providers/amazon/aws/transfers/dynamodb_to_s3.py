@@ -61,6 +61,7 @@ def _upload_file_to_s3(
     aws_conn_id: str | None | ArgNotSet = AwsBaseHook.default_conn_name,
 ) -> None:
     s3_client = S3Hook(aws_conn_id=aws_conn_id).get_conn()
+    file_obj.flush()
     file_obj.seek(0)
     s3_client.upload_file(
         Filename=file_obj.name,
@@ -214,17 +215,9 @@ class DynamoDBToS3Operator(AwsToAwsBaseOperator):
         """Export all data from the table."""
         table = self.hook.conn.Table(self.dynamodb_table_name)
         scan_kwargs = copy(self.dynamodb_scan_kwargs) if self.dynamodb_scan_kwargs else {}
-        err = None
-        f: IO[Any]
         with NamedTemporaryFile() as f_tmp:
-            try:
-                f = self._scan_dynamodb_and_upload_to_s3(f_tmp, scan_kwargs, table)
-            except Exception as e:
-                err = e
-                raise e
-            finally:
-                if err is None:
-                    _upload_file_to_s3(f, self.s3_bucket_name, self.s3_key_prefix, self.dest_aws_conn_id)
+            self._scan_dynamodb_and_upload_to_s3(f_tmp, scan_kwargs, table)
+            _upload_file_to_s3(f_tmp, self.s3_bucket_name, self.s3_key_prefix, self.dest_aws_conn_id)
 
     def _scan_dynamodb_and_upload_to_s3(self, temp_file: IO, scan_kwargs: dict, table: Any) -> IO:
         while True:
@@ -240,10 +233,10 @@ class DynamoDBToS3Operator(AwsToAwsBaseOperator):
             last_evaluated_key = response["LastEvaluatedKey"]
             scan_kwargs["ExclusiveStartKey"] = last_evaluated_key
 
-            # Upload the file to S3 if reach file size limit
+            # Flush buffered writes before checking on-disk size and rotating the temp file.
+            temp_file.flush()
             if os.path.getsize(temp_file.name) >= self.file_size:
                 _upload_file_to_s3(temp_file, self.s3_bucket_name, self.s3_key_prefix, self.dest_aws_conn_id)
-                temp_file.close()
-
-                temp_file = NamedTemporaryFile()
+                temp_file.seek(0)
+                temp_file.truncate()
         return temp_file
