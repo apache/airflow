@@ -26,6 +26,9 @@ def validate_prompt(value: Any, *, decorator_name: str) -> None:
     """
     Validate the prompt returned by a decorator's python_callable.
 
+    TaskFlow decorators call this **after** ``render_template``, so a template that
+    collapses to whitespace or an empty string is rejected before the model runs.
+
     Accepted (mirrors pydantic-ai's ``Agent.run_sync`` user_prompt):
       - non-empty, non-whitespace ``str``
       - non-empty ``Sequence`` (other than ``str``/``bytes``/``bytearray``)
