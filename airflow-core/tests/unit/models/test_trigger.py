@@ -18,7 +18,11 @@ from __future__ import annotations
 
 import datetime
 import json
+import time
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+from threading import Barrier
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -33,13 +37,16 @@ from sqlalchemy.dialects import mysql, postgresql
 from sqlalchemy.exc import OperationalError
 
 from airflow._shared.timezones import timezone
+from airflow.api.common.mark_tasks import set_state
 from airflow.jobs.job import Job
 from airflow.jobs.triggerer_job_runner import TriggererJobRunner
 from airflow.models import TaskInstance, Trigger
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
+from airflow.models.dagrun import DagRun, lock_dag_runs
 from airflow.models.db_callback_request import DbCallbackRequest
+from airflow.models.taskinstance import clear_task_instances
 from airflow.models.trigger import RecordedFailure, TriggerStatus, handle_event_submit
 from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -57,7 +64,7 @@ from airflow.triggers.base import (
 )
 from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY
 from airflow.utils.session import create_session
-from airflow.utils.sqlalchemy import with_row_locks
+from airflow.utils.sqlalchemy import get_dialect_name, with_row_locks
 from airflow.utils.state import CallbackState, State, TaskInstanceState
 
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
@@ -537,6 +544,220 @@ def test_submit_asset_event_to_shared_task_and_asset_watcher(session, create_tas
     assert asset_event.extra == {"from_trigger": True, "payload": payload}
 
 
+@pytest.mark.parametrize("change", ["mark_success", "reassign", "archive", "update_kwargs"])
+def test_submit_event_rechecks_mapped_attempts(session, dag_maker, change):
+    trigger = Trigger(classpath="test.original", kwargs={})
+    replacement = Trigger(classpath="test.replacement", kwargs={})
+    session.add_all([trigger, replacement])
+    session.flush()
+    with dag_maker(session=session):
+        EmptyOperator.partial(task_id="wait").expand_kwargs([{}, {}])
+    run = dag_maker.create_dagrun()
+    target, sibling = sorted(run.task_instances, key=lambda ti: ti.map_index)
+    for ti in (target, sibling):
+        ti.state = State.DEFERRED
+        ti.trigger_id = trigger.id
+        ti.next_method = "execute_complete"
+    session.commit()
+
+    # The submitting session still holds both original attempts in its identity map.
+    with create_session(scoped=False) as other:
+        if change == "mark_success":
+            task = dag_maker.serialized_dag.get_task("wait")
+            marked = set_state(
+                tasks=[(task, target.map_index)], run_id=run.run_id, commit=True, session=other
+            )
+            assert [ti.id for ti in marked] == [target.id]
+        else:
+            current = other.get(TaskInstance, target.id)
+            if change == "reassign":
+                current.trigger_id = replacement.id
+            elif change == "archive":
+                current.working_set = None
+            else:
+                current.next_kwargs = {"new": True}
+
+    Trigger.submit_event(trigger.id, TriggerEvent("payload"), session=session)
+    session.commit()
+    with create_session(scoped=False) as reader:
+        resumed = reader.get(TaskInstance, sibling.id)
+        assert resumed.state == State.SCHEDULED
+        assert resumed.trigger_id is None
+        assert resumed.next_kwargs == {"event": "payload"}
+        result = reader.get(TaskInstance, target.id)
+        if change == "update_kwargs":
+            assert result.state == State.SCHEDULED
+            assert result.next_kwargs == {"new": True, "event": "payload"}
+        else:
+            assert result.state == (State.SUCCESS if change == "mark_success" else State.DEFERRED)
+            assert result.trigger_id == (replacement.id if change == "reassign" else trigger.id)
+            assert result.next_kwargs is None
+
+
+@pytest.mark.backend("postgres")
+def test_submit_event_locks_task_without_relocking_run(session, create_task_instance):
+    trigger = Trigger(classpath="test.trigger", kwargs={})
+    session.add(trigger)
+    ti = create_task_instance(session=session, state=State.DEFERRED)
+    ti.trigger_id = trigger.id
+    session.commit()
+
+    with create_session(scoped=False) as api, create_session(scoped=False) as writer:
+        api.execute(text("SET LOCAL lock_timeout = '2s'"))
+        writer.execute(text("SET LOCAL lock_timeout = '2s'"))
+
+        @event.listens_for(writer, "before_flush", once=True)
+        def mark_while_resuming(*args):
+            # The PATCH endpoint locks the run first. Probe its second lock without
+            # blocking this thread, keeping the run locked across the triggerer flush.
+            lock_dag_runs(api, [(ti.dag_id, ti.run_id)])
+            with pytest.raises(OperationalError) as error, api.begin_nested():
+                api.execute(
+                    select(TaskInstance.id).where(TaskInstance.id == ti.id).with_for_update(nowait=True)
+                )
+            assert error.value.orig.diag.sqlstate == "55P03"
+
+        Trigger.submit_event(trigger.id, TriggerEvent("payload"), session=writer)
+        writer.flush()
+        assert writer.get(TaskInstance, ti.id).state == State.SCHEDULED
+
+
+@pytest.mark.backend("postgres")
+@pytest.mark.parametrize("change", ["mark_success", "clear", "rollback"])
+def test_failed_event_waits_for_run_before_locking_attempt(session, create_task_instance, dag_maker, change):
+    trigger = Trigger(classpath="test.trigger", kwargs={})
+    session.add(trigger)
+    ti = create_task_instance(session=session, state=State.DEFERRED, default_args={"retries": 1})
+    ti.try_number = ti.max_tries = 1
+    ti.trigger_id = trigger.id
+    trigger_id = trigger.id
+    session.commit()
+    task = dag_maker.serialized_dag.get_task(ti.task_id)
+    worker_pid = Queue()
+
+    def deliver():
+        with create_session(scoped=False) as writer:
+            writer.execute(text("SET LOCAL lock_timeout = '15s'"))
+            worker_pid.put(writer.scalar(text("SELECT pg_backend_pid()")))
+            Trigger.submit_event(trigger_id, TaskFailedEvent(), session=writer)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with create_session(scoped=False) as api:
+            api.execute(text("SET LOCAL lock_timeout = '15s'"))
+            lock_dag_runs(api, [(ti.dag_id, ti.run_id)])
+            delivery = pool.submit(deliver)
+            pid = worker_pid.get(timeout=10)
+            # Start the API's task update only once the triggerer is waiting for
+            # this transaction. Taking the task first would deadlock on retry insert.
+            deadline = time.monotonic() + 10
+            while not api.scalar(text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))"), {"pid": pid}):
+                if delivery.done():
+                    delivery.result()
+                    pytest.fail("Failure event did not wait for the locked Dag run")
+                assert time.monotonic() < deadline
+            if change == "clear":
+                clear_task_instances([api.get(TaskInstance, ti.id)], session=api)
+            else:
+                set_state(tasks=[task], run_id=ti.run_id, commit=True, session=api)
+                if change == "rollback":
+                    api.rollback()
+        delivery.result(timeout=15)
+
+    current = session.scalars(select(TaskInstance).execution_options(populate_existing=True)).one()
+    if change == "mark_success":
+        assert current.id == ti.id
+        assert current.state == State.SUCCESS
+    elif change == "clear":
+        assert current.state is None
+    else:
+        assert current.id != ti.id
+        assert current.state == State.UP_FOR_RETRY
+
+
+@pytest.mark.backend("postgres", "mysql")
+def test_failed_event_rechecks_tasks_only_in_locked_runs(session, dag_maker):
+    trigger = Trigger(classpath="test.trigger", kwargs={})
+    other = Trigger(classpath="test.other", kwargs={})
+    session.add_all([trigger, other])
+    session.flush()
+    with dag_maker(session=session):
+        EmptyOperator.partial(task_id="wait", retries=1).expand_kwargs([{}, {}])
+
+    attempts = []
+    for day in (2, 1, 3):
+        run = dag_maker.create_dagrun(run_id=f"test-{day}", logical_date=timezone.datetime(2026, 1, day))
+        for ti in run.task_instances:
+            ti.state = State.DEFERRED
+            ti.try_number = ti.max_tries = 1
+            ti.trigger_id = other.id if day == 3 else trigger.id
+            attempts.append(ti)
+    session.commit()
+    reassigned, *eligible, late, unrelated = attempts
+
+    with create_session(scoped=False) as writer:
+
+        @event.listens_for(writer, "do_orm_execute", once=True)
+        def change_after_discovery(state):
+            runs = state.invoke_statement().freeze()
+            with create_session(scoped=False) as concurrent:
+                # Probe the same composite key as the API. Another failure can share the lock,
+                # and a writer in an unrelated run is free.
+                run = select(DagRun.id).where(DagRun.dag_id == reassigned.dag_id)
+                concurrent.execute(
+                    run.where(DagRun.run_id == reassigned.run_id).with_for_update(
+                        read=True, key_share=True, nowait=True
+                    )
+                ).one()
+                concurrent.execute(run.where(DagRun.run_id == late.run_id).with_for_update(nowait=True)).one()
+                for ti, new_trigger in ((reassigned, other), (late, trigger)):
+                    current = concurrent.get(
+                        TaskInstance, ti.id, with_for_update={"of": TaskInstance, "nowait": True}
+                    )
+                    current.trigger_id = new_trigger.id
+            return runs()
+
+        with assert_queries_count(34, session=writer):
+            Trigger.submit_event(trigger.id, TaskFailedEvent(), session=writer)
+
+    session.expire_all()
+    assert reassigned.state == late.state == unrelated.state == State.DEFERRED
+    assert reassigned.trigger_id == other.id
+    assert late.trigger_id == trigger.id
+    assert all(ti.archived_reason == "retry" for ti in eligible)
+    retries = session.scalars(select(TaskInstance).where(TaskInstance.state == State.UP_FOR_RETRY)).all()
+    assert {(ti.run_id, ti.map_index) for ti in retries} == {(ti.run_id, ti.map_index) for ti in eligible}
+
+
+def test_submit_event_concurrent_task_end(session, create_task_instance):
+    trigger = Trigger(classpath="test.trigger", kwargs={})
+    session.add(trigger)
+    ti = create_task_instance(session=session, state=State.DEFERRED, on_success_callback=_noop_callback)
+    ti.trigger_id = trigger.id
+    ti_id, trigger_id = ti.id, trigger.id
+    count_callbacks = select(func.count()).select_from(DbCallbackRequest)
+    before = session.scalar(count_callbacks)
+    session.commit()
+    barrier = Barrier(2, timeout=30)
+
+    def deliver(value):
+        with create_session(scoped=False) as writer:
+
+            @event.listens_for(writer, "do_orm_execute", once=True)
+            def start_together(state):
+                barrier.wait()
+
+            Trigger.submit_event(trigger_id, TaskSuccessEvent(xcoms={value: value}), session=writer)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(deliver, ["a", "b"]))
+
+    session.refresh(ti)
+    assert ti.state == State.SUCCESS
+    assert session.scalar(count_callbacks) == before + 1
+    values = session.scalars(select(XComModelV2.value).where(XComModelV2.task_instance_id == ti_id)).all()
+    assert values in (["a"], ["b"])
+
+
 @pytest.mark.parametrize("used_by", ["task", "asset_watcher", "callback", "none"])
 def test_submit_event_records_the_event_time_for_every_kind(session, create_task_instance, used_by):
     t0 = timezone.datetime(2026, 10, 21, 12, 0, 0)
@@ -686,6 +907,10 @@ def test_submit_event_no_n_plus_one_for_assets(
     # The triggerer submits events in a new session, with no Trigger loaded yet.
     session.expunge_all()
 
+    # SQLite also reserves the writer once per event, regardless of asset count.
+    if get_dialect_name(session) == "sqlite":
+        expected_query_count += 1
+
     # Count at the engine, and flush inside the block: the watchers query loads the Trigger, so its
     # last_event_at UPDATE is flushed later rather than executed by submit_event itself.
     with assert_queries_count(expected_query_count):
@@ -710,7 +935,9 @@ def test_submit_event_query_budget_for_deferred_task(session, create_task_instan
     trigger_id = trigger.id
     session.expire_all()
 
-    with assert_queries_count(5):
+    # SQLite also reserves the writer before the deferred-TI select.
+    expected_query_count = 6 if get_dialect_name(session) == "sqlite" else 5
+    with assert_queries_count(expected_query_count):
         Trigger.submit_event(trigger_id, TriggerEvent("payload"), session=session)
 
     session.refresh(task_instance)
@@ -1187,6 +1414,13 @@ def test_submit_event_task_end_pushes_xcoms_in_the_caller_transaction(session, c
     assert session.scalar(select(TaskInstance.state).where(TaskInstance.id == ti_id)) == State.DEFERRED
     assert session.scalars(xcom_ids).all() == []
     assert session.scalar(count_callback_requests) == callback_requests_before
+
+    Trigger.submit_event(
+        trigger.id, TaskSuccessEvent(xcoms={"return_value": "x", "other": "y"}), session=session
+    )
+    session.commit()
+    assert session.scalar(count_callback_requests) == callback_requests_before + 1
+    assert len(session.scalars(xcom_ids).all()) == 2
 
 
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
