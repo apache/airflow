@@ -33,6 +33,8 @@ from airflow.providers.huggingface.operators.datasets import (
 )
 from airflow.sdk import DAG, task
 
+from tests_common.test_utils.watcher import watcher
+
 HUB_ORG = os.environ.get("HF_TEST_HUB_ORG", "airflow-hf")
 ENV_ID = os.environ.get("SYSTEM_TESTS_ENV_ID")
 REPO_ID = os.environ.get(
@@ -56,7 +58,12 @@ def add_topic(row, index, topics):
     return topics[index]
 
 
-with DAG(dag_id="example_hf_label_dataset_open_model", max_active_runs=1, tags=["huggingface", "common.ai"]) as dag:
+with DAG(
+    dag_id="example_hf_label_dataset_open_model",
+    schedule="@once",
+    max_active_runs=1,
+    tags=["huggingface", "common.ai"],
+) as dag:
 
     @task
     def create_repo():
@@ -90,7 +97,6 @@ with DAG(dag_id="example_hf_label_dataset_open_model", max_active_runs=1, tags=[
     def classify(sentence: str):
         return "Sentence: {{ sentence }}"
 
-    # The mapped results come back in row order.
     topics = classify.expand(sentence=list_sentences(load.output))
 
     label = MapDatasetOperator(
@@ -130,8 +136,6 @@ with DAG(dag_id="example_hf_label_dataset_open_model", max_active_runs=1, tags=[
     created >> load
     publish >> verified
     [created, publish, verified] >> cleanup
-
-    from tests_common.test_utils.watcher import watcher
 
     list(dag.tasks) >> watcher()
 

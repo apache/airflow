@@ -36,6 +36,8 @@ from airflow.providers.huggingface.operators.datasets import (
 )
 from airflow.sdk import DAG, Asset, task
 
+from tests_common.test_utils.watcher import watcher
+
 HUB_ORG = os.environ.get("HF_TEST_HUB_ORG", "airflow-hf")
 ENV_ID = os.environ.get("SYSTEM_TESTS_ENV_ID")
 # Must be the same on every parse: the asset, and so the second Dag's schedule, derives from it.
@@ -61,8 +63,10 @@ def add_topic(row, index, topics):
     return topics[index]
 
 
-# One repository is shared by all runs.
-with DAG(dag_id="example_hf_label_dataset", max_active_runs=1, tags=["huggingface", "common.ai"]) as dag:
+# Fixed repository name keeps the asset URI stable, so only one run may use it at a time.
+with DAG(
+    dag_id="example_hf_label_dataset", schedule="@once", max_active_runs=1, tags=["huggingface", "common.ai"]
+) as dag:
 
     @task
     def create_repo():
@@ -95,7 +99,6 @@ with DAG(dag_id="example_hf_label_dataset", max_active_runs=1, tags=["huggingfac
         model_id=MODEL_ID,
         system_prompt="Classify the topic of this news sentence.",
         output_type=Topic,
-        # Every row must be labeled before the dataset can be published.
         fail_on_partial_error=True,
         deferrable=True,
     )
@@ -145,8 +148,6 @@ with DAG(dag_id="example_hf_label_dataset", max_active_runs=1, tags=["huggingfac
     publish >> verified
     [created, publish, verified] >> cleanup
 
-    from tests_common.test_utils.watcher import watcher
-
     list(dag.tasks) >> watcher()
 
 
@@ -154,7 +155,7 @@ with DAG(dag_id="example_hf_label_dataset", max_active_runs=1, tags=["huggingfac
 with DAG(dag_id="example_hf_labeled_dataset_consumer", schedule=[LABELED_ASSET]) as consumer_dag:
 
     @task
-    def report_publication(triggering_asset_events):
+    def report_publication(triggering_asset_events=None):
         # Read the event, not the repository: the producer Dag may already have deleted it.
         for event in triggering_asset_events[LABELED_ASSET]:
             print(f"{REPO_ID}@{event.extra['commit_sha']}: {event.extra['row_count']} rows")
