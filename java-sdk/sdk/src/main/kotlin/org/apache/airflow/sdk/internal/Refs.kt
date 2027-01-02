@@ -399,6 +399,9 @@ object Refs {
   /** Whether an `@Airflow.Deps` wiring class is running on this thread. */
   internal fun isRecording(): Boolean = recording.get() != null
 
+  /** The ID of the Dag whose wiring is being recorded on this thread, if one is. */
+  internal fun recordingDagId(): String? = recording.get()?.dag?.id
+
   /** Marks the parameters [names] of [def] as [org.apache.airflow.sdk.XComSequence]s, and returns [def]. */
   @JvmStatic
   fun readsSequences(

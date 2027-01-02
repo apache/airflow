@@ -748,8 +748,14 @@ the method declares its parameters, as Python writes the keywords of ``expand()`
 one ``map``. A lambda or method reference gets its element decoded into its parameter's erased class, so type arguments
 are not applied: over a ``Map<String, Integer>``, ``expandEntries(counts).map(e -> e.getValue() + 1)`` gets a whole
 number as a ``Long`` and fails with a ``ClassCastException``. A named class that implements ``MapFn`` keeps the type
-arguments it gives, so it, or a typed task parameter, takes an element of a parameterized type. ``zip`` takes sources
-together by index, so an instance receives a ``List<Object>``. It is as short as the shortest source unless
+arguments it gives, so it, or a typed task parameter, takes an element of a parameterized type. The element is decoded
+for the first function in a ``map`` chain only; each later one gets what the one before it returned. ``map`` refuses a
+first function whose element class it cannot use, when the Dag is declared. In Kotlin, a lambda or a function reference
+passed to ``map`` is one; give ``MapFn`` its classes instead, as in ``map(MapFn<Row, String> { it.name })``. A named
+class whose element keeps a type variable that no subclass fixes takes the variable's bound, and is refused where that
+bound is ``Object`` or leads back to the variable, as ``T extends Comparable<T>`` does. A Java lambda in a module not
+opened to the SDK says nothing of its element, which then decodes untyped, a ``Map`` for an object. ``zip`` takes
+sources together by index, so an instance receives a ``List<Object>``. It is as short as the shortest source unless
 ``fillValue(value)`` pads it, with ``null`` allowed. ``concat`` puts sources one after the other. The result of ``map``
 is not zipped or concatenated, so ``map`` goes last, and ``zip`` takes only ``expand`` or ``concat`` results. A fill
 value cannot be or hold a map, because Airflow's check of a zip cannot read one.

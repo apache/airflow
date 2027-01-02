@@ -19,6 +19,8 @@
 
 package org.apache.airflow.sdk.internal
 
+import com.fasterxml.jackson.databind.JavaType
+import com.fasterxml.jackson.databind.type.TypeFactory
 import org.apache.airflow.sdk.AirflowSkipException
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.MapFn
@@ -34,9 +36,11 @@ import org.apache.airflow.sdk.execution.decodeArgBindings
 import org.apache.airflow.sdk.execution.serializeDagDocument
 import java.lang.invoke.MethodType
 import java.lang.invoke.SerializedLambda
+import java.lang.reflect.GenericArrayType
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Type
 import java.lang.reflect.TypeVariable
+import java.lang.reflect.WildcardType
 
 /**
  * @suppress
@@ -123,10 +127,61 @@ internal object MappedArgs {
   }
 
   /**
-   * The type a callable takes: the erased class a lambda or method reference was compiled for, so its `List<Row>`
-   * decodes untyped, else the `T`, with its type arguments, of the `MapFn<T, U>` a named class implements, else any.
+   * Refuses the first function of a `map` chain where the runtime could only hand it the element as a map for an
+   * object, which it could not work with: a Kotlin lambda or function reference passed to `map`, which Kotlin wraps in
+   * a class that names no types, and a named class whose element keeps a type variable that neither a subclass nor a
+   * bound fixes. Only the first function's element is decoded; each later one takes what the one before returned.
+   *
+   * @throws IllegalArgumentException if [function] is one of those.
    */
-  private fun elementTypeOf(function: MapFn<*, *>): Type = fromLambda(function) ?: fromInterface(function.javaClass) ?: Any::class.java
+  fun checkFirstCallable(function: MapFn<*, *>) {
+    val element = elementOf(function)
+    if (element !is Element.Refused) return
+    val where = Refs.recordingDagId()?.let { " in Dag '$it'" } ?: ""
+    throw IllegalArgumentException("The first function passed to map()$where ${element.reason}")
+  }
+
+  /** What the SDK can tell of the element a callable takes. */
+  private sealed class Element {
+    class Known(
+      val type: Type,
+    ) : Element()
+
+    /** Nothing is known, as for a Java lambda in a module not opened to the SDK; the element decodes untyped. */
+    object Untyped : Element()
+
+    class Refused(
+      val reason: String,
+    ) : Element()
+  }
+
+  /**
+   * The type a callable takes: the erased class a lambda or method reference was compiled for, so its `List<Row>`
+   * decodes untyped, or the `T`, with its type arguments, of the `MapFn<T, U>` a named class implements. Where neither
+   * says it, the element decodes untyped, with Jackson's defaults.
+   */
+  private fun elementTypeOf(function: MapFn<*, *>): Type = (elementOf(function) as? Element.Known)?.type ?: Any::class.java
+
+  private fun elementOf(function: MapFn<*, *>): Element {
+    fromLambda(function)?.let { return Element.Known(it) }
+    val type = function.javaClass
+    return try {
+      mapFnElement(type, emptyMap())?.let { Element.Known(if (it.containedTypeCount() == 0 && !it.isArrayType) it.rawClass else it) }
+        ?: if (type.interfaces.any { it.name == KOTLIN_SAM_WRAPPER }) {
+          Element.Refused(
+            "is a Kotlin lambda or function reference, which does not say what class its element is. Give MapFn its " +
+              "classes instead, as in map(MapFn<Row, String> { it.name })",
+          )
+        } else {
+          Element.Untyped
+        }
+    } catch (e: Unresolved) {
+      Element.Refused(
+        "is a ${type.name}, whose element keeps the type variable ${e.variable}, which neither a subclass nor a bound " +
+          "fixes, so the element's class is unknown. Give the variable a class in a subclass, or a bound",
+      )
+    }
+  }
 
   private fun fromLambda(function: MapFn<*, *>): Type? =
     try {
@@ -136,50 +191,89 @@ internal object MappedArgs {
     } catch (e: ReflectiveOperationException) {
       null
     } catch (e: RuntimeException) {
+      // setAccessible refuses a lambda in a module not opened to the SDK.
       null
     } catch (e: LinkageError) {
       null
     }
 
-  private fun fromInterface(type: Class<*>): Type? = mapFnElement(type, emptyMap())
-
   /**
-   * The `T` that [type] gives `MapFn<T, U>`, found through its interfaces and superclasses, with each type variable
-   * replaced by what the class below it gave it: `RowFn extends MapFn<Row, String>`, or `Base<T> implements MapFn<T,
-   * String>` under `Sub extends Base<Row>`. A variable left unfixed gives its bound, and null where that is `Object`.
+   * The `T` that [type] gives `MapFn<T, U>`, found through its interfaces and superclasses, with every type variable,
+   * however deep in it, replaced by what the class below gave it: `RowFn extends MapFn<Row, String>`, `Base<T>
+   * implements MapFn<List<T>, String>` under `Sub extends Base<Row>`, or an inner class's `T` from `Outer<Row>.Inner`.
+   * [given] holds the variables of the class below, each resolved only when it is used.
    */
   private fun mapFnElement(
     type: Type,
-    given: Map<TypeVariable<*>, Type>,
-  ): Type? {
-    val raw: Class<*>
-    val own: Map<TypeVariable<*>, Type>
-    when (type) {
-      is Class<*> -> {
-        raw = type
-        own = emptyMap()
+    given: Map<TypeVariable<*>, () -> JavaType>,
+  ): JavaType? {
+    val raw =
+      when (type) {
+        is Class<*> -> type
+        is ParameterizedType -> type.rawType as? Class<*> ?: return null
+        else -> return null
       }
-      is ParameterizedType -> {
-        raw = type.rawType as? Class<*> ?: return null
-        own = raw.typeParameters.zip(type.actualTypeArguments.map { (it as? TypeVariable<*>)?.let(given::get) ?: it }).toMap()
-      }
-      else -> return null
-    }
-    if (raw == MapFn::class.java) {
-      // A variable no subclass fixed, as in `Label<T extends Row> implements MapFn<T, String>`, takes its bound.
-      return own[raw.typeParameters[0]]?.let { element ->
-        if (element is TypeVariable<*>) {
-          element.bounds.firstOrNull()?.takeUnless {
-            it == Any::class.java || it is TypeVariable<*>
-          }
-        } else {
-          element
-        }
-      }
-    }
+    val own = if (type is ParameterizedType) bindings(type, given) else emptyMap()
+    if (raw == MapFn::class.java) return own[raw.typeParameters[0]]?.invoke()
     for (supertype in raw.genericInterfaces.toList() + listOfNotNull(raw.genericSuperclass)) {
       mapFnElement(supertype, own)?.let { return it }
     }
     return null
   }
+
+  /** The variables [type] gives its raw class, and, for an inner class, those its owner gives the enclosing class. */
+  private fun bindings(
+    type: ParameterizedType,
+    given: Map<TypeVariable<*>, () -> JavaType>,
+  ): Map<TypeVariable<*>, () -> JavaType> {
+    val raw = type.rawType as Class<*>
+    val own: Map<TypeVariable<*>, () -> JavaType> =
+      raw.typeParameters.zip(type.actualTypeArguments).associate { (param, arg) -> param to { resolve(arg, given) } }
+    val owner = type.ownerType as? ParameterizedType ?: return own
+    return bindings(owner, given) + own
+  }
+
+  private fun resolve(
+    type: Type,
+    given: Map<TypeVariable<*>, () -> JavaType>,
+    bounding: Set<TypeVariable<*>> = emptySet(),
+  ): JavaType =
+    when (type) {
+      is Class<*> -> types.constructType(type)
+      is ParameterizedType ->
+        types.constructParametricType(
+          type.rawType as Class<*>,
+          *type.actualTypeArguments.map { resolve(it, given, bounding) }.toTypedArray(),
+        )
+      is GenericArrayType -> types.constructArrayType(resolve(type.genericComponentType, given, bounding))
+      is WildcardType -> resolve(type.upperBounds.firstOrNull() ?: Any::class.java, given, bounding)
+      is TypeVariable<*> -> given[type]?.invoke() ?: bound(type, given, bounding)
+      else -> throw Unresolved(type.typeName)
+    }
+
+  /**
+   * A variable no class fixes, as in `Label<T extends Row> implements MapFn<T, String>`, takes its bound, as erasure
+   * does, resolved as any other type is: `T extends List<Row>` is a `List<Row>`, and `T extends U` takes `U`'s. A bound
+   * of `Object` says nothing of the element, and nor does one that leads back to the variable, as `T extends
+   * Comparable<T>` does.
+   */
+  private fun bound(
+    variable: TypeVariable<*>,
+    given: Map<TypeVariable<*>, () -> JavaType>,
+    bounding: Set<TypeVariable<*>>,
+  ): JavaType {
+    val bound = variable.bounds.firstOrNull() ?: Any::class.java
+    if (bound == Any::class.java || variable in bounding) throw Unresolved(variable.name)
+    return resolve(bound, given, bounding + variable)
+  }
+
+  private val types = TypeFactory.defaultInstance()
+
+  /** A type variable left that no class fixes and no bound names. */
+  private class Unresolved(
+    val variable: String,
+  ) : RuntimeException(null, null, false, false)
+
+  /** The interface Kotlin gives the class it wraps a lambda or function reference in to pass it as a Java interface. */
+  private const val KOTLIN_SAM_WRAPPER = "kotlin.jvm.internal.FunctionAdapter"
 }

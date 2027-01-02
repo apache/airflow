@@ -400,6 +400,32 @@ internal class MappedRuntimeTest {
     runWithCallable(MapFns.RowNameViaBase(), mapOf("name" to "z", "size" to 5L))
     assertEquals("z|5", seen)
 
+    // A variable a subclass fixes is replaced wherever it is, inside a List<T> included.
+    seen = null
+    runWithCallable(MapFns.FirstName(), listOf(mapOf("name" to "v", "size" to 7L)))
+    assertEquals("v", seen)
+
+    // A Kotlin lambda given to MapFn with its classes, the form the SDK reads.
+    seen = null
+    runWithCallable(MapFn<MapFns.Row, String> { it.name + "!" }, mapOf("name" to "k", "size" to 1L))
+    assertEquals("k!", seen)
+
+    // A bound with type arguments, a bound reached through another variable, and an owner type's variable.
+    seen = null
+    runWithCallable(MapFns.ListBound<List<MapFns.Row>>(), listOf(mapOf("name" to "b", "size" to 2L)))
+    assertEquals("b*", seen)
+    seen = null
+    runWithCallable(MapFns.Chained<MapFns.Row, MapFns.Row>(), mapOf("name" to "c", "size" to 3L))
+    assertEquals("c~", seen)
+    seen = null
+    runWithCallable(MapFns.OuterRow().RowInner(), mapOf("name" to "o", "size" to 4L))
+    assertEquals("o^", seen)
+
+    // A callable that names nothing gets the element untyped, a map for an object.
+    seen = null
+    runWithCallable(MapFns.RawFn(), mapOf("name" to "r"))
+    assertEquals("a map", seen)
+
     // A type variable no class fixes takes its bound.
     seen = null
     runWithCallable(MapFns.Label<MapFns.Row>(), mapOf("name" to "w", "size" to 6L))

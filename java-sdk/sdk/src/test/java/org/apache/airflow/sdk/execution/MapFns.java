@@ -156,6 +156,86 @@ public final class MapFns {
     }
   }
 
+  /** A generic base class whose element is a list of its type variable. */
+  public abstract static class Lister<T> implements MapFn<java.util.List<T>, String> {}
+
+  /** Fixes the base's variable, so the element is a List<Row>. */
+  public static final class FirstName extends Lister<Row> {
+    @Override
+    public String apply(java.util.List<Row> rows) {
+      return rows.get(0).name;
+    }
+  }
+
+  /** Leaves the base's variable unfixed and unbounded, so the element's class is unknown. */
+  public static final class AnyLister<T> extends Lister<T> {
+    @Override
+    public String apply(java.util.List<T> items) {
+      return items.toString();
+    }
+  }
+
+  /** Leaves MapFn's element a bare variable with no bound. */
+  public static final class Ident<T> implements MapFn<T, T> {
+    @Override
+    public T apply(T value) {
+      return value;
+    }
+  }
+
+  /** Bounds its element by a parameterized type, which decodes in full. */
+  public static final class ListBound<T extends java.util.List<Row>> implements MapFn<T, String> {
+    @Override
+    public String apply(T rows) {
+      return rows.get(0).name + "*";
+    }
+  }
+
+  /** Bounds its element by a variable that is bounded in turn. */
+  public static final class Chained<U extends Row, T extends U> implements MapFn<T, String> {
+    @Override
+    public String apply(T row) {
+      return row.name + "~";
+    }
+  }
+
+  /** Bounds its element by a type that leads back to it, which says nothing of its class. */
+  public static final class SelfBound<T extends Comparable<T>> implements MapFn<T, String> {
+    @Override
+    public String apply(T value) {
+      return value.toString();
+    }
+  }
+
+  /** An enclosing class whose variable an inner class's element takes. */
+  public static class Outer<T> {
+    public class Inner implements MapFn<T, String> {
+      @Override
+      public String apply(T value) {
+        return String.valueOf(value);
+      }
+    }
+  }
+
+  /** Fixes the enclosing class's variable, which an inner class of it finds through its owner type. */
+  public static final class OuterRow extends Outer<Row> {
+    public class RowInner extends Outer<Row>.Inner {
+      @Override
+      public String apply(Row row) {
+        return row.name + "^";
+      }
+    }
+  }
+
+  /** Implements MapFn raw, so nothing says what its element is, which then decodes untyped. */
+  @SuppressWarnings("rawtypes")
+  public static final class RawFn implements MapFn {
+    @Override
+    public Object apply(Object value) {
+      return value instanceof java.util.Map ? "a map" : value.getClass().getSimpleName();
+    }
+  }
+
   /** A named class has no lambda behind it, so it is named by its class. */
   public static final class Upper implements MapFn<String, String> {
     @Override

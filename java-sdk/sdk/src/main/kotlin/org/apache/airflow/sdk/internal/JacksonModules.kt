@@ -22,20 +22,25 @@ package org.apache.airflow.sdk.internal
 import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.core.JsonToken
 import com.fasterxml.jackson.databind.BeanDescription
+import com.fasterxml.jackson.databind.BeanProperty
 import com.fasterxml.jackson.databind.DeserializationConfig
 import com.fasterxml.jackson.databind.DeserializationContext
-import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JavaType
 import com.fasterxml.jackson.databind.JsonDeserializer
-import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.KeyDeserializer
 import com.fasterxml.jackson.databind.Module
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.deser.BeanDeserializerModifier
 import com.fasterxml.jackson.databind.deser.Deserializers
-import com.fasterxml.jackson.databind.deser.std.NumberDeserializers
-import com.fasterxml.jackson.databind.deser.std.PrimitiveArrayDeserializers
+import com.fasterxml.jackson.databind.deser.std.ContainerDeserializerBase
+import com.fasterxml.jackson.databind.deser.std.DelegatingDeserializer
+import com.fasterxml.jackson.databind.deser.std.MapEntryDeserializer
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer
 import com.fasterxml.jackson.databind.deser.std.UntypedObjectDeserializer
+import com.fasterxml.jackson.databind.jsontype.TypeDeserializer
 import com.fasterxml.jackson.databind.module.SimpleModule
+import com.fasterxml.jackson.databind.type.ArrayType
+import com.fasterxml.jackson.databind.util.TokenBuffer
 import org.apache.airflow.sdk.execution.Logger
 import java.util.AbstractMap
 import java.util.ServiceConfigurationError
@@ -137,235 +142,335 @@ internal class JavaUntypedValues : SimpleModule(JavaUntypedValues::class.java.na
 }
 
 /**
- * Reads a dict element of a mapped task into a [Map.Entry]. Airflow hands a dict's
- * items to the task as `[key, value]` arrays, and Jackson has no deserializer that
- * builds an entry from one.
+ * Reads a dict element of a mapped task into a [Map.Entry] too. Airflow hands a dict's items to the task as
+ * `[key, value]` arrays, which Jackson's own deserializer does not read; an object with one key, as Jackson writes an
+ * entry, is still read by Jackson's own deserializer, with its key, value and date settings.
  *
- * The entry is immutable and may hold a `null` value, as a dict's item can, which
- * [Map.entry] refuses. Its `equals` and `hashCode` are the ones every [Map.Entry]
- * shares, so it equals `Map.entry(key, value)`.
+ * The entry read from an array is immutable and may hold a `null` value, as a dict's item can, which [Map.entry]
+ * refuses. Its `equals` and `hashCode` are the ones every [Map.Entry] shares, so it equals `Map.entry(key, value)`.
  */
 internal class MapEntryValues : SimpleModule(MapEntryValues::class.java.name) {
+  init {
+    setDeserializerModifier(
+      object : BeanDeserializerModifier() {
+        override fun modifyDeserializer(
+          config: DeserializationConfig,
+          beanDesc: BeanDescription,
+          deserializer: JsonDeserializer<*>,
+        ): JsonDeserializer<*> = if (deserializer is MapEntryDeserializer) EntryOrPair(deserializer, beanDesc.type) else deserializer
+      },
+    )
+  }
+
   override fun setupModule(context: SetupContext) {
     super.setupModule(context)
+    // Jackson's own deserializer refuses a raw Map.Entry before any modifier sees it.
     context.addDeserializers(
       object : Deserializers.Base() {
         override fun findBeanDeserializer(
           type: JavaType,
           config: DeserializationConfig,
           beanDesc: BeanDescription,
-        ): JsonDeserializer<*>? =
-          if (type.rawClass == Map.Entry::class.java) MapEntryDeserializer(type.containedType(0), type.containedType(1)) else null
+        ): JsonDeserializer<*>? = if (type.rawClass == Map.Entry::class.java && type.containedTypeCount() < 2) RawEntry(type) else null
       },
     )
   }
 }
+
+/**
+ * Jackson's own [Map.Entry] deserializer, with a `[key, value]` array read beside it. The array's key and value are
+ * read with what the field gives the object form, such as a `@JsonFormat` time zone, so both forms read alike. Any
+ * other value, a one-item array that `UNWRAP_SINGLE_VALUE_ARRAYS` unwraps included, goes to Jackson's deserializer.
+ */
+private class EntryOrPair(
+  delegate: JsonDeserializer<*>,
+  private val type: JavaType,
+  private val keyReader: KeyDeserializer? = null,
+  private val valueReader: JsonDeserializer<Any?>? = null,
+  private val valueTypeReader: TypeDeserializer? = null,
+) : DelegatingDeserializer(delegate) {
+  override fun newDelegatingInstance(newDelegatee: JsonDeserializer<*>): JsonDeserializer<*> =
+    EntryOrPair(newDelegatee, type, keyReader, valueReader, valueTypeReader)
+
+  @Suppress("UNCHECKED_CAST")
+  override fun createContextual(
+    ctxt: DeserializationContext,
+    property: BeanProperty?,
+  ): JsonDeserializer<*> {
+    val contextual = (super.createContextual(ctxt, property) as EntryOrPair).delegatee
+    val valueType = type.containedTypeOrUnknown(1)
+    // As Jackson's entry deserializer finds its own, so the two forms read the key and value alike.
+    return EntryOrPair(
+      contextual,
+      type,
+      ctxt.findKeyDeserializer(type.containedTypeOrUnknown(0), property),
+      ((contextual as? ContainerDeserializerBase<*>)?.contentDeserializer ?: ctxt.findContextualValueDeserializer(valueType, property))
+        as JsonDeserializer<Any?>,
+      ctxt.factory.findTypeDeserializer(ctxt.config, valueType)?.forProperty(property),
+    )
+  }
+
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): Any? {
+    if (p.currentToken != JsonToken.START_ARRAY) return super.deserialize(p, ctxt)
+    val buffer = ctxt.bufferAsCopyOfValue(p)
+    val pair = buffer.asParserOnFirstToken().use { countItems(it) == 2 }
+    return buffer.asParserOnFirstToken().use { if (pair) readPair(it, ctxt) else super.deserialize(it, ctxt) }
+  }
+
+  private fun countItems(p: JsonParser): Int {
+    var items = 0
+    while (p.nextToken() != JsonToken.END_ARRAY) {
+      items++
+      p.skipChildren()
+    }
+    return items
+  }
+
+  private fun readPair(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): Map.Entry<*, *> {
+    p.nextToken()
+    val keyType = type.containedTypeOrUnknown(0)
+    // A dict's key is a string in JSON, so it is read as a map's key is, "42" into an Integer included.
+    val key =
+      when {
+        p.currentToken == JsonToken.VALUE_NULL -> null
+        p.currentToken.isScalarValue -> (keyReader ?: ctxt.findKeyDeserializer(keyType, null)).deserializeKey(p.text, ctxt)
+        else -> ctxt.readValue<Any?>(p, keyType)
+      }
+    p.nextToken()
+    val reader = valueReader
+    val value =
+      when {
+        reader == null -> readEntryPart(p, ctxt, type.containedTypeOrUnknown(1))
+        p.currentToken == JsonToken.VALUE_NULL -> reader.getNullValue(ctxt)
+        valueTypeReader != null -> reader.deserializeWithType(p, ctxt, valueTypeReader)
+        else -> reader.deserialize(p, ctxt)
+      }
+    p.nextToken()
+    return AbstractMap.SimpleImmutableEntry(key, value)
+  }
+}
+
+/** A raw `Map.Entry`, whose key and value are read untyped, from either form. */
+private class RawEntry(
+  private val type: JavaType,
+) : StdDeserializer<Map.Entry<*, *>>(type) {
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): Map.Entry<*, *> =
+    when (p.currentToken) {
+      JsonToken.START_OBJECT, JsonToken.FIELD_NAME -> {
+        val key =
+          (if (p.currentToken == JsonToken.START_OBJECT) p.nextFieldName() else p.currentName)
+            ?: refuseEntry<String>(ctxt, this, "an empty object")
+        p.nextToken()
+        val value = readEntryPart(p, ctxt, type.containedTypeOrUnknown(1))
+        if (p.nextToken() != JsonToken.END_OBJECT) refuseEntry<Unit>(ctxt, this, "an object with more than one key")
+        AbstractMap.SimpleImmutableEntry(key, value)
+      }
+      JsonToken.START_ARRAY -> readEntryPair(p, ctxt, this, type)
+      else -> refuseEntry(ctxt, this, "a ${p.currentToken}")
+    }
+}
+
+private fun readEntryPair(
+  p: JsonParser,
+  ctxt: DeserializationContext,
+  owner: JsonDeserializer<*>,
+  type: JavaType,
+): Map.Entry<*, *> {
+  if (p.nextToken() == JsonToken.END_ARRAY) refuseEntry<Unit>(ctxt, owner, "an empty array")
+  val keyType = type.containedTypeOrUnknown(0)
+  // A dict's key is a string in JSON, so it is read as a map's key is, "42" into an Integer included.
+  val key =
+    if (p.currentToken == JsonToken.VALUE_STRING) {
+      ctxt.findKeyDeserializer(keyType, null).deserializeKey(p.text, ctxt)
+    } else {
+      readEntryPart(p, ctxt, keyType)
+    }
+  if (p.nextToken() == JsonToken.END_ARRAY) refuseEntry<Unit>(ctxt, owner, "an array of one item")
+  val value = readEntryPart(p, ctxt, type.containedTypeOrUnknown(1))
+  if (p.nextToken() != JsonToken.END_ARRAY) refuseEntry<Unit>(ctxt, owner, "an array of more than two items")
+  return AbstractMap.SimpleImmutableEntry(key, value)
+}
+
+private fun readEntryPart(
+  p: JsonParser,
+  ctxt: DeserializationContext,
+  partType: JavaType,
+): Any? = if (p.currentToken == JsonToken.VALUE_NULL) null else ctxt.readValue<Any?>(p, partType)
+
+private fun <T> refuseEntry(
+  ctxt: DeserializationContext,
+  owner: JsonDeserializer<*>,
+  what: String,
+): T = ctxt.reportInputMismatch(owner, "Cannot read a Map.Entry from $what: it is a [key, value] array, or an object with one key")
 
 /**
  * @suppress
  *
- * Refuses a number that a `byte` or a `float` field cannot hold, where Jackson would otherwise wrap 128 to -128 and
- * read 1e100 as infinity. Every other value goes to Jackson's own deserializer, with its coercion rules.
+ * Refuses a number that the type it is read into cannot hold, where Jackson's own deserializers would wrap 128 into
+ * a `byte` as -128, saturate 2^63 read from a float into a `long`, or read 1e100 into a `float` as infinity. Jackson's
+ * deserializer still reads the value, with every setting the bundle gave it, such as `@JsonSetter(contentNulls = ...)`
+ * or `ACCEPT_SINGLE_VALUE_AS_ARRAY`; the range of the number it was given is checked first. A deserializer a bundle
+ * registers for one of these types is left as it is, since it decides what a number means.
  */
 internal class NumberRangeValues : SimpleModule(NumberRangeValues::class.java.name) {
   init {
-    for (type in listOf(java.lang.Byte.TYPE, java.lang.Byte::class.java)) {
-      @Suppress("UNCHECKED_CAST")
-      addDeserializer(type as Class<Byte>, ByteInRange(NumberDeserializers.find(type, type.name) as JsonDeserializer<Byte>))
-    }
-    for (type in listOf(java.lang.Float.TYPE, java.lang.Float::class.java)) {
-      @Suppress("UNCHECKED_CAST")
-      addDeserializer(type as Class<Float>, FloatInRange(NumberDeserializers.find(type, type.name) as JsonDeserializer<Float>))
-    }
-    for (type in listOf(java.lang.Long.TYPE, java.lang.Long::class.java)) {
-      @Suppress("UNCHECKED_CAST")
-      addDeserializer(type as Class<Long>, LongInRange(NumberDeserializers.find(type, type.name) as JsonDeserializer<Long>))
-    }
-    // Jackson reads an atomic number itself, so it is read as the number it holds, through the checks above.
-    addDeserializer(
-      java.util.concurrent.atomic.AtomicLong::class.java,
-      Atomic(java.lang.Long::class.java) {
-        java.util.concurrent.atomic
-          .AtomicLong(it as Long)
-      },
-    )
-    addDeserializer(
-      java.util.concurrent.atomic.AtomicInteger::class.java,
-      Atomic(java.lang.Integer::class.java) {
-        java.util.concurrent.atomic
-          .AtomicInteger(it as Int)
-      },
-    )
-    // Jackson reads the elements of a primitive array itself, so they go through the checks above one by one. A
-    // boxed array, such as Byte[], already reads each element with them.
-    addDeserializer(
-      ByteArray::class.java,
-      ElementsInRange(ByteArray::class.java, java.lang.Byte::class.java, 0.toByte()) {
-        it
-          .map { e ->
-            e as Byte
-          }.toByteArray()
-      },
-    )
-    addDeserializer(
-      FloatArray::class.java,
-      ElementsInRange(FloatArray::class.java, java.lang.Float::class.java, 0f) {
-        it
-          .map { e ->
-            e as Float
-          }.toFloatArray()
-      },
-    )
-    addDeserializer(
-      LongArray::class.java,
-      ElementsInRange(LongArray::class.java, java.lang.Long::class.java, 0L) {
-        it
-          .map { e ->
-            e as Long
-          }.toLongArray()
+    setDeserializerModifier(
+      object : BeanDeserializerModifier() {
+        override fun modifyDeserializer(
+          config: DeserializationConfig,
+          beanDesc: BeanDescription,
+          deserializer: JsonDeserializer<*>,
+        ): JsonDeserializer<*> {
+          val range = NumberRange.of(beanDesc.type.rawClass)
+          return if (range != null && isJacksons(deserializer)) ScalarInRange(deserializer, range) else deserializer
+        }
+
+        override fun modifyArrayDeserializer(
+          config: DeserializationConfig,
+          valueType: ArrayType,
+          beanDesc: BeanDescription,
+          deserializer: JsonDeserializer<*>,
+        ): JsonDeserializer<*> {
+          // A boxed array, such as Byte[], reads each element through the scalar check already.
+          val range = NumberRange.of(valueType.contentType.rawClass)?.takeIf { valueType.contentType.isPrimitive }
+          return if (range != null && isJacksons(deserializer)) ArrayInRange(deserializer, range) else deserializer
+        }
       },
     )
   }
 }
 
-private class LongInRange(
-  private val standard: JsonDeserializer<Long>,
-) : StdDeserializer<Long>(Long::class.java) {
-  override fun deserialize(
-    p: JsonParser,
-    ctxt: DeserializationContext,
-  ): Long? {
-    val value = standard.deserialize(p, ctxt)
-    // Where floats are allowed, Jackson saturates 2^63 to the largest long rather than refuse it.
-    if (value != null && p.currentToken == JsonToken.VALUE_NUMBER_FLOAT) {
-      val number = p.doubleValue
-      if (!(number >= -TWO_TO_63 && number < TWO_TO_63)) return ctxt.reportInputMismatch(this, "The number $number does not fit Long")
-    }
-    return value
-  }
-
-  override fun getNullValue(ctxt: DeserializationContext): Long? = standard.getNullValue(ctxt)
-}
-
-/** An atomic number, read as the [number] it holds and wrapped by [wrap]. */
-private class Atomic<A : Any>(
-  private val number: Class<*>,
-  private val wrap: (Any) -> A,
-) : StdDeserializer<A>(Any::class.java) {
-  override fun deserialize(
-    p: JsonParser,
-    ctxt: DeserializationContext,
-  ): A? = (ctxt.readValue(p, number) as Any?)?.let(wrap)
-}
+private fun isJacksons(deserializer: JsonDeserializer<*>): Boolean =
+  deserializer.javaClass.name.startsWith("com.fasterxml.jackson.databind.")
 
 /** -2^63 is a long and 2^63 is not; both are exact doubles, so the bounds compare without rounding. */
 private const val TWO_TO_63 = 9.223372036854775808E18
 
-/**
- * A primitive array read element by element through the deserializer of [boxed], which checks each one's range. A
- * null element is [zero], as Jackson reads one into an `int[]`, unless nulls for primitives fail, as they do for a
- * mapped instance.
- */
-private class ElementsInRange<A : Any>(
-  arrayType: Class<A>,
-  private val boxed: Class<*>,
-  private val zero: Any,
-  private val build: (List<Any>) -> A,
-) : StdDeserializer<A>(arrayType) {
-  private val standard = PrimitiveArrayDeserializers.forType(arrayType.componentType)
-
-  @Suppress("UNCHECKED_CAST")
-  override fun deserialize(
-    p: JsonParser,
-    ctxt: DeserializationContext,
-  ): A {
-    // A byte[] also reads from a base64 string, which the standard deserializer handles.
-    if (!p.isExpectedStartArrayToken) return standard.deserialize(p, ctxt) as A
-    val elements = mutableListOf<Any>()
-    while (p.nextToken() != JsonToken.END_ARRAY) {
-      val element: Any? = if (p.currentToken == JsonToken.VALUE_NULL) null else ctxt.readValue(p, boxed)
-      elements +=
-        element ?: if (ctxt.isEnabled(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)) {
-          return ctxt.reportInputMismatch(this, "A null cannot be read into ${handledType().simpleName}")
-        } else {
-          zero
-        }
-    }
-    return build(elements)
-  }
-}
-
-private class ByteInRange(
-  private val standard: JsonDeserializer<Byte>,
-) : StdDeserializer<Byte>(Byte::class.java) {
-  override fun deserialize(
-    p: JsonParser,
-    ctxt: DeserializationContext,
-  ): Byte? {
-    val value = standard.deserialize(p, ctxt)
-    // Jackson takes up to 255 and wraps it, from a whole number or, where floats are allowed, from a float.
-    if (value != null && p.currentToken.isNumeric && !fitsByte(p)) {
-      return ctxt.reportInputMismatch(this, "The number ${p.numberValue} does not fit Byte")
-    }
-    return value
-  }
-
-  private fun fitsByte(p: JsonParser): Boolean =
-    if (p.currentToken == JsonToken.VALUE_NUMBER_INT) {
-      p.bigIntegerValue.bitLength() < 8
-    } else {
-      p.doubleValue.let { it.isFinite() && it > -129.0 && it < 128.0 }
-    }
-
-  override fun getNullValue(ctxt: DeserializationContext): Byte? = standard.getNullValue(ctxt)
-}
-
-private class FloatInRange(
-  private val standard: JsonDeserializer<Float>,
-) : StdDeserializer<Float>(Float::class.java) {
-  override fun deserialize(
-    p: JsonParser,
-    ctxt: DeserializationContext,
-  ): Float? {
-    val value = standard.deserialize(p, ctxt)
-    // Jackson reads a finite number too large for a float as infinity; a number that was infinite already stays so.
-    if (value != null && value.isInfinite() && p.currentToken.isNumeric && !p.doubleValue.isInfinite()) {
-      return ctxt.reportInputMismatch(this, "The number ${p.numberValue} does not fit Float")
-    }
-    return value
-  }
-
-  override fun getNullValue(ctxt: DeserializationContext): Float? = standard.getNullValue(ctxt)
-}
-
-private class MapEntryDeserializer(
-  private val keyType: JavaType?,
-  private val valueType: JavaType?,
-) : StdDeserializer<Map.Entry<*, *>>(Map.Entry::class.java) {
-  override fun deserialize(
-    p: JsonParser,
-    ctxt: DeserializationContext,
-  ): Map.Entry<*, *> {
-    val node = p.readValueAsTree<JsonNode>()
-    val untyped = ctxt.constructType(Any::class.java)
-    // A dict element of a mapped task is a [key, value] array; a Map.Entry a Java task returned is stored as Jackson
-    // writes one, an object with one key.
-    val (key, valueNode) =
-      when {
-        node.isArray && node.size() == 2 -> ctxt.readTreeAsValue<Any?>(node[0], keyType ?: untyped) to node[1]
-        // A JSON key is a string, so it is read as a map's key is, "42" into an Integer included.
-        node.isObject && node.size() == 1 ->
-          node.fields().next().let { (name, value) ->
-            (if (keyType == null) name else ctxt.findKeyDeserializer(keyType, null).deserializeKey(name, ctxt)) to value
-          }
-        else ->
-          return ctxt.reportInputMismatch(
-            Map.Entry::class.java,
-            "Cannot read a Map.Entry from $node: it is a [key, value] array, or an object with one key",
-          )
+/** The numbers a type holds, checked on the number token a value is read from. */
+private enum class NumberRange(
+  private val typeName: String,
+) {
+  BYTE("Byte") {
+    override fun fits(p: JsonParser) =
+      if (p.currentToken == JsonToken.VALUE_NUMBER_INT) {
+        p.bigIntegerValue.bitLength() < 8
+      } else {
+        p.doubleValue.let { it.isFinite() && it > -129.0 && it < 128.0 }
       }
-    val value = ctxt.readTreeAsValue<Any?>(valueNode, valueType ?: untyped)
-    return AbstractMap.SimpleImmutableEntry(key, value)
+  },
+  INT("Integer") {
+    override fun fits(p: JsonParser) =
+      if (p.currentToken == JsonToken.VALUE_NUMBER_INT) {
+        p.bigIntegerValue.bitLength() < 32
+      } else {
+        p.doubleValue.let { it.isFinite() && it > -2147483649.0 && it < 2147483648.0 }
+      }
+  },
+  LONG("Long") {
+    override fun fits(p: JsonParser) =
+      if (p.currentToken == JsonToken.VALUE_NUMBER_INT) {
+        p.bigIntegerValue.bitLength() < 64
+      } else {
+        p.doubleValue.let { it >= -TWO_TO_63 && it < TWO_TO_63 }
+      }
+  },
+  FLOAT("Float") {
+    // A finite number too large for a float would read as infinity; a number that was infinite already stays so. A
+    // number too large even for a double, such as 10^400, reads as an infinite double too, but its text is finite.
+    override fun fits(p: JsonParser) =
+      p.doubleValue.let { number ->
+        if (number.isFinite()) {
+          !number.toFloat().isInfinite()
+        } else {
+          p.currentToken == JsonToken.VALUE_NUMBER_FLOAT && p.text.toBigDecimalOrNull() == null
+        }
+      }
+  }, ;
+
+  abstract fun fits(p: JsonParser): Boolean
+
+  /** Refuses the number token [p] is on if it does not fit, and lets any other token through. */
+  fun check(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+    deserializer: JsonDeserializer<*>,
+  ) {
+    if (p.currentToken.isNumeric &&
+      !fits(p)
+    ) {
+      ctxt.reportInputMismatch<Unit>(deserializer, "The number ${p.numberValue} does not fit $typeName")
+    }
+  }
+
+  companion object {
+    fun of(type: Class<*>): NumberRange? =
+      when (type) {
+        java.lang.Byte.TYPE, java.lang.Byte::class.java -> BYTE
+        java.util.concurrent.atomic.AtomicInteger::class.java -> INT
+        java.lang.Long.TYPE, java.lang.Long::class.java, java.util.concurrent.atomic.AtomicLong::class.java -> LONG
+        java.lang.Float.TYPE, java.lang.Float::class.java -> FLOAT
+        else -> null
+      }
+  }
+}
+
+/** Jackson's own deserializer of a number type, reading only a number that fits [range]. */
+private class ScalarInRange(
+  delegate: JsonDeserializer<*>,
+  private val range: NumberRange,
+) : DelegatingDeserializer(delegate) {
+  override fun newDelegatingInstance(newDelegatee: JsonDeserializer<*>): JsonDeserializer<*> = ScalarInRange(newDelegatee, range)
+
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): Any? {
+    range.check(p, ctxt, this)
+    return super.deserialize(p, ctxt)
+  }
+}
+
+/** Jackson's own deserializer of a primitive array, reading only numbers that fit [range]. */
+private class ArrayInRange(
+  delegate: JsonDeserializer<*>,
+  private val range: NumberRange,
+) : DelegatingDeserializer(delegate) {
+  override fun newDelegatingInstance(newDelegatee: JsonDeserializer<*>): JsonDeserializer<*> = ArrayInRange(newDelegatee, range)
+
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): Any? = checked(p, ctxt).asParserOnFirstToken().use { super.deserialize(it, ctxt) }
+
+  /** What `@JsonMerge` reads into an array a field already holds. */
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+    intoValue: Any?,
+  ): Any? = checked(p, ctxt).asParserOnFirstToken().use { super.deserialize(it, ctxt, intoValue) }
+
+  /**
+   * A copy of the value [p] is on, with every number in it checked, so that Jackson's deserializer then reads the
+   * copy, a single number or a base64 string included, exactly as it would have read the value.
+   */
+  private fun checked(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): TokenBuffer {
+    val buffer = ctxt.bufferAsCopyOfValue(p)
+    buffer.asParser(p.codec).use { scan ->
+      while (scan.nextToken() != null) range.check(scan, ctxt, this)
+    }
+    return buffer
   }
 }
 

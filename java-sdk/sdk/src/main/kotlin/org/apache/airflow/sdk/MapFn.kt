@@ -30,6 +30,14 @@ import java.io.Serializable
  * [AirflowSkipException] skips the instance, and any other exception fails it, as
  * Python's does.
  *
+ * The runtime reads the element into the class the first function in a `map` chain takes: the one a lambda
+ * or method reference was compiled for, or the `T` a named class gives `MapFn<T, U>`. Each later function
+ * gets what the one before it returned. `map` refuses a first function that says nothing it could use when
+ * the Dag is declared: in Kotlin, a lambda or a function reference passed to `map` directly, where
+ * `MapFn<Row, String> { it.name }` works, and a named class whose element keeps a type variable that no
+ * subclass fixes and whose bound is `Object` or leads back to it. A Java lambda the SDK cannot read, as in
+ * a module not opened to it, gets the element untyped.
+ *
  * It is [Serializable] only so that the SDK can read the name of the method behind a lambda
  * or a method reference, which is what the Airflow UI shows for it. The callable itself is
  * never sent anywhere: the Dag processor and the runtime each hold their own copy of the Dag.

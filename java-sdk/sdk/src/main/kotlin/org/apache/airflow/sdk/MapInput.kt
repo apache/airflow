@@ -19,6 +19,8 @@
 
 package org.apache.airflow.sdk
 
+import org.apache.airflow.sdk.internal.MappedArgs
+
 /**
  * What a mapped task can be given for a parameter: everything an unmapped task takes, which is an [Arg], and a
  * [Source], which the task runs once for each element of.
@@ -125,10 +127,13 @@ class ConcatSource<E> internal constructor(
 private fun mapped(
   node: SourceNode,
   function: MapFn<*, *>,
-): SourceNode =
-  if (node is SourceNode.Mapped) {
+): SourceNode {
+  // Only the first function's element is decoded; each later one takes what the one before it returned.
+  if (node !is SourceNode.Mapped) MappedArgs.checkFirstCallable(function)
+  return if (node is SourceNode.Mapped) {
     // A map of a map is one source with both callables, as Python's is.
     SourceNode.Mapped(node.source, node.functions + function)
   } else {
     SourceNode.Mapped(node, listOf(function))
   }
+}

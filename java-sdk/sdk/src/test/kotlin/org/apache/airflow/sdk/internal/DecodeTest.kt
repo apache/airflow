@@ -111,7 +111,7 @@ internal class DecodeTest {
   }
 
   @Test
-  @DisplayName("Should refuse what is neither a two-item array nor an object with one key, naming both forms")
+  @DisplayName("Should refuse what is not a Map.Entry: a typed one as Jackson does, a raw one naming both forms")
   fun shouldRefuseWhatIsNotAPair() {
     val bad =
       listOf<Any?>(
@@ -123,13 +123,77 @@ internal class DecodeTest {
         "size",
         5L,
       )
+    // What the SDK's mapper did before it read the array form: Jackson's own deserializer, with the bundle's modules.
+    val base =
+      com.fasterxml.jackson.databind.json.JsonMapper
+        .builder()
+        .build()
+        .registerDiscoveredModules()
     for (value in bad) {
       val error = assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(value, entryOfLong) }
+      val expected = assertThrows(IllegalArgumentException::class.java) { base.convertValue<Any?>(value, base.constructType(entryOfLong)) }
+      assertEquals(expected.message, error.message, "$value")
 
-      assertTrue(
-        error.message!!.contains("it is a [key, value] array, or an object with one key"),
-        "$value -> ${error.message}",
+      val raw = assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(value, Map.Entry::class.java) }
+      assertTrue(raw.message!!.contains("it is a [key, value] array, or an object with one key"), "$value -> ${raw.message}")
+    }
+  }
+
+  @Test
+  @DisplayName("Should read a raw Map.Entry from an object with one key, untyped")
+  fun shouldReadARawEntryObject() {
+    assertEquals(java.util.Map.entry("size", 5L), ArgValues.decode(mapOf("size" to 5L), Map.Entry::class.java))
+  }
+
+  @Test
+  @DisplayName("Should unwrap a one-item array into a Map.Entry where the mapper unwraps, as Jackson did")
+  fun shouldUnwrapAOneItemArray() {
+    fun mapper(withSdk: Boolean) =
+      com.fasterxml.jackson.databind.json.JsonMapper
+        .builder()
+        .enable(com.fasterxml.jackson.databind.DeserializationFeature.UNWRAP_SINGLE_VALUE_ARRAYS)
+        .build()
+        .also { if (withSdk) it.registerModule(MapEntryValues()) }
+    val wrapped = listOf(mapOf("a" to 1L))
+    for (withSdk in listOf(false, true)) {
+      val mapper = mapper(withSdk)
+      assertEquals(java.util.Map.entry("a", 1L), mapper.convertValue<Any?>(wrapped, mapper.constructType(entryOfLong)), "$withSdk")
+    }
+  }
+
+  @Test
+  @DisplayName("Should refuse a long[] inside an array, a float past a double's range, and check a merged array")
+  fun shouldCheckNestedMergedAndHugeNumbers() {
+    assertThrows(IllegalArgumentException::class.java) {
+      ArgValues.decode(listOf(listOf(1L), listOf(9.223372036854775808E18)), Array<LongArray>::class.java)
+    }
+    assertEquals(
+      listOf(1L, 2L),
+      (ArgValues.decode(listOf(listOf(1L, 2L)), Array<LongArray>::class.java) as Array<*>)
+        .map {
+          (it as LongArray).toList()
+        }.single(),
+    )
+
+    for (huge in listOf<Any>(
+      java.math.BigInteger.TEN
+        .pow(400),
+      java.math.BigDecimal("1e400"),
+    )) {
+      assertThrows(IllegalArgumentException::class.java, { ArgValues.decode(mapOf("b" to 1L, "f" to huge), Small::class.java) }, "$huge")
+      assertThrows(
+        IllegalArgumentException::class.java,
+        { ArgValues.decodeObject(mapOf("b" to 1L, "f" to huge), Small::class.java) },
+        "$huge",
       )
+    }
+
+    assertEquals(
+      listOf(1L, 2L),
+      (ArgValues.decode(mapOf("longs" to listOf(2L)), DecodeFixtures.Merged::class.java) as DecodeFixtures.Merged).longs.toList(),
+    )
+    assertThrows(IllegalArgumentException::class.java) {
+      ArgValues.decode(mapOf("longs" to listOf(9.223372036854775808E18)), DecodeFixtures.Merged::class.java)
     }
   }
 
@@ -377,5 +441,82 @@ internal class DecodeTest {
     assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(5000000000L, atomicInt) }
     assertEquals(7L, (ArgValues.decode(7L, atomicLong) as java.util.concurrent.atomic.AtomicLong).get())
     assertEquals(-3, (ArgValues.decode(-3L, atomicInt) as java.util.concurrent.atomic.AtomicInteger).get())
+  }
+
+  @Test
+  @DisplayName("Should read a number type with the deserializer a bundle's own module gives it, as the SDK did before")
+  fun shouldKeepABundlesNumberDeserializer() {
+    // A bundle that counts its Longs in seconds and reads them as milliseconds.
+    val seconds =
+      com.fasterxml.jackson.databind.module.SimpleModule("seconds").addDeserializer(
+        java.lang.Long::class.java,
+        object : com.fasterxml.jackson.databind.deser.std.StdDeserializer<java.lang.Long>(java.lang.Long::class.java) {
+          override fun deserialize(
+            p: com.fasterxml.jackson.core.JsonParser,
+            ctxt: com.fasterxml.jackson.databind.DeserializationContext,
+          ): java.lang.Long = (p.longValue * 1000) as java.lang.Long
+        },
+      )
+    // As ArgValues builds its mapper: the bundle's modules first, then the SDK's.
+    val mapper =
+      com.fasterxml.jackson.databind.json.JsonMapper
+        .builder()
+        .build()
+        .registerDiscoveredModules { listOf<com.fasterxml.jackson.databind.Module>(seconds).iterator() }
+        .registerModule(MapEntryValues())
+        .registerModule(NumberRangeValues())
+
+    assertEquals(12000L, mapper.convertValue(mapOf("millis" to 12L), DecodeFixtures.Timed::class.java).millis)
+  }
+
+  @Test
+  @DisplayName("Should keep the content-null and single-value settings a bundle gives a primitive array")
+  fun shouldKeepArraySettings() {
+    val skipped =
+      ArgValues.decode(
+        mapOf("longs" to listOf(1L, null, 3L), "bytes" to listOf(1L, null), "floats" to listOf(null, 2.5)),
+        DecodeFixtures.Skipping::class.java,
+      ) as DecodeFixtures.Skipping
+    assertEquals(listOf(1L, 3L), skipped.longs.toList())
+    assertEquals(listOf<Byte>(1), skipped.bytes.toList())
+    assertEquals(listOf(2.5f), skipped.floats.toList())
+
+    assertThrows(IllegalArgumentException::class.java) {
+      ArgValues.decode(mapOf("longs" to listOf(1L, null)), DecodeFixtures.Failing::class.java)
+    }
+
+    assertEquals(
+      listOf(4L),
+      (ArgValues.decode(mapOf("longs" to 4L), DecodeFixtures.Single::class.java) as DecodeFixtures.Single).longs.toList(),
+    )
+    // The range is still checked on what the setting reads.
+    assertThrows(
+      IllegalArgumentException::class.java,
+    ) { ArgValues.decode(mapOf("bytes" to listOf(128L)), DecodeFixtures.Skipping::class.java) }
+    assertThrows(IllegalArgumentException::class.java) {
+      ArgValues.decode(mapOf("longs" to 9.223372036854775808E18), DecodeFixtures.Single::class.java)
+    }
+  }
+
+  @Test
+  @DisplayName("Should read a Map.Entry stored as an object with Jackson's own deserializer, a date's time zone included")
+  fun shouldReadAnEntrysDateWithItsZone() {
+    // 08:00 in Los Angeles in January, UTC-8, which read without the field's zone would be 8 hours early.
+    val dated =
+      ArgValues.decode(
+        mapOf("at" to mapOf("t" to "2024-01-01T08:00:00.000")),
+        DecodeFixtures.Dated::class.java,
+      ) as DecodeFixtures.Dated
+
+    assertEquals("t", dated.at.key)
+    assertEquals(java.util.Date.from(java.time.Instant.parse("2024-01-01T16:00:00Z")), dated.at.value)
+
+    // A dict item's [key, value] array reads with the field's zone too.
+    val pair =
+      ArgValues.decode(
+        mapOf("at" to listOf("t", "2024-01-01T08:00:00.000")),
+        DecodeFixtures.Dated::class.java,
+      ) as DecodeFixtures.Dated
+    assertEquals(java.util.Map.entry("t", java.util.Date.from(java.time.Instant.parse("2024-01-01T16:00:00Z"))), pair.at)
   }
 }

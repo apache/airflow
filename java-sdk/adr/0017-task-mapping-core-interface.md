@@ -60,7 +60,12 @@ language that keeps no insertion order, since `Map.of`, `HashMap` and a wrapper 
    names one, as for a lambda in a module not opened to the SDK, the element decodes with Jackson's
    untyped defaults. A lambda or method reference gets the erased class: a record, an `Integer` or a
    `String` decodes fully, but a parameterized type such as `List<Row>` decodes with Jackson's untyped
-   defaults. A named class that implements `MapFn` keeps the type arguments it gives.
+   defaults. A named class that implements `MapFn` keeps the type arguments it gives, with each type
+   variable that a subclass, or the owner type of an inner class, fixes replaced wherever it is. One
+   that none fixes takes its bound, resolved as any other type. Only the first function in a `map`
+   chain has its element decoded, and `map` refuses it when the Dag is declared where that could not
+   work: a Kotlin lambda or function reference passed to `map`, which Kotlin wraps in a class that
+   names no types, and a type variable whose bound is `Object` or leads back to it.
 4. **Bindings decode into Java types.** A dict element's two-item array decodes into a `Map.Entry`,
    which Jackson does not do by itself. A `zip` element's array decodes as any `List` parameter
    does. A `TaskInput` parameter of a mapped task of a Dag definition decodes its one binding as a
