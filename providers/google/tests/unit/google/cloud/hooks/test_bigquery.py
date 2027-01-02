@@ -2212,6 +2212,51 @@ class TestBigQueryAsyncHookMethods:
         result = await hook.aget_records(query_result, as_dict=True)
         assert result == [{"f0_": 22, "f1_": 3.14, "f2_": "PI"}]
 
+    SELECTED_FIELDS_QUERY_RESULT = {
+        "schema": {
+            "fields": [
+                {"name": "id", "type": "INTEGER", "mode": "NULLABLE"},
+                {"name": "name", "type": "STRING", "mode": "NULLABLE"},
+                {"name": "score", "type": "FLOAT", "mode": "NULLABLE"},
+            ]
+        },
+        "rows": [{"f": [{"v": "1"}, {"v": "alice"}, {"v": "9.5"}]}],
+    }
+
+    @pytest.mark.parametrize(
+        ("selected_fields", "as_dict", "expected"),
+        [
+            ("score", True, [{"score": 9.5}]),
+            ("score", False, [[9.5]]),
+            ("name,score", True, [{"name": "alice", "score": 9.5}]),
+            (["name", "score"], False, [["alice", 9.5]]),
+        ],
+    )
+    def test_get_records_selected_fields(self, selected_fields, as_dict, expected):
+        hook = BigQueryAsyncHook(use_legacy_sql=True)
+        with pytest.deprecated_call(match="get_records.*deprecated"):
+            result = hook.get_records(
+                self.SELECTED_FIELDS_QUERY_RESULT, as_dict=as_dict, selected_fields=selected_fields
+            )
+        assert result == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("selected_fields", "as_dict", "expected"),
+        [
+            ("score", True, [{"score": 9.5}]),
+            ("score", False, [[9.5]]),
+            ("name,score", True, [{"name": "alice", "score": 9.5}]),
+            (["name", "score"], False, [["alice", 9.5]]),
+        ],
+    )
+    async def test_aget_records_selected_fields(self, selected_fields, as_dict, expected):
+        hook = BigQueryAsyncHook(use_legacy_sql=True)
+        result = await hook.aget_records(
+            self.SELECTED_FIELDS_QUERY_RESULT, as_dict=as_dict, selected_fields=selected_fields
+        )
+        assert result == expected
+
     @pytest.mark.asyncio
     @mock.patch("asyncio.sleep", new_callable=mock.AsyncMock)
     async def test_aget_records_yields_control(self, mock_sleep):
