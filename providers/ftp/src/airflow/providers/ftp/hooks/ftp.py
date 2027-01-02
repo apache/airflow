@@ -81,19 +81,26 @@ class FTPHook(BaseHook):
             encoding = params.extra_dejson.get("encoding")
             self.encoding = encoding
             if encoding:
-                self.conn = ftplib.FTP(encoding=encoding)  # nosec: B321
+                conn = ftplib.FTP(encoding=encoding)  # nosec: B321
             else:
-                self.conn = ftplib.FTP()  # nosec: B321
-            if params.host:
-                port: int = int(ftplib.FTP_PORT)
-                if params.port is not None:
-                    port = params.port
-                logger.info("Connecting via FTP to %s:%d", params.host, port)
-                self.conn.connect(params.host, port)
-                if params.login:
-                    params.password = cast("str", params.password)
-                    self.conn.login(params.login, params.password)
-            self.conn.set_pasv(pasv)
+                conn = ftplib.FTP()  # nosec: B321
+
+            try:
+                if params.host:
+                    port: int = int(ftplib.FTP_PORT)
+                    if params.port is not None:
+                        port = params.port
+                    logger.info("Connecting via FTP to %s:%d", params.host, port)
+                    conn.connect(params.host, port)
+                    if params.login:
+                        params.password = cast("str", params.password)
+                        conn.login(params.login, params.password)
+                conn.set_pasv(pasv)
+            except BaseException:
+                with suppress(Exception):
+                    conn.close()
+                raise
+            self.conn = conn
 
         return self.conn
 

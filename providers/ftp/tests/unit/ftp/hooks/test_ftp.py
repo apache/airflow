@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from ftplib import FTP_TLS, error_perm
+from ftplib import FTP, FTP_TLS, error_perm
 from io import StringIO
 from unittest import mock
 
@@ -291,6 +291,30 @@ class TestIntegrationFTPHook:
         conn.connect.assert_called_once_with("localhost", 10000)
         conn.login.assert_called_once_with("user", "pass123")
         conn.set_pasv.assert_called_once_with(True)
+
+    @pytest.mark.parametrize("failed_step", ["connect", "login", "set_pasv"])
+    @pytest.mark.parametrize("cleanup_fails", [False, True])
+    @mock.patch("ftplib.FTP", autospec=True)
+    def test_ftp_discards_failed_setup(self, mock_ftp, failed_step, cleanup_fails):
+        failed = mock_ftp.return_value
+        healthy = mock.create_autospec(FTP, instance=True)
+        mock_ftp.side_effect = [failed, healthy]
+        setup_error = OSError("setup failed")
+        getattr(failed, failed_step).side_effect = setup_error
+        if cleanup_fails:
+            failed.close.side_effect = OSError("cleanup failed")
+        hook = fh.FTPHook("ftp_custom_port_and_login")
+
+        with pytest.raises(OSError, match="setup failed") as error:
+            hook.get_conn()
+
+        assert error.value is setup_error
+        assert hook.conn is None
+        failed.close.assert_called_once_with()
+        assert hook.get_conn() is healthy
+        healthy.login.assert_called_once_with("user", "pass123")
+        assert hook.get_conn() is healthy
+        assert mock_ftp.call_count == 2
 
     @pytest.mark.parametrize("connection_id", ["ftp_passive", "ftp_encoding"])
     @pytest.mark.parametrize("failed_step", ["set_pasv", "prot_p"])
