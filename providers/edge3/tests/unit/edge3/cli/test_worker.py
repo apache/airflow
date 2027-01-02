@@ -2285,17 +2285,28 @@ class TestEdgeWorker:
         job = worker_with_job.jobs[0]
         job.logfile.write_text("some log content")
         worker_with_job.push_logs = True
-        worker_with_job.api_operation_timeout = 0.05
+        worker_with_job.api_operation_timeout = 60
         entered = Event()
+        deadlines: list[Timeout] = []
+
+        def record_timeout(delay):
+            deadlines.append(timeout(delay))
+            return deadlines[-1]
 
         async def blocked_request(*args, **kwargs):
             entered.set()
+            # Expire only now: reading the log file goes through threads and can outlast a short timeout.
+            deadlines[-1].reschedule(get_running_loop().time())
             await Event().wait()
 
+        upload_timeout = mocker.patch(
+            "airflow.providers.edge3.cli.worker.timeout", autospec=True, side_effect=record_timeout
+        )
         mocker.patch(
             "airflow.providers.edge3.cli.worker.logs_push", autospec=True, side_effect=blocked_request
         )
         await wait_for(worker_with_job._push_job_logs(job), timeout=5)
+        upload_timeout.assert_called_once_with(60)
         assert entered.is_set()
         assert job.logsize == 0
 
