@@ -33,7 +33,7 @@ from airflow.models.team import Team
 from airflow.models.trigger import Trigger
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
-from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
+from airflow.providers.standard.sensors.external_task import ExternalTaskMarker, ExternalTaskSensor
 from airflow.sdk.definitions.asset import Asset
 
 from tests_common.test_utils.asserts import assert_queries_count, count_queries
@@ -911,6 +911,43 @@ class TestGetDependencies:
         task_nodes = [node for node in result["nodes"] if node["type"] == "task"]
         assert len(task_nodes) == 1
         assert task_nodes[0]["team"] == "data-team"
+
+    @pytest.mark.parametrize(
+        ("parent", "child"), [("parent", "child"), ("marker", "child"), ("parent", "marker")]
+    )
+    def test_external_task_marker_and_sensor_have_distinct_nodes(self, dag_maker, test_client, parent, child):
+        with dag_maker(dag_id=parent, serialized=True):
+            ExternalTaskMarker(task_id="mark", external_dag_id=child, external_task_id="wait")
+        with dag_maker(dag_id=child, serialized=True):
+            ExternalTaskSensor(task_id="wait", external_dag_id=parent, external_task_id="mark")
+        dag_maker.sync_dagbag_to_db()
+
+        response = test_client.get("/dependencies", params={"node_id": f"dag:{parent}"})
+        assert response.status_code == 200
+        result = response.json()
+        marker = f"marker:{parent}:{child}:mark"
+        sensor = f"sensor:{parent}:{child}:wait"
+        nodes = {node["id"]: node["type"] for node in result["nodes"]}
+        assert nodes[marker] == "marker"
+        assert nodes[sensor] == "sensor"
+        assert {(edge["source_id"], edge["target_id"]) for edge in result["edges"]} == {
+            (f"dag:{parent}", marker),
+            (marker, f"dag:{child}"),
+            (f"dag:{parent}", sensor),
+            (sensor, f"dag:{child}"),
+        }
+
+    @mock.patch.object(BaseAuthManager, "get_authorized_dag_ids", autospec=True, return_value={"parent"})
+    def test_external_task_marker_with_unreadable_target_named_marker(self, _, dag_maker, test_client):
+        with dag_maker(dag_id="parent", serialized=True):
+            ExternalTaskMarker(task_id="mark", external_dag_id="marker", external_task_id="wait")
+        dag_maker.sync_dagbag_to_db()
+
+        response = test_client.get("/dependencies")
+        assert response.status_code == 200
+        result = response.json()
+        assert not any(node["type"] == "marker" for node in result["nodes"])
+        assert result["edges"] == []
 
     def test_trigger_target_without_scheduling_dependencies_is_materialised(self, dag_maker, test_client):
         """A DAG triggered via TriggerDagRunOperator that has no scheduling dependencies must still appear as a node"""

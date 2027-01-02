@@ -40,6 +40,7 @@ export const nodeTypes = {
   "asset-watcher": AssetWatcherNode,
   dag: DagNode,
   join: JoinNode,
+  marker: DefaultNode,
   sensor: DefaultNode,
   task: TaskNode,
   trigger: DefaultNode,

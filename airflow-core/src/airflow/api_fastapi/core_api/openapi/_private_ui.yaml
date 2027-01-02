@@ -3458,6 +3458,7 @@ components:
           - dag
           - sensor
           - trigger
+          - marker
           title: Type
         team:
           anyOf:
@@ -5753,6 +5754,7 @@ components:
           - dag
           - sensor
           - trigger
+          - marker
           title: Type
         team:
           anyOf:
