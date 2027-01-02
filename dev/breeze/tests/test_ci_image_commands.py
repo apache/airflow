@@ -262,6 +262,7 @@ def get_stash_key_of_workflow() -> str:
 
 @pytest.mark.parametrize("image_file", [None, Path("ci-image-save-v3-linux_amd64-custom-3.11.tar")])
 @pytest.mark.parametrize("source", ["from_run", "from_pr"])
+@mock.patch("airflow_breeze.commands.ci_image_commands.load_image_file", autospec=True)
 @mock.patch("airflow_breeze.commands.ci_image_commands.download_artifact_from_pr", autospec=True)
 @mock.patch("airflow_breeze.commands.ci_image_commands.download_artifact_from_run_id", autospec=True)
 @mock.patch("airflow_breeze.commands.ci_image_commands.mark_image_as_rebuilt", autospec=True)
@@ -273,6 +274,7 @@ def test_load_downloads_the_artifact_stashed_by_the_workflow(
     mock_mark_image_as_rebuilt,
     mock_download_from_run,
     mock_download_from_pr,
+    mock_load_image_file,
     source,
     image_file,
     tmp_path,
@@ -298,9 +300,7 @@ def test_load_downloads_the_artifact_stashed_by_the_workflow(
     mock_download.assert_called_once_with(
         "123", get_stash_key_of_workflow(), expected_file, "apache/airflow", "token"
     )
-    assert ["docker", "image", "load", "-i", expected_file.as_posix()] in [
-        call.args[0] for call in mock_run_command.call_args_list
-    ]
+    mock_load_image_file.assert_called_once_with(expected_file, "ghcr.io/apache/airflow/main/ci/python3.11")
 
 
 @mock.patch("airflow_breeze.commands.ci_image_commands.mark_image_as_rebuilt", autospec=True)
