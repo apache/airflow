@@ -87,8 +87,12 @@ def filter_messages_jsonpath(
     filtered_messages = []
     for message in messages:
         body = message["Body"]
-        # Body is a string, deserialize to an object and then parse
-        body = json.loads(body)
+        try:
+            # Body is a string, deserialize to an object and then parse
+            body = json.loads(body)
+        except json.JSONDecodeError:
+            log.warning("Skipping message %s, its body is not valid JSON", message.get("MessageId"))
+            continue
         results = jsonpath_expr.find(body)
         if results and (
             message_filtering_match_values is None
