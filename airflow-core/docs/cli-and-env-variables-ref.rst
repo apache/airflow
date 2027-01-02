@@ -83,8 +83,21 @@ Environment Variables
 * ``broker_url`` in ``[celery]`` section
 * ``flower_basic_auth`` in ``[celery]`` section
 * ``result_backend`` in ``[celery]`` section
-* ``smtp_password`` in ``[smtp]`` section
+* ``sentinel_kwargs`` in ``[celery_broker_transport_options]`` section
+* ``sentinel_kwargs`` in ``[celery_result_backend_transport_options]`` section
 * ``secret_key`` in ``[api]`` section
+* ``jwt_secret`` in ``[api_auth]`` section
+* ``dag_bundle_config_list`` in ``[dag_processor]`` section
+* ``sql_alchemy_conn_async`` in ``[database]`` section
+* ``sql_alchemy_engine_args`` in ``[database]`` section
+* ``asset_manager_kwargs`` in ``[core]`` section
+* ``remote_task_handler_kwargs`` in ``[logging]`` section
+* ``sentry_dsn`` in ``[sentry]`` section
+* ``backend_kwargs`` in ``[secrets]`` section (``_CMD`` only)
+* ``secrets_backend_kwargs`` in ``[workers]`` section (``_CMD`` only)
+* ``client_secret`` in ``[keycloak_auth_manager]`` section
+* ``username`` in ``[opensearch]`` section
+* ``password`` in ``[opensearch]`` section
 
 .. envvar:: AIRFLOW__{SECTION}__{KEY}_SECRET
 
