@@ -24,14 +24,14 @@ from collections.abc import Sequence
 from glob import glob
 from typing import TYPE_CHECKING
 
+from airflow.providers.common.io.operators.file_transfer import FileTransferOperator
 from airflow.providers.google.cloud.hooks.gcs import GCSHook
-from airflow.providers.google.version_compat import BaseOperator
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
 
 
-class LocalFilesystemToGCSOperator(BaseOperator):
+class LocalFilesystemToGCSOperator(FileTransferOperator):
     """
     Uploads a file or list of files to Google Cloud Storage; optionally can compress the file for upload; optionally can upload the data in multiple chunks.
 
@@ -80,7 +80,12 @@ class LocalFilesystemToGCSOperator(BaseOperator):
         impersonation_chain: str | Sequence[str] | None = None,
         **kwargs,
     ):
-        super().__init__(**kwargs)
+        super().__init__(
+            src=str(src) if isinstance(src, str) else "",
+            dst=dst,
+            dest_conn_id=gcp_conn_id,
+            **kwargs,
+        )
 
         self.src = src
         self.dst = dst
@@ -91,7 +96,36 @@ class LocalFilesystemToGCSOperator(BaseOperator):
         self.chunk_size = chunk_size
         self.impersonation_chain = impersonation_chain
 
-    def execute(self, context: Context) -> list[str]:
+    def _legacy_reason(self) -> str | None:
+        if isinstance(self.src, list) or any(ch in self.src for ch in "*?["):
+            return "src is a list or glob pattern"
+        if self.gzip:
+            return "gzip=True is not yet supported by FileTransferOperator"
+        if self.mime_type != "application/octet-stream":
+            return f"mime_type={self.mime_type!r} is not yet supported by FileTransferOperator"
+        if self.impersonation_chain is not None:
+            return "impersonation_chain is not yet supported by google get_fs"
+        if self.chunk_size is not None:
+            return "chunk_size is forwarded to GCSHook.upload directly"
+        return None
+
+    def prepare_transfer(self) -> None:
+        reason = self._legacy_reason()
+        if reason is not None:
+            self.keep_previous_transfer(
+                self._legacy_upload,
+                reason=reason,
+                removal_release="the next major release of apache-airflow-providers-google",
+            )
+            return
+        if not self.src.startswith("file://"):
+            self.src = f"file://{os.path.abspath(self.src)}"
+        if not self.dst.startswith("gs://"):
+            self.dst = f"gs://{self.bucket}/{self.dst.lstrip('/')}"
+        self.dst_conn_id = self.gcp_conn_id
+        self.if_exists = "overwrite"
+
+    def _legacy_upload(self, context: Context) -> list[str]:
         """
         Upload a file or list of files to Google Cloud Storage.
 

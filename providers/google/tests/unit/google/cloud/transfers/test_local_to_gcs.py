@@ -315,3 +315,38 @@ class TestFileToGcsOperator:
         )
         result = operator.execute(None)
         assert result == [f"gs://{self._config['bucket']}/test/{os.path.basename(self.testfile1)}"]
+
+    def test_prepare_transfer_maps_single_file_to_file_transfer_operator(self):
+        operator = LocalFilesystemToGCSOperator(
+            task_id="file_to_gcs_operator",
+            dag=self.dag,
+            src=self.testfile1,
+            dst="/test/test1.csv",
+            bucket=self._config["bucket"],
+            gcp_conn_id="my_gcp_conn",
+        )
+        operator.prepare_transfer()
+        assert operator._previous_transfer is None
+        assert operator.src == f"file://{os.path.abspath(self.testfile1)}"
+        assert operator.dst == f"gs://{self._config['bucket']}/test/test1.csv"
+        assert operator.dst_conn_id == "my_gcp_conn"
+        assert operator.if_exists == "overwrite"
+
+        # Calling prepare_transfer() twice must be idempotent (e.g. OpenLineage start event fork).
+        operator.prepare_transfer()
+        assert operator.src == f"file://{os.path.abspath(self.testfile1)}"
+        assert operator.dst == f"gs://{self._config['bucket']}/test/test1.csv"
+
+    def test_prepare_transfer_falls_back_for_unsupported_options(self):
+        operator = LocalFilesystemToGCSOperator(
+            task_id="file_to_gcs_operator",
+            dag=self.dag,
+            src=self.testfile1,
+            dst="test/test1.csv",
+            bucket=self._config["bucket"],
+            gzip=True,
+        )
+        operator.prepare_transfer()
+        assert operator._previous_transfer is not None
+        _, message = operator._previous_transfer
+        assert "gzip=True" in message
