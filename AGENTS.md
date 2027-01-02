@@ -103,6 +103,15 @@ with `uv.lock`, simply delete it and run `uv lock` to regenerate it.
 8. Airflow uses `uv workspace` feature to keep all the distributions sharing dependencies and venv
 9. Each of the distributions should declare other needed distributions: `uv --project <FOLDER> sync` command acts on the selected project in the monorepo with only dependencies that it has
 
+### Task SDK imports in core
+
+Use core or shared modules in new core runtime code. Do not import from `airflow.sdk` through deprecated aliases.
+If core and the Task SDK need the same code, move it to `shared/` and preserve existing caller behavior.
+
+The [SDK import check](scripts/ci/prek/check_sdk_imports_in_core.py) limits imports per file.
+Get maintainer agreement before using `# noqa: SDK001` or raising an allowlist count for a deliberate exception.
+Example Dags in `airflow-core/src/airflow/example_dags/` use `airflow.sdk` and are exempt from this check.
+
 ## Security Model
 
 When reviewing code, writing security documentation, or performing security research, keep in

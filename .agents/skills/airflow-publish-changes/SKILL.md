@@ -108,6 +108,7 @@ code review checklist in [`.github/instructions/code-review.instructions.md`](..
    API correctness, and AI-generated code signals. Fix any violations before pushing.
 3. Confirm the code follows the project's coding standards and architecture boundaries
    described in root [`AGENTS.md`](../../../AGENTS.md).
+   Check new core runtime imports against the [Task SDK guidance](../../../AGENTS.md#task-sdk-imports-in-core).
 4. Run regular (fast) static checks (`prek run --from-ref <target_branch> --stage pre-commit`)
    and fix any failures. This includes mypy checks for non-provider projects (airflow-core, task-sdk, airflow-ctl, dev, scripts, devel-common).
 5. Run manual (slower) checks
