@@ -22,6 +22,7 @@ import contextlib
 import logging
 import os
 import stat
+import time
 import warnings
 from ast import literal_eval
 from collections.abc import Sequence
@@ -1240,6 +1241,19 @@ class EksPodOperator(KubernetesPodOperator):
         if self.pod is None or self.pod.metadata is None:
             raise RuntimeError("Pod must be created with metadata before deferring")
 
+        # Anchor on ti.start_date so the deadline survives re-deferrals.
+        trigger_kwargs = dict(self.trigger_kwargs or {})
+        defer_timeout: timedelta | None = None
+        if self.execution_timeout is not None and context is not None:
+            execution_deadline = int(
+                context["ti"].start_date.timestamp() + self.execution_timeout.total_seconds()
+            )
+            trigger_kwargs["_execution_deadline"] = execution_deadline
+            # Pad past the deadline so the trigger's timeout event, which cleans up the pod, fires first.
+            remaining = execution_deadline - time.time()
+            poll_buffer = max(60, int(self.poll_interval * 2))
+            defer_timeout = timedelta(seconds=max(remaining, 0) + poll_buffer)
+
         trigger = EksPodTrigger(
             eks_cluster_name=self.cluster_name,
             aws_conn_id=self.aws_conn_id,
@@ -1263,7 +1277,7 @@ class EksPodOperator(KubernetesPodOperator):
             termination_grace_period=self.termination_grace_period,
             last_log_time=last_log_time,
             logging_interval=self.logging_interval,
-            trigger_kwargs=self.trigger_kwargs,
+            trigger_kwargs=trigger_kwargs,
             log_events_on_startup=self.log_events_on_startup,
         )
         container_state = trigger.define_container_state(self.pod) if self.pod else None
@@ -1282,7 +1296,7 @@ class EksPodOperator(KubernetesPodOperator):
                 },
             )
         else:
-            self.defer(trigger=trigger, method_name="trigger_reentry")
+            self.defer(trigger=trigger, method_name="trigger_reentry", timeout=defer_timeout)
 
     def execute(self, context: Context):
         eks_hook = EksHook(

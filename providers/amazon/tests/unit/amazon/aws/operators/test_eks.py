@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
 import runpy
 from contextlib import AbstractContextManager, nullcontext
 from inspect import Parameter, Signature
@@ -25,6 +26,7 @@ from unittest import mock
 from unittest.mock import ANY
 
 import pytest
+import time_machine
 from boto3.session import Session
 from botocore.credentials import Credentials, ReadOnlyCredentials
 from botocore.exceptions import ClientError
@@ -1536,6 +1538,54 @@ class TestEksPodOperator:
         assert trigger.log_events_on_startup is log_events_on_startup
         if not log_events_on_startup:
             assert trigger.serialize()[1]["log_events_on_startup"] is False
+
+    @pytest.mark.parametrize(
+        ("execution_timeout", "elapsed", "poll_interval", "expected_deadline", "expected_timeout"),
+        [
+            pytest.param(None, 30, 2, None, None, id="no-execution-timeout"),
+            pytest.param(300, 30, 2, 300, 270 + 60, id="remaining-plus-min-buffer"),
+            pytest.param(300, 30, 45, 300, 270 + 90, id="buffer-scales-with-poll-interval"),
+            pytest.param(300, 600, 2, 300, 60, id="deadline-passed-clamps-remaining"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.convert_config_file_to_dict",
+        autospec=True,
+    )
+    def test_invoke_defer_method_execution_timeout(
+        self,
+        mock_convert_config,
+        execution_timeout,
+        elapsed,
+        poll_interval,
+        expected_deadline,
+        expected_timeout,
+    ):
+        ti_start = datetime.datetime(2026, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
+        op = EksPodOperator(
+            task_id="run_pod",
+            pod_name="run_pod",
+            cluster_name=CLUSTER_NAME,
+            poll_interval=poll_interval,
+            execution_timeout=(
+                None if execution_timeout is None else datetime.timedelta(seconds=execution_timeout)
+            ),
+        )
+        op.pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="test-pod-abc123", namespace="default"))
+        ti = mock.MagicMock(spec=["start_date"], start_date=ti_start)
+
+        with time_machine.travel(ti_start + datetime.timedelta(seconds=elapsed), tick=False):
+            with pytest.raises(TaskDeferred) as exc:
+                op.invoke_defer_method(context={"ti": ti})
+
+        expected_trigger_kwargs = {"eks_cluster_name": CLUSTER_NAME}
+        if expected_deadline is not None:
+            expected_trigger_kwargs["_execution_deadline"] = int(ti_start.timestamp()) + expected_deadline
+        assert exc.value.trigger.serialize()[1]["trigger_kwargs"] == expected_trigger_kwargs
+        assert op.trigger_kwargs == {"eks_cluster_name": CLUSTER_NAME}
+        assert exc.value.timeout == (
+            None if expected_timeout is None else datetime.timedelta(seconds=expected_timeout)
+        )
 
     @mock.patch(
         "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.convert_config_file_to_dict",
