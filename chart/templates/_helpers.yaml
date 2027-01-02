@@ -1174,7 +1174,8 @@ Usage:
 {{/*
 Convert dagBundleConfigList YAML list to JSON string for dag_bundle_config_list.
 This helper function converts the structured YAML format to the JSON string
-format required by Airflow's dag_bundle_config_list configuration.
+format required by Airflow's dag_bundle_config_list configuration. With `dagProcessor.sets`, it lists
+the bundles of every Dag processor: workers look a bundle up by name in it when they run a task.
 
 Usage:
   config:
@@ -1182,19 +1183,14 @@ Usage:
       dag_bundle_config_list: '{{ include "dag_bundle_config_list" . }}'
 */}}
 {{- define "dag_bundle_config_list" -}}
-  {{- if .Values.dagProcessor.dagBundleConfigList -}}
-    {{- $bundles := list -}}
-    {{- range .Values.dagProcessor.dagBundleConfigList -}}
-      {{- $bundle := dict "name" .name "classpath" .classpath "kwargs" (.kwargs | default dict) -}}
-      {{- if .team_name -}}
-      {{- $_ := set $bundle "team_name" .team_name -}}
-      {{- end -}}
-      {{- $bundles = append $bundles $bundle -}}
+  {{- $bundles := .Values.dagProcessor.dagBundleConfigList | default list -}}
+  {{- if and .Values.dagProcessor.enabled .Values.dagProcessor.sets -}}
+    {{- $bundles = list -}}
+    {{- range (include "dagProcessor.expandSets" . | fromYaml).dagProcessors -}}
+      {{- $bundles = concat $bundles .dagBundleConfigList -}}
     {{- end -}}
-    {{- $bundles | toJson -}}
-  {{- else -}}
-    {{- "[]" -}}
   {{- end -}}
+  {{- include "dagProcessor.bundleConfigJson" $bundles -}}
 {{- end }}
 
 {{/*
@@ -1239,6 +1235,155 @@ Usage:
     {{- end -}}
   {{- end -}}
   {{- toYaml $outputMap -}}
+{{- end -}}
+
+{{/*
+Values of every Dag processor Deployment: the default one (named `default`) when enabled, followed by
+each item of `dagProcessor.sets` merged over `dagProcessor`. When `dagProcessor.sets` is not empty, each
+of them also gets `bundleNamesToParse`, the names in its own `dagBundleConfigList`. Fails on an invalid
+set configuration. Call it only when `dagProcessor.enabled` is true.
+
+Usage:
+  {{- $dagProcessors := (include "dagProcessor.expandSets" . | fromYaml).dagProcessors }}
+*/}}
+{{- define "dagProcessor.expandSets" -}}
+  {{- $sets := .Values.dagProcessor.sets | default list -}}
+  {{- $hasSets := not (empty $sets) -}}
+  {{- $seenSetNames := dict -}}
+  {{- range $sets -}}
+    {{- $setName := .name | default "" | toString -}}
+    {{- if eq $setName "default" -}}
+      {{- fail "`dagProcessor.sets` items cannot be named `default`; that name is used by the default Dag processor" -}}
+    {{- end -}}
+    {{- if not (and (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $setName) (le (len $setName) 63)) -}}
+      {{- fail (printf "`dagProcessor.sets` item name %q is not a valid DNS-1123 label (lowercase alphanumerics and '-', starting and ending with an alphanumeric, at most 63 characters)" $setName) -}}
+    {{- end -}}
+    {{- if hasKey $seenSetNames $setName -}}
+      {{- fail (printf "`dagProcessor.sets` contains the name %q more than once" $setName) -}}
+    {{- end -}}
+    {{- $_ := set $seenSetNames $setName true -}}
+    {{- if hasKey . "enabled" -}}
+      {{- fail "`dagProcessor.sets` items cannot define `enabled`; remove the set from `dagProcessor.sets` to stop deploying it" -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if $hasSets -}}
+    {{- $configuredList := "" -}}
+    {{- with .Values.config -}}
+      {{- with .dag_processor -}}
+        {{- $configuredList = .dag_bundle_config_list | default "" | toString -}}
+      {{- end -}}
+    {{- end -}}
+    {{- /* `airflow.cfg` has to list the bundles of every Dag processor, which the chart can only build itself */ -}}
+    {{- if ne $configuredList "{{ include \"dag_bundle_config_list\" . }}" -}}
+      {{- fail "`config.dag_processor.dag_bundle_config_list` cannot be set directly together with `dagProcessor.sets`; define the bundles in `dagProcessor.dagBundleConfigList` and in the `dagBundleConfigList` of the sets" -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $enableDefault := .Values.dagProcessor.enableDefault -}}
+  {{- if kindIs "invalid" $enableDefault -}}
+    {{- $enableDefault = not $hasSets -}}
+  {{- end -}}
+  {{- if and (not $enableDefault) (not $hasSets) -}}
+    {{- fail "`dagProcessor.enableDefault` is false and `dagProcessor.sets` is empty, so no Dag processor would run; add a set, enable the default Dag processor, or set `dagProcessor.enabled` to false" -}}
+  {{- end -}}
+  {{- if $enableDefault -}}
+    {{- $sets = concat (list (dict "name" "default")) $sets -}}
+  {{- end -}}
+  {{- $dagProcessors := list -}}
+  {{- $bundleOwners := dict -}}
+  {{- range $set := $sets -}}
+    {{- $dagProcessor := include "workersMergeValues" (list $.Values.dagProcessor $set) | fromYaml -}}
+    {{- /* `strategy` is replaced as a whole so that `type: Recreate` does not inherit `rollingUpdate` */ -}}
+    {{- if hasKey $set "strategy" -}}
+      {{- $_ := set $dagProcessor "strategy" $set.strategy -}}
+    {{- end -}}
+    {{- $_ := unset $dagProcessor "sets" -}}
+    {{- if $hasSets -}}
+      {{- $names := list -}}
+      {{- range $dagProcessor.dagBundleConfigList | default list -}}
+        {{- $name := toString .name -}}
+        {{- $owner := get $bundleOwners $name -}}
+        {{- if eq $owner $dagProcessor.name -}}
+          {{- fail (printf "Dag bundle %q is defined more than once in the `dagBundleConfigList` of Dag processor %q" $name $owner) -}}
+        {{- else if $owner -}}
+          {{- fail (printf "Dag bundle %q is in the `dagBundleConfigList` of Dag processors %q and %q; a bundle can be parsed by only one of them, and a set without its own `dagBundleConfigList` uses the one of `dagProcessor`" $name $owner $dagProcessor.name) -}}
+        {{- end -}}
+        {{- $_ := set $bundleOwners $name $dagProcessor.name -}}
+        {{- $names = append $names $name -}}
+      {{- end -}}
+      {{- if not $names -}}
+        {{- fail (printf "Dag processor %q has no Dag bundles; set `dagBundleConfigList` on it or on `dagProcessor`" $dagProcessor.name) -}}
+      {{- end -}}
+      {{- $_ := set $dagProcessor "bundleNamesToParse" $names -}}
+    {{- end -}}
+    {{- $dagProcessors = append $dagProcessors $dagProcessor -}}
+  {{- end -}}
+  {{- toYaml (dict "dagProcessors" $dagProcessors) -}}
+{{- end -}}
+
+{{/*
+`--bundle-name` flags for the bundles of a Dag processor set, each quoted for a POSIX shell. Empty when
+`dagProcessor.sets` is empty: from Airflow 3.3.1 a Dag processor started with `--bundle-name` does not
+disable the bundles removed from its configuration.
+
+Usage:
+  exec airflow dag-processor{{ include "dagProcessor.bundleNameArgs" . }}
+*/}}
+{{- define "dagProcessor.bundleNameArgs" -}}
+  {{- range .Values.dagProcessor.bundleNamesToParse | default list -}}
+    {{- printf " --bundle-name '%s'" (replace "'" "'\\''" .) -}}
+  {{- end -}}
+{{- end -}}
+
+{{/*
+`AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST` with only the bundles of a Dag processor set. Before
+Airflow 3.3.1 a Dag processor disables the bundles missing from its configuration, so there every Dag
+processor keeps all the bundles from `airflow.cfg`. Empty without `dagProcessor.sets`, or when `env`,
+`secret`, `extraEnv` or the Dag processor's `env` already sets the variable. An `extraEnvFrom` source cannot
+be seen here, and Kubernetes gives `env` precedence over it.
+
+Usage:
+  {{- include "dagProcessor.bundleConfigEnvironment" . | indent 10 }}
+*/}}
+{{- define "dagProcessor.bundleConfigEnvironment" -}}
+  {{- if and .Values.dagProcessor.bundleNamesToParse (semverCompare ">=3.3.1" .Values.airflowVersion) -}}
+    {{- $envNames := list -}}
+    {{- range concat (.Values.env | default list) (.Values.dagProcessor.env | default list) -}}
+      {{- $envNames = append $envNames .name -}}
+    {{- end -}}
+    {{- range .Values.secret | default list -}}
+      {{- $envNames = append $envNames .envName -}}
+    {{- end -}}
+    {{- with .Values.extraEnv -}}
+      {{- /* On invalid YAML, `fromYamlArray` returns the error message as a list item: skip it so the YAML parse error of the rendered `extraEnv` is the one reported */ -}}
+      {{- range tpl . $ | fromYamlArray -}}
+        {{- if kindIs "map" . -}}
+          {{- $envNames = append $envNames .name -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+    {{- if not (has "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST" $envNames) }}
+  - name: AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST
+    value: {{ include "dagProcessor.bundleConfigJson" .Values.dagProcessor.dagBundleConfigList | quote }}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+
+{{/*
+JSON for `dag_bundle_config_list` from a list of bundles in the `dagProcessor.dagBundleConfigList` format.
+
+Usage:
+  {{ include "dagProcessor.bundleConfigJson" .Values.dagProcessor.dagBundleConfigList }}
+*/}}
+{{- define "dagProcessor.bundleConfigJson" -}}
+  {{- $bundles := list -}}
+  {{- range . -}}
+    {{- $bundle := dict "name" .name "classpath" .classpath "kwargs" (.kwargs | default dict) -}}
+    {{- if .team_name -}}
+      {{- $_ := set $bundle "team_name" .team_name -}}
+    {{- end -}}
+    {{- $bundles = append $bundles $bundle -}}
+  {{- end -}}
+  {{- toJson $bundles -}}
 {{- end -}}
 
 {{/*
