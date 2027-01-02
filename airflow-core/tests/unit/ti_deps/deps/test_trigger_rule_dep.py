@@ -2087,6 +2087,56 @@ class TestTriggerRuleDepSetupConstraint:
         assert statuses[1].passed is False
         assert statuses[1].reason.startswith("Task's trigger rule 'all_success' requires all upstream tasks")
 
+    @staticmethod
+    def make_setup_chain(dag_maker, session, *, mapped):
+        with dag_maker(session=session):
+
+            @task
+            def t1(x=0):
+                return x
+
+            @task
+            def t2():
+                return 2
+
+            @task
+            def t3():
+                return 3
+
+            t1_task = t1.expand(x=[1, 2]) if mapped else t1()
+            t1_task >> t2() >> t3()
+            t1_task.as_setup()
+        return dag_maker.create_dagrun()
+
+    def test_setup_constraint_ignores_removed_indirect_setup(self, dag_maker, session):
+        dr = self.make_setup_chain(dag_maker, session, mapped=True)
+        setups = sorted((ti for ti in dr.task_instances if ti.task_id == "t1"), key=lambda ti: ti.map_index)
+        setups[0].state = "success"
+        setups[1].state = "removed"
+        self.get_ti(dr, "t2").state = "success"
+        session.commit()
+
+        assert all(s.passed for s in self.get_dep_statuses(dr, "t3", session=session))
+
+    def test_setup_constraint_waits_for_setup_with_removed_instance(self, dag_maker, session):
+        dr = self.make_setup_chain(dag_maker, session, mapped=False)
+        setup = self.get_ti(dr, "t1")
+        setup.state = "running"
+        session.add(
+            TaskInstance(
+                dag_maker.serialized_dag.get_task("t1"),
+                run_id=dr.run_id,
+                map_index=1,
+                state="removed",
+                dag_version_id=setup.dag_version_id,
+            )
+        )
+        self.get_ti(dr, "t2").state = "success"
+        session.commit()
+
+        (status,) = self.get_dep_statuses(dr, "t3", session=session)
+        assert status.reason.startswith("All setup tasks must complete successfully")
+
     @pytest.mark.parametrize(
         ("setup_state", "expected"), [(None, None), ("failed", "upstream_failed"), ("skipped", "skipped")]
     )

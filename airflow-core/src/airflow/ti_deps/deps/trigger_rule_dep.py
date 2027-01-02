@@ -341,7 +341,8 @@ class TriggerRuleDep(BaseTIDep):
             # Optimization: Don't need to hit the database if all upstreams are
             # "simple" tasks (no task or task group mapping involved).
             if not any(t.get_needs_expansion() for t in indirect_setups.values()):
-                upstream = len(indirect_setups)
+                # A setup that was mapped earlier in the run keeps REMOVED instances, counted in `removed`.
+                upstream = len(indirect_setups) + removed
             else:
                 task_id_counts = session.execute(
                     select(TaskInstance.task_id, func.count(TaskInstance.task_id))
@@ -383,9 +384,7 @@ class TriggerRuleDep(BaseTIDep):
             if changed:
                 dep_context.have_changed_ti_states = True
 
-            non_successes = upstream - success
-            if map_index > -1:
-                non_successes -= removed
+            non_successes = upstream - success - removed
             if non_successes > 0:
                 yield (
                     self._failing_status(
