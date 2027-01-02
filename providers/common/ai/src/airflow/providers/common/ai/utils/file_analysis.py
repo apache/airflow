@@ -88,6 +88,7 @@ if lzma is not None:
 _COMPRESSION_SUPPORTED_FORMATS = frozenset({"csv", "json", "log", "txt", "md"})
 _TEXT_SAMPLE_HEAD_CHARS = 8_000
 _TEXT_SAMPLE_TAIL_CHARS = 2_000
+_TEXT_SAMPLE_CHARS = _TEXT_SAMPLE_HEAD_CHARS + _TEXT_SAMPLE_TAIL_CHARS
 _MEDIA_TYPES = {
     "jpeg": "image/jpeg",
     "jpg": "image/jpeg",
@@ -138,6 +139,7 @@ class _RenderResult:
     text: str
     estimated_rows: int | None
     content_size_bytes: int
+    is_truncated: bool = False
 
 
 @dataclass
@@ -233,7 +235,11 @@ def build_file_analysis_request(
 
     text_truncated = _apply_text_budget(prepared_files=prepared_files, max_text_chars=max_text_chars)
     if text_truncated:
-        log.info("Normalized text content exceeded max_text_chars=%s and was truncated.", max_text_chars)
+        log.info(
+            "Normalized text content was truncated: it exceeded %s characters in one file or max_text_chars=%s.",
+            _TEXT_SAMPLE_CHARS,
+            max_text_chars,
+        )
     text_preamble = _build_text_preamble(
         prompt=prompt,
         prepared_files=prepared_files,
@@ -378,6 +384,7 @@ def _prepare_file(
     prepared.text_content = render_result.text
     prepared.estimated_rows = render_result.estimated_rows
     prepared.content_size_bytes = render_result.content_size_bytes
+    prepared.content_truncated = render_result.is_truncated
     log.debug(
         "Normalized %s into text content of %s characters%s.",
         path,
@@ -446,12 +453,22 @@ def _render_text_content(
     return _render_text_like(path, compression=compression, max_content_bytes=max_content_bytes)
 
 
+def _build_render_result(text: str, *, estimated_rows: int | None, content_size_bytes: int) -> _RenderResult:
+    """Shorten one file's text to the per-file limit, recording whether anything was cut."""
+    return _RenderResult(
+        text=_truncate_text(text),
+        estimated_rows=estimated_rows,
+        content_size_bytes=content_size_bytes,
+        is_truncated=len(text) > _TEXT_SAMPLE_CHARS,
+    )
+
+
 def _render_text_like(
     path: ObjectStoragePath, *, compression: str | None, max_content_bytes: int
 ) -> _RenderResult:
     raw_bytes = read_bytes(path, compression=compression, max_bytes=max_content_bytes)
     text = _decode_text(raw_bytes)
-    return _RenderResult(text=_truncate_text(text), estimated_rows=None, content_size_bytes=len(raw_bytes))
+    return _build_render_result(text, estimated_rows=None, content_size_bytes=len(raw_bytes))
 
 
 def _render_json(
@@ -465,8 +482,8 @@ def _render_json(
     else:
         estimated_rows = None
     pretty = dumps_masked(document, indent=2, sort_keys=True)
-    return _RenderResult(
-        text=_truncate_text(pretty),
+    return _build_render_result(
+        pretty,
         estimated_rows=estimated_rows,
         content_size_bytes=len(raw_bytes),
     )
@@ -486,8 +503,8 @@ def _render_csv(
     if sampled_rows:
         payload.append("Sample rows:")
         payload += [_join_csv_values(row) for row in sampled_rows]
-    return _RenderResult(
-        text=_truncate_text("\n".join(payload)),
+    return _build_render_result(
+        "\n".join(payload),
         estimated_rows=len(rows),
         content_size_bytes=len(raw_bytes),
     )
@@ -550,8 +567,8 @@ def _render_parquet(path: ObjectStoragePath, *, sample_rows: int, max_content_by
                     break
             sampled_rows = sampled_rows[:sample_rows]
     payload = [f"Schema: {schema}", "Sample rows:", dumps_masked(sampled_rows, indent=2)]
-    return _RenderResult(
-        text=_truncate_text("\n".join(payload)),
+    return _build_render_result(
+        "\n".join(payload),
         estimated_rows=num_rows,
         content_size_bytes=content_size_bytes,
     )
@@ -607,8 +624,8 @@ def _render_avro(
         "Sample rows:",
         dumps_masked(sampled_rows, indent=2),
     ]
-    return _RenderResult(
-        text=_truncate_text("\n".join(payload)),
+    return _build_render_result(
+        "\n".join(payload),
         estimated_rows=total_rows if fully_read else None,
         content_size_bytes=content_size_bytes,
     )
@@ -659,7 +676,7 @@ def _decode_text(data: bytes) -> str:
 
 def _apply_text_budget(*, prepared_files: list[_PreparedFile], max_text_chars: int) -> bool:
     remaining = max_text_chars
-    truncated_any = False
+    truncated_any = any(prepared.content_truncated for prepared in prepared_files)
     for prepared in prepared_files:
         if prepared.text_content is None:
             continue
@@ -725,12 +742,12 @@ def _build_text_preamble(
     return "\n".join(lines)
 
 
-def _truncate_text(text: str, *, max_chars: int = _TEXT_SAMPLE_HEAD_CHARS + _TEXT_SAMPLE_TAIL_CHARS) -> str:
+def _truncate_text(text: str, *, max_chars: int = _TEXT_SAMPLE_CHARS) -> str:
     if len(text) <= max_chars:
         return text
     if max_chars <= 32:
         return text[:max_chars]
-    if max_chars >= _TEXT_SAMPLE_HEAD_CHARS + _TEXT_SAMPLE_TAIL_CHARS:
+    if max_chars >= _TEXT_SAMPLE_CHARS:
         head = _TEXT_SAMPLE_HEAD_CHARS
     else:
         head = max_chars // 2

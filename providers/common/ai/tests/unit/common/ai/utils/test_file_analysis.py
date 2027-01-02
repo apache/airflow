@@ -377,6 +377,75 @@ class TestBuildFileAnalysisRequest:
         assert request.text_truncated is True
         assert "text_context_truncated=True" in request.user_content
 
+    @pytest.mark.parametrize(
+        ("filename", "content"),
+        [
+            pytest.param("app.log", "x" * 10_001, id="text"),
+            pytest.param("data.json", json.dumps(["x" * 10_001]), id="json"),
+            pytest.param("data.csv", "name\n" + "x" * 10_001 + "\n", id="csv"),
+        ],
+    )
+    def test_per_file_truncation_is_marked(self, tmp_path, filename, content):
+        path = tmp_path / filename
+        path.write_text(content, encoding="utf-8")
+
+        request = build_file_analysis_request(
+            file_path=str(path),
+            file_conn_id=None,
+            prompt="Analyze",
+            multi_modal=False,
+            max_files=1,
+            max_file_size_bytes=65_536,
+            max_total_size_bytes=65_536,
+            max_text_chars=100_000,
+            sample_rows=10,
+        )
+
+        assert request.text_truncated is True
+        assert "content_truncated=True" in request.user_content
+        assert "text_context_truncated=True" in request.user_content
+
+    def test_only_the_file_over_the_per_file_limit_is_marked(self, tmp_path):
+        (tmp_path / "a.log").write_text("short", encoding="utf-8")
+        (tmp_path / "b.log").write_text("x" * 10_001, encoding="utf-8")
+
+        request = build_file_analysis_request(
+            file_path=str(tmp_path),
+            file_conn_id=None,
+            prompt="Analyze",
+            multi_modal=False,
+            max_files=2,
+            max_file_size_bytes=65_536,
+            max_total_size_bytes=65_536,
+            max_text_chars=100_000,
+            sample_rows=10,
+        )
+
+        [a_line] = [line for line in request.user_content.splitlines() if "a.log, format=" in line]
+        [b_line] = [line for line in request.user_content.splitlines() if "b.log, format=" in line]
+        assert "content_truncated=True" not in a_line
+        assert "content_truncated=True" in b_line
+        assert request.text_truncated is True
+
+    def test_file_at_per_file_limit_is_not_marked_truncated(self, tmp_path):
+        path = tmp_path / "app.log"
+        path.write_text("x" * 10_000, encoding="utf-8")
+
+        request = build_file_analysis_request(
+            file_path=str(path),
+            file_conn_id=None,
+            prompt="Analyze",
+            multi_modal=False,
+            max_files=1,
+            max_file_size_bytes=65_536,
+            max_total_size_bytes=65_536,
+            max_text_chars=100_000,
+            sample_rows=10,
+        )
+
+        assert request.text_truncated is False
+        assert "truncated=True" not in request.user_content
+
     def test_csv_sample_rows_is_configurable(self, tmp_path):
         path = tmp_path / "metrics.csv"
         path.write_text("name,value\nalpha,1\nbeta,2\ngamma,3\n", encoding="utf-8")
@@ -643,6 +712,17 @@ class TestFormatReaders:
                 ObjectStoragePath(str(path)), sample_rows=1, max_content_bytes=path.stat().st_size - 1
             )
 
+    def test_render_parquet_records_truncation(self, tmp_path):
+        pyarrow = pytest.importorskip("pyarrow")
+        pq = pytest.importorskip("pyarrow.parquet")
+
+        path = tmp_path / "sample.parquet"
+        pq.write_table(pyarrow.Table.from_pylist([{"note": "x" * 10_001}]), path)
+
+        result = _render_parquet(ObjectStoragePath(str(path)), sample_rows=1, max_content_bytes=65_536)
+
+        assert result.is_truncated is True
+
     def test_render_parquet_missing_dependency_raises(self, tmp_path):
         path = tmp_path / "sample.parquet"
         path.write_bytes(b"parquet")
@@ -709,6 +789,22 @@ class TestFormatReaders:
             _render_avro(
                 ObjectStoragePath(str(path)), sample_rows=1, max_content_bytes=path.stat().st_size - 1
             )
+
+    def test_render_avro_records_truncation(self, tmp_path):
+        fastavro = pytest.importorskip("fastavro")
+
+        path = tmp_path / "sample.avro"
+        schema = {
+            "type": "record",
+            "name": "sample",
+            "fields": [{"name": "note", "type": "string"}],
+        }
+        with path.open("wb") as handle:
+            fastavro.writer(handle, schema, [{"note": "x" * 10_001}])
+
+        result = _render_avro(ObjectStoragePath(str(path)), sample_rows=1, max_content_bytes=65_536)
+
+        assert result.is_truncated is True
 
     def test_render_avro_missing_dependency_raises(self, tmp_path):
         path = tmp_path / "sample.avro"

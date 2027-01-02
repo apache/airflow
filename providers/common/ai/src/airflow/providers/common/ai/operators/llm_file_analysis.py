@@ -70,7 +70,10 @@ class LLMFileAnalysisOperator(LLMOperator):
     :param max_total_size_bytes: Maximum cumulative size across all resolved
         files. Default ``20 MiB``.
     :param max_text_chars: Maximum normalized text context passed to the LLM
-        after sampling/truncation. Default ``100000``.
+        after sampling/truncation. Default ``100000``. Before this budget
+        applies, each file's text is cut to 10,000 characters. The prompt marks
+        a file cut by either limit with ``content_truncated=True``, and a file
+        dropped because the budget ran out with ``content_omitted=True``.
     :param sample_rows: Maximum number of sampled rows or records included for
         CSV, Parquet, and Avro inputs. This limits structural preview depth,
         while ``max_file_size_bytes`` and ``max_total_size_bytes`` limit bytes
