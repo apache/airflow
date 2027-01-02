@@ -16,7 +16,11 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, create_autospec, patch
+
+import cohere
+import pytest
 
 from airflow.models import Connection
 from airflow.providers.cohere.hooks.cohere import (
@@ -47,6 +51,40 @@ class TestCohereHook:
             _ = hook.get_conn()
             get_connection.assert_called_once_with("cohere_default")
             client.assert_called_once_with(api_key=api_key, timeout=timeout, base_url=base_url)
+
+    @pytest.mark.parametrize(
+        ("text_count", "batch_sizes"),
+        [(0, [0]), (1, [1]), (96, [96]), (97, [96, 1]), (200, [96, 96, 8])],
+    )
+    @patch.object(CohereHook, "get_conn", autospec=True)
+    def test_create_embeddings_splits_texts_into_batches(self, mock_get_conn, text_count, batch_sizes):
+        client = create_autospec(cohere.ClientV2, instance=True)
+        client.embed.side_effect = lambda *, texts, **_: SimpleNamespace(
+            embeddings=SimpleNamespace(float_=[[float(text)] for text in texts])
+        )
+        mock_get_conn.return_value = client
+        request_options = {"timeout_in_seconds": 10}
+        texts = [str(i) for i in range(text_count)]
+
+        result = CohereHook(request_options=request_options).create_embeddings(texts, model="embed-v4.0")
+
+        assert result == [[float(i)] for i in range(text_count)]
+        assert [len(call.kwargs["texts"]) for call in client.embed.call_args_list] == batch_sizes
+        for call in client.embed.call_args_list:
+            assert call.kwargs["model"] == "embed-v4.0"
+            assert call.kwargs["request_options"] == request_options
+
+    @patch.object(CohereHook, "get_conn", autospec=True)
+    def test_create_embeddings_raises_when_a_batch_has_no_float_embeddings(self, mock_get_conn):
+        client = create_autospec(cohere.ClientV2, instance=True)
+        client.embed.side_effect = [
+            SimpleNamespace(embeddings=SimpleNamespace(float_=[[1.0]] * 96)),
+            SimpleNamespace(embeddings=SimpleNamespace(float_=None)),
+        ]
+        mock_get_conn.return_value = client
+
+        with pytest.raises(ValueError, match="missing float_ field"):
+            CohereHook().create_embeddings(["text"] * 97)
 
     @patch.object(CohereHook, "get_conn", autospec=True)
     def test_rerank(self, mock_get_conn):

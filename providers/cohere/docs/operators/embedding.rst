@@ -30,6 +30,9 @@ Using the Operator
 The CohereEmbeddingOperator requires the ``input_text`` as an input to embedding API. Use the ``conn_id`` parameter to specify the Cohere connection to use to
 connect to your account.
 
+``input_text`` can be one string or a list of strings. The Cohere API accepts at most 96 texts in one call, so longer
+lists are sent in several calls, one after another. The result has one embedding per text, in the same order.
+
 Example Code:
 -------------
 
