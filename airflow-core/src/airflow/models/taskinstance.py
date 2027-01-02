@@ -670,7 +670,8 @@ def clear_task_instances(
             run_ids_by_dag_id[instance.dag_id].add(instance.run_id)
 
         drs: Iterable[DagRun] = session.scalars(
-            select(DagRun).where(
+            select(DagRun)
+            .where(
                 or_(
                     *(
                         and_(DagRun.dag_id == dag_id, DagRun.run_id.in_(run_ids))
@@ -678,6 +679,7 @@ def clear_task_instances(
                     )
                 )
             )
+            .execution_options(populate_existing=True)
         ).all()
         if reset_dag_runs:
             dag_run_state = DagRunState(str(dag_run_state))  # Validate the state value.

@@ -2716,3 +2716,81 @@ def test_ordinary_loop_task_clear_does_not_allocate_fork(completed_loop, session
     assert (successor.region_id, successor.region_index) == coordinate
     assert (selected.working_set, selected.archived_reason) == (None, "retry")
     assert len(session.scalars(select(DynamicRegion).where(DynamicRegion.dag_id == dr.dag_id)).all()) == 1
+
+
+@pytest.mark.parametrize("use_run_id", [True, False])
+def test_dag_clear_requeues_run_that_finished_while_waiting_for_dagrun_lock(
+    dag_maker, session, mocker, use_run_id
+):
+    with dag_maker("clear_race_requeue", serialized=True):
+        upstream = EmptyOperator(task_id="upstream")
+        downstream = EmptyOperator(task_id="downstream")
+        upstream >> downstream
+    dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
+    up_ti = dr.get_task_instance("upstream", session=session)
+    down_ti = dr.get_task_instance("downstream", session=session)
+    up_ti.state = TaskInstanceState.FAILED
+    down_ti.state = TaskInstanceState.UPSTREAM_FAILED
+    session.commit()
+
+    # Pre-load DagRun into session's identity map with the pre-lock RUNNING state.
+    assert dr.state == DagRunState.RUNNING
+    run_id = dr.run_id
+    dag_id = dr.dag_id
+    bind = session.get_bind()
+    execute = Session._execute_internal
+    raced = False
+
+    def commit_scheduler_failure(request_session, statement, *args, **kwargs):
+        nonlocal raced
+        run_lock = (
+            isinstance(statement, Select)
+            and statement._for_update_arg is not None
+            and any(getattr(table, "name", None) == "dag_run" for table in statement.get_final_froms())
+        )
+        if run_lock and not raced:
+            raced = True
+            with Session(bind=bind) as other:
+                other_dr = other.scalar(
+                    select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)
+                )
+                other_dr.state = DagRunState.FAILED
+                other.commit()
+        return execute(request_session, statement, *args, **kwargs)
+
+    mocker.patch.object(Session, "_execute_internal", autospec=True, side_effect=commit_scheduler_failure)
+    clear_kwargs = {"run_id": run_id} if use_run_id else {}
+    cleared = dag_maker.serialized_dag.clear(only_failed=True, session=session, **clear_kwargs)
+    session.commit()
+
+    assert raced
+    assert cleared == 2
+    session.expire_all()
+    refreshed_dr = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
+    assert refreshed_dr.state == DagRunState.QUEUED
+    assert all(ti.state is None for ti in refreshed_dr.get_task_instances(session=session))
+
+
+def test_direct_clear_task_instances_refreshes_preloaded_clean_dag_run(dag_maker, session):
+    with dag_maker("direct_clear_refreshes_dr", serialized=True):
+        EmptyOperator(task_id="task")
+    dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
+    ti = dr.get_task_instance("task", session=session)
+    ti.state = TaskInstanceState.FAILED
+    session.commit()
+
+    loaded_ti = session.scalar(select(TI).where(TI.id == ti.id))
+    assert loaded_ti.dag_run.state == DagRunState.RUNNING
+
+    with Session(bind=session.get_bind()) as other:
+        other_dr = other.scalar(select(DagRun).where(DagRun.id == dr.id))
+        other_dr.state = DagRunState.FAILED
+        other.commit()
+
+    clear_task_instances([loaded_ti], session=session)
+    session.commit()
+
+    session.expire_all()
+    refreshed_dr = session.scalar(select(DagRun).where(DagRun.id == dr.id))
+    assert refreshed_dr.state == DagRunState.QUEUED
+    assert refreshed_dr.get_task_instance("task", session=session).state is None
