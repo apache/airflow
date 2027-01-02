@@ -271,7 +271,7 @@ def get_dags(
                     ranked.c.state,
                 )
                 .where(ranked.c.rn <= dag_runs_limit)
-                .order_by(ranked.c.run_after.desc())
+                .order_by(ranked.c.run_after.desc(), ranked.c.id.desc())
             )
         )
 
@@ -471,7 +471,7 @@ def get_latest_run_info(dag_id: str, session: SessionDep) -> DAGRunLightResponse
     latest_run_id = (
         select(latest_run.id)
         .where(latest_run.dag_id == DagModel.dag_id)
-        .order_by(latest_run.run_after.desc())
+        .order_by(latest_run.run_after.desc(), latest_run.id.desc())
         .limit(1)
         .scalar_subquery()
     )
