@@ -44,7 +44,7 @@ export const NotePreview = ({ header, isPending, note, onOpen, onSave, setNote }
   const hasNote = note !== null && note.trim().length > 0;
   // Only the first non-empty line drives the single-line preview; append an
   // ellipsis when there's more content below it that the preview hides.
-  const meaningfulLines = hasNote ? note.split("\n").filter((line) => line.trim().length > 0) : [];
+  const meaningfulLines = hasNote ? note.split(/\r\n|\r|\n/u).filter((line) => line.trim().length > 0) : [];
   const firstLine = meaningfulLines[0] ?? "";
   const previewContent = meaningfulLines.length > 1 ? `${firstLine} …` : firstLine;
 

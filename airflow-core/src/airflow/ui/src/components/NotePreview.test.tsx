@@ -52,10 +52,13 @@ describe("NotePreview", () => {
       expect(screen.getByText(note, { selector: "p" })).toBeInTheDocument();
     });
 
-    it("shows only the first non-empty line with an ellipsis for a multiline note", () => {
-      renderNote({ note: "First line\nSecond line" });
+    it.each([
+      ["\n", "First line\nSecond line"],
+      ["\r", "First line\rSecond line"],
+    ])("shows only the first non-empty line with an ellipsis for a multiline note (%j)", (_, note) => {
+      renderNote({ note });
       expect(screen.getByText(/First line …/u)).toBeInTheDocument();
-      expect(screen.queryByText("Second line")).toBeNull();
+      expect(screen.queryByText(/Second line/u)).toBeNull();
     });
 
     it("does not append an ellipsis for a single-line note", () => {
