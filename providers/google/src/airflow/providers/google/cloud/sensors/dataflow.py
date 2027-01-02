@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from datetime import timedelta
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -130,7 +131,7 @@ class DataflowJobStatusSensor(BaseSensorOperator):
             super().execute(context)
         elif not self.poke(context=context):
             self.defer(
-                timeout=self.execution_timeout,
+                timeout=timedelta(seconds=self.timeout),
                 trigger=DataflowJobStatusTrigger(
                     job_id=self.job_id,
                     expected_statuses=self.expected_statuses,
@@ -259,7 +260,7 @@ class DataflowJobMetricsSensor(BaseSensorOperator):
         if not self.deferrable:
             return super().execute(context)
         self.defer(
-            timeout=self.execution_timeout,
+            timeout=timedelta(seconds=self.timeout),
             trigger=DataflowJobMetricsTrigger(
                 job_id=self.job_id,
                 project_id=self.project_id,
@@ -392,7 +393,7 @@ class DataflowJobMessagesSensor(BaseSensorOperator):
         if not self.deferrable:
             return super().execute(context)
         self.defer(
-            timeout=self.execution_timeout,
+            timeout=timedelta(seconds=self.timeout),
             trigger=DataflowJobMessagesTrigger(
                 job_id=self.job_id,
                 project_id=self.project_id,
@@ -524,6 +525,7 @@ class DataflowJobAutoScalingEventsSensor(BaseSensorOperator):
         if not self.deferrable:
             return super().execute(context)
         self.defer(
+            timeout=timedelta(seconds=self.timeout),
             trigger=DataflowJobAutoScalingEventTrigger(
                 job_id=self.job_id,
                 project_id=self.project_id,

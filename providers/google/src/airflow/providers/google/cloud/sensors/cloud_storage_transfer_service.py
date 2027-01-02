@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseSensorOperator, conf
@@ -130,7 +131,7 @@ class CloudDataTransferServiceJobStatusSensor(BaseSensorOperator):
             super().execute(context)
         elif not self.poke(context=context):
             self.defer(
-                timeout=self.execution_timeout,
+                timeout=timedelta(seconds=self.timeout),
                 trigger=CloudStorageTransferServiceCheckJobStatusTrigger(
                     job_name=self.job_name,
                     expected_statuses=self.expected_statuses,
