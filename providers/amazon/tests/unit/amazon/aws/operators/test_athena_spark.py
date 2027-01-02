@@ -566,5 +566,34 @@ class TestAthenaSparkOperator:
 
         mock_stop_spark_calculation.assert_not_called()
 
+    @mock.patch.object(AthenaHook, "stop_spark_calculation", autospec=True)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_on_kill_leaves_calculation_running_when_cancel_on_kill_is_false(
+        self, mock_conn, mock_stop_spark_calculation
+    ):
+        op = AthenaSparkOperator(**self.default_op_kwargs, aws_conn_id=None, cancel_on_kill=False)
+        op._calculation_execution_id = ATHENA_CALCULATION_ID
+
+        op.on_kill()
+
+        mock_stop_spark_calculation.assert_not_called()
+
+    @pytest.mark.parametrize("cancel_on_kill", [True, False])
+    @mock.patch.object(
+        AthenaHook, "start_spark_calculation", return_value=ATHENA_CALCULATION_ID, autospec=True
+    )
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_deferred_trigger_gets_cancel_on_kill(
+        self, mock_conn, mock_start_spark_calculation, cancel_on_kill
+    ):
+        op = AthenaSparkOperator(
+            **{**self.default_op_kwargs, "deferrable": True}, aws_conn_id=None, cancel_on_kill=cancel_on_kill
+        )
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute({})
+
+        assert exc.value.trigger.cancel_on_kill is cancel_on_kill
+
     def test_template_fields(self):
         validate_template_fields(self.athena)

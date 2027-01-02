@@ -40,7 +40,8 @@ class AthenaOperator(AwsBaseOperator[AthenaHook]):
     An operator that submits a query to Amazon Athena.
 
     .. note:: if the task is killed while it runs, it'll cancel the athena query that was launched,
-        EXCEPT if running in deferrable mode.
+        unless ``cancel_on_kill`` is False. In deferrable mode this applies when a user marks the
+        deferred task as failed or success, or clears it, and requires Airflow 3.4 or later.
 
     .. seealso::
         For more information on how to use this operator, take a look at the guide:
@@ -77,6 +78,10 @@ class AthenaOperator(AwsBaseOperator[AthenaHook]):
     :param max_polling_attempts: Number of times to poll for query state before function exits
         To limit task execution time, use execution_timeout.
     :param log_query: Whether to log athena query and other execution params when it's executed.
+        Defaults to *True*.
+    :param cancel_on_kill: If True, stop the Athena query when this operator's ``on_kill``
+        callback runs or, in deferrable mode, when a user marks the deferred task as failed or
+        success, or clears it (requires Airflow 3.4+). Set to False to leave the query running.
         Defaults to *True*.
     :param aws_conn_id: The Airflow connection used for AWS credentials.
         If this is ``None`` or empty then the default boto3 behaviour is used. If
@@ -115,6 +120,7 @@ class AthenaOperator(AwsBaseOperator[AthenaHook]):
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         catalog: str = "AwsDataCatalog",
         engine_version: str | None = None,
+        cancel_on_kill: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -132,6 +138,7 @@ class AthenaOperator(AwsBaseOperator[AthenaHook]):
         self.deferrable = deferrable
         self.catalog: str = catalog
         self.engine_version = engine_version
+        self.cancel_on_kill = cancel_on_kill
 
     @property
     def _hook_parameters(self) -> dict[str, Any]:
@@ -175,6 +182,7 @@ class AthenaOperator(AwsBaseOperator[AthenaHook]):
                     region_name=self.region_name,
                     verify=self.verify,
                     botocore_config=self.botocore_config,
+                    cancel_on_kill=self.cancel_on_kill,
                 ),
                 method_name="execute_complete",
             )
@@ -213,6 +221,8 @@ class AthenaOperator(AwsBaseOperator[AthenaHook]):
 
     def on_kill(self) -> None:
         """Cancel the submitted Amazon Athena query."""
+        if not self.cancel_on_kill:
+            return
         if self.query_execution_id:
             self.log.info("Received a kill signal.")
             response = self.hook.stop_query(self.query_execution_id)
