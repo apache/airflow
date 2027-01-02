@@ -228,9 +228,10 @@ func TestSerializeWritesTheFieldsOfDagSpec(t *testing.T) {
 func TestSerializeWritesTheFieldsOfTaskSpec(t *testing.T) {
 	dag := Dag("etl")
 	dag.Task(ping, TaskSpec{
-		TaskDisplayName:                  "Ping",
-		DependsOnPast:                    true,
-		DoXComPush:                       ptr(false),
+		TaskDisplayName: "Ping",
+		DependsOnPast:   true,
+		// A result task must push, so DoXComPush is true; the author set it, so it is written.
+		DoXComPush:                       ptr(true),
 		DocMD:                            "pings",
 		EndDate:                          time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC),
 		ExecutionTimeout:                 ptr(2 * time.Minute),
@@ -248,6 +249,7 @@ func TestSerializeWritesTheFieldsOfTaskSpec(t *testing.T) {
 		Retries:                          ptr(2),
 		RetryDelay:                       ptr(10 * time.Minute),
 		RetryExponentialBackoff:          2.5,
+		ReturnsDagResult:                 true,
 		StartDate:                        time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
 		TaskID:                           "pinged",
 		TriggerRule:                      TriggerRuleAllDone,
@@ -261,7 +263,7 @@ func TestSerializeWritesTheFieldsOfTaskSpec(t *testing.T) {
 	assertJSON(t, `{
 		"_task_display_name": "Ping",
 		"depends_on_past": true,
-		"do_xcom_push": false,
+		"do_xcom_push": true,
 		"doc_md": "pings",
 		"end_date": 1795996800,
 		"execution_timeout": 120,
@@ -279,6 +281,7 @@ func TestSerializeWritesTheFieldsOfTaskSpec(t *testing.T) {
 		"retries": 2,
 		"retry_delay": 600,
 		"retry_exponential_backoff": 2.5,
+		"returns_dag_result": true,
 		"start_date": 1769904000,
 		"trigger_rule": "all_done",
 		"wait_for_downstream": true,

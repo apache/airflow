@@ -233,6 +233,10 @@ type TaskRef struct {
 //   - fn comes from TriggerDagRun and no TaskSpec sets a TaskID
 //   - fn comes from TriggerDagRun and its TriggerDagRunSpec is not valid
 //   - fn comes from TriggerDagRun and opts holds an Inputs
+//   - fn comes from TriggerDagRun and the TaskSpec sets ReturnsDagResult, since such a task returns
+//     no value
+//   - the TaskSpec sets ReturnsDagResult and sets DoXComPush to false, since such a task pushes no
+//     value for the result
 //   - an option is nil or is not one that package airflow defines
 //   - opts holds more than one TaskSpec or more than one Inputs
 //   - the TaskSpec sets TriggerRule to a value that is not a TriggerRule constant
@@ -447,6 +451,9 @@ func (d *DagRef) addTask(
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, paramsErr))
 	}
 	if err := checkTeardownSpec(isTeardown, cfg.spec); err != nil {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
+	}
+	if err := checkDagResultSpec(decider, isTrigger, cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
 	}
 	if _, exists := d.tasksByID[taskID]; exists {

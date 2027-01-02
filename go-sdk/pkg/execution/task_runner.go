@@ -77,6 +77,9 @@ func RunTask(
 	// and Dag run from this value and builds the airflow.Context around the
 	// live task context.
 	ti := taskInstanceOf(details)
+	if details.TIContext.ReturnsDagResult {
+		client.dagResultOf = &ti
+	}
 	dagRun := details.TIContext.DagRun
 	var conf map[string]any
 	if dagRun.Conf != nil {

@@ -39,6 +39,15 @@ This ADR records the Go spelling.
    field for `returns_dag_result`, removed from the excluded keys in `internal/genspec`.
 2. **The runtime sets `dag_result` on the task's XCom pushes** when `ti_context.returns_dag_result`
    is true. The client's `SetXCom` does not take the flag.
+3. **Only a task from `Task`, `Setup` or `Teardown` that runs a Go function takes the flag.** `If`,
+   `Switch` and the `Until` of a loop panic when their `airflow.TaskSpec` sets `ReturnsDagResult`, on
+   a `DagRef` and on a `TaskGroupRef`, and so does any task that decides, a kind added later
+   included. So does a task from `airflow.TriggerDagRun`, which returns no value, and a task that sets
+   `DoXComPush` to `false`, which pushes none. The Dag processor refuses that last one too; the panic
+   tells the author before the Dag is deployed.
+4. **`Loop` panics for a group that holds a result task**, as Python's `@result` refuses a task in a
+   loop. The tasks of a Go loop's body are added before `Loop` makes the group a loop, so `Loop` is
+   where the check runs.
 
 ## Signature
 

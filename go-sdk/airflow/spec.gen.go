@@ -200,6 +200,13 @@ type TaskSpec struct {
 	// "retry_exponential_backoff".
 	RetryExponentialBackoff float64
 
+	// ReturnsDagResult makes the task's return value part of the Dag run's result,
+	// which /dags/{dag_id}/dagRuns/{dag_run_id}/wait returns, as Python's @result
+	// does. A task whose function returns only error and does not push return_value
+	// itself pushes no return value, so the result has no entry for it. See
+	// DagRef.Task and the Go SDK guide for the tasks that may set it.
+	ReturnsDagResult bool
+
 	// StartDate corresponds to the JSON schema field "start_date".
 	StartDate time.Time
 

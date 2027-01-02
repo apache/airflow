@@ -129,6 +129,8 @@ type conformanceTask struct {
 	// IsSetup is set for a task that Setup adds, and IsTeardown for one that Teardown adds.
 	IsSetup    bool `yaml:"is_setup"`
 	IsTeardown bool `yaml:"is_teardown"`
+	// DagResult marks the task as one whose return value is part of the Dag run's result.
+	DagResult bool `yaml:"dag_result"`
 }
 
 // conformanceBranch makes a task a condition, when it has Then, or a switch, when it has Cases.
@@ -189,6 +191,7 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 		label := dagCase.DagID + "." + task.TaskID
 		setConformanceSpec(t, &taskSpec, task.Spec, label)
 		taskSpec.TaskID = task.TaskID
+		taskSpec.ReturnsDagResult = task.DagResult
 		// Each upstream task passes its result to a parameter of the task, which gives the task the edge
 		// that test_dags.yaml asks for. A literal fills a parameter after those.
 		// A task outside a loop reads every iteration of a task in it, as an XComSequence.

@@ -77,7 +77,9 @@ type IfRef struct {
 // [BundleRef.Register] panics if a condition has no task from Then.
 //
 // If panics for the same reasons as DagRef.Task does for a Go function. It also panics if fn
-// comes from [TriggerDagRun] or does not return (bool, error).
+// comes from [TriggerDagRun] or does not return (bool, error), or if the TaskSpec sets
+// ReturnsDagResult to true, which only a task from [DagRef.Task], [DagRef.Setup] or
+// [DagRef.Teardown] may set.
 func (d *DagRef) If(fn any, opts ...TaskOption) *IfRef {
 	return d.addIf("airflow.DagRef.If", nil, fn, opts)
 }

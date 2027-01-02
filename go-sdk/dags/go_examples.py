@@ -17,13 +17,15 @@
 """
 Python stub Dags mirroring the Go SDK example bundle (``go-sdk/example/bundle``).
 
-Five Dags, all backed by the same Go bundle: ``simple_dag`` (extract/transform/
+Six Dags, all backed by the same Go bundle: ``simple_dag`` (extract/transform/
 load, below), ``concurrent_xcom_dag`` (one ``pull_xcoms_concurrently`` task
 timing sequential vs goroutine XCom pulls), ``taskflow_binding_dag`` (one
 task per shape of the TaskFlow argument-binding surface; see its Dag function
 below), ``variable_write_dag`` (one ``write_and_delete_variable`` task that
-writes and deletes Airflow Variables), and ``task_state_dag`` (one
-``roundtrip_task_state`` task that round-trips the task state store).
+writes and deletes Airflow Variables), ``task_state_dag`` (one
+``roundtrip_task_state`` task that round-trips the task state store), and
+``dag_result_stub_dag`` (one ``summarize`` task whose ``@result`` makes the Go
+handler's return value the Dag run's result).
 
 ``simple_dag`` sandwiches the Go tasks between two native Python tasks so the
 run exercises XCom across the language boundary, the same way
@@ -58,7 +60,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from airflow.sdk import dag, task
+from airflow.sdk import dag, result, task
 
 
 @task()
@@ -250,3 +252,16 @@ def task_state_dag():
 
 
 task_state_dag()
+
+
+@result
+@task.stub(queue="golang")
+def summarize(): ...
+
+
+@dag(dag_id="dag_result_stub_dag")
+def dag_result_stub_dag():
+    summarize()
+
+
+dag_result_stub_dag()

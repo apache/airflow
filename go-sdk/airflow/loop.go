@@ -84,7 +84,7 @@ func (u untilOption) applyLoop(c *loopConfig) error {
 // under the group's prefix. When a task of the Dag already takes that name, the gate gets a
 // numbered one, as Python's get_unique_task_id gives it: check, then check__1, check__2 and so on.
 // The TaskSpec cannot set TriggerRule, DependsOnPast, StartDate or EndDate, which would change when
-// the gate runs.
+// the gate runs, or ReturnsDagResult, since a gate cannot return the Dag result.
 //
 // An error that fn returns fails the gate like any other task, and the gate retries as its
 // retries allow. A decision to continue at the loop's last iteration fails the gate without a
@@ -142,11 +142,14 @@ type LoopRef struct {
 //   - g is already a loop, is inside a loop, or holds one, since loops do not nest
 //   - g holds no task, holds a task from Setup or Teardown, or its tasks do not end in exactly one
 //     task
+//   - g holds a task whose TaskSpec sets ReturnsDagResult, as Python's @result refuses a task in a
+//     loop
 //   - an edge that only orders leads from a task in g, or from a group in g, to a node outside g
 //   - the function or options of Until are not valid for a task, or fn does not return
 //     (LoopDecision, error) or (bool, error)
 //   - the TaskSpec of Until sets TriggerRule, DependsOnPast, StartDate or EndDate, or a TaskID
 //     that a task of the Dag already has
+//   - the TaskSpec of Until sets ReturnsDagResult
 //   - the Dag is already registered
 func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 	const method = "airflow.TaskGroupRef.Loop"
@@ -265,6 +268,14 @@ func (d *DagRef) prepareGate(method string, loop *LoopRef, cfg loopConfig) (any,
 				"%s: task group %q of Dag %q holds %s task %q; a loop body cannot hold a setup or "+
 					"teardown task (ADR-0023)",
 				method, g.groupID, d.dagID, kind, task.taskID,
+			))
+		}
+		if task.spec.ReturnsDagResult {
+			panic(fmt.Sprintf(
+				"%s: task group %q of Dag %q holds task %q, which sets "+
+					"airflow.TaskSpec.ReturnsDagResult; a task inside a loop cannot be a Dag result, "+
+					"so publish the result through a task outside the loop",
+				method, g.groupID, d.dagID, task.taskID,
 			))
 		}
 	}

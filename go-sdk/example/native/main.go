@@ -57,6 +57,7 @@ func main() {
 		newLoopDag(),
 		newCappedLoopDag(),
 		newParamsDag(),
+		newDagResultDag(),
 	)
 
 	if err := bundle.Serve(); err != nil {

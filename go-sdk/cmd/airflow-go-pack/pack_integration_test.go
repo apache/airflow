@@ -156,6 +156,9 @@ dags:
   "concurrent_xcom_dag":
     tasks:
       - "pull_xcoms_concurrently"
+  "dag_result_stub_dag":
+    tasks:
+      - "summarize"
   "simple_dag":
     tasks:
       - "extract"

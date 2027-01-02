@@ -65,6 +65,7 @@ var taskSpecFields = map[string]schemaField{
 	"Retries":                          {key: "retries"},
 	"RetryDelay":                       {key: "retry_delay"},
 	"RetryExponentialBackoff":          {key: "retry_exponential_backoff"},
+	"ReturnsDagResult":                 {key: "returns_dag_result"},
 	"StartDate":                        {key: "start_date"},
 	"TaskDisplayName":                  {key: "_task_display_name"},
 	"TaskID":                           {key: "task_id"},

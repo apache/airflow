@@ -88,6 +88,8 @@ func main() {
 
 		airflow.TaskHandler("task_state_dag", "roundtrip_task_state", taskstate.RoundtripTaskState),
 
+		airflow.TaskHandler("dag_result_stub_dag", "summarize", summarizeResult),
+
 		// The Dag this one belongs to is written in YAML, not in Python; a handler
 		// is registered for it the same way.
 		airflow.TaskHandler("yaml_s3_roundtrip", "summarize", yamldag.Summarize),
@@ -196,4 +198,10 @@ func load(actx airflow.Context) error {
 	}
 	actx.Logger().InfoContext(actx, "Recovered on retry", "try_number", tryNumber)
 	return nil
+}
+
+// summarizeResult is the TaskHandler of dag_result_stub_dag's summarize. The Python stub carries
+// @result, so its return value is the Dag run's result without any change on the Go side.
+func summarizeResult(airflow.Context) (map[string]bool, error) {
+	return map[string]bool{"ok": true}, nil
 }

@@ -173,7 +173,6 @@ var taskShape = authoringShape{
 		// later and hard to take away.
 		"is_setup":               "the serializer writes it for a task that DagRef.Setup or TaskGroupRef.Setup added",
 		"is_teardown":            "the serializer writes it for a task that DagRef.Teardown or TaskGroupRef.Teardown added",
-		"returns_dag_result":     "the SDK does not send dag_result on the return-value XCom push",
 		"allow_nested_operators": "Python-only: it warns when an operator executes inside another",
 		"doc":                    "a legacy rendering of the task's docs; only doc_md is exposed",
 		"doc_json":               "a legacy rendering of the task's docs; only doc_md is exposed",
@@ -223,6 +222,9 @@ var taskShape = authoringShape{
 		},
 		"on_failure_fail_dagrun": {
 			doc: "OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task from DagRef.Teardown or TaskGroupRef.Teardown may set it.",
+		},
+		"returns_dag_result": {
+			doc: "ReturnsDagResult makes the task's return value part of the Dag run's result, which /dags/{dag_id}/dagRuns/{dag_run_id}/wait returns, as Python's @result does. A task whose function returns only error and does not push return_value itself pushes no return value, so the result has no entry for it. See DagRef.Task and the Go SDK guide for the tasks that may set it.",
 		},
 		"task_id": {
 			goType: "string",
