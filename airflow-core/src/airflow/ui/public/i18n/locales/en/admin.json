@@ -8,7 +8,8 @@
   },
   "config": {
     "columns": {
-      "section": "Section"
+      "section": "Section",
+      "source": "Source"
     },
     "config_one": "Config",
     "config_other": "Configs"

@@ -854,10 +854,8 @@ export type Config = {
  */
 export type ConfigOption = {
     key: string;
-    value: string | [
-    string,
-    string
-];
+    value: string;
+    source?: string | null;
 };
 
 /**
@@ -4704,6 +4702,7 @@ export type GetDagStatsResponse = DagStatsCollectionResponse;
 
 export type GetConfigData = {
     accept?: 'application/json' | 'text/plain' | '*/*';
+    displaySource?: boolean;
     section?: string | null;
 };
 
