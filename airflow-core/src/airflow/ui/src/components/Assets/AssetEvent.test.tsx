@@ -79,4 +79,65 @@ describe("AssetEvent", () => {
       `/dags/producer/runs/run_1/tasks/body.produce?region_id=${regionId}&region_index=2`,
     );
   });
+
+  it("links the source to the trigger when source_trigger_id and source_watcher_name are set", () => {
+    render(
+      <AssetEvent
+        assetId={1}
+        event={{
+          ...baseEvent,
+          extra: { from_trigger: true },
+          source_trigger_id: 42,
+          source_watcher_name: "file_watcher",
+        }}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByRole("link", { name: "file_watcher" })).toHaveAttribute("href", "/triggers/42");
+  });
+
+  it("links the source to the trigger with Trigger fallback label when source_watcher_name is null", () => {
+    render(
+      <AssetEvent
+        assetId={1}
+        event={{
+          ...baseEvent,
+          extra: { from_trigger: true },
+          source_trigger_id: 42,
+          source_watcher_name: null,
+        }}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByRole("link", { name: "Trigger" })).toHaveAttribute("href", "/triggers/42");
+  });
+
+  it("renders plain Trigger text without a link when from_trigger is true without source_trigger_id", () => {
+    render(<AssetEvent assetId={1} event={{ ...baseEvent, extra: { from_trigger: true } }} />, {
+      wrapper: Wrapper,
+    });
+
+    expect(screen.getByText("Trigger")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("prefers API source text when from_rest_api is true", () => {
+    render(
+      <AssetEvent
+        assetId={1}
+        event={{
+          ...baseEvent,
+          extra: { from_rest_api: true, from_trigger: true },
+          source_trigger_id: 42,
+          source_watcher_name: "file_watcher",
+        }}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByText("API")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
 });
