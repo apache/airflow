@@ -67,6 +67,9 @@ The context is a container. Each SDK names keys in its own language's convention
 An SDK may also expose `dagRun` at the top level, pointing at `ti.dagRun`, for convenience. This is
 optional. An SDK must not add it if its context mapping is mutable.
 
+`ti` may also expose read-only aliases of `dagRun` fields, such as `ti.dagId` pointing at
+`ti.dagRun.dagId`, for convenience. These are optional too.
+
 ### Params
 
 A Dag definition serializes its params in the same format Python uses. A required param, one with no
