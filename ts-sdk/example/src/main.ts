@@ -31,6 +31,7 @@ import { loadDynamicDags } from "./dynamic.js";
 import { dag as loopDag } from "./loop.js";
 import { dag as nativeDag } from "./native.js";
 import { dag as paramsDag } from "./params.js";
+import { dag as retryPolicyDag } from "./retry-policy.js";
 import {
   dag as setupTeardownDag,
   strictDag as setupTeardownStrictDag,
@@ -115,14 +116,15 @@ export async function readConnection() {
 // is bound to and never by the task_id alone.
 //
 // One bundle serves both authoring modes: handlers for the Dags a Python file declares, and the
-// natively declared Dags from `native.ts`, `loop.ts`, `params.ts`, `setup-teardown.ts` and
-// `dag-result.ts`, whose graphs this side owns outright. It also serves the native Dags `dynamic.ts`
-// generates from a YAML file next to the bundle, when there is one.
+// natively declared Dags from `native.ts`, `loop.ts`, `params.ts`, `retry-policy.ts`,
+// `setup-teardown.ts` and `dag-result.ts`, whose graphs this side owns outright. It also serves the
+// native Dags `dynamic.ts` generates from a YAML file next to the bundle, when there is one.
 const bundle = new Bundle();
 bundle.register(
   nativeDag,
   loopDag,
   paramsDag,
+  retryPolicyDag,
   dagResultDag,
   setupTeardownDag,
   setupTeardownStrictDag,

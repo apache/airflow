@@ -37,12 +37,7 @@
 //        - StartupDetails      → run task, respond Succeed or Fail, exit
 //
 import { resolveArgs, type BoundArgs } from "./arg-binding.js";
-import {
-  createCoordinatorClient,
-  parseFrameError,
-  XCOM_RETURN_KEY,
-  type CoordinatorClient,
-} from "./client.js";
+import { createCoordinatorClient, parseFrameError, XCOM_RETURN_KEY } from "./client.js";
 import { CommChannel } from "./comm-channel.js";
 import { LogChannel } from "./log-channel.js";
 import {
@@ -54,12 +49,10 @@ import {
   asMsgFromSupervisor,
   SUPERVISOR_API_VERSION,
   type RuntimeDagFileParsingResult,
-  type RuntimeRetryTask,
   type RuntimeSucceedTask,
   type RuntimeTaskState,
   type StartupDetails,
 } from "./protocol.js";
-import type { LoopDecisionPayload } from "../generated/supervisor.js";
 import { createLoopSource } from "./loop-context.js";
 import { getArgNames } from "../sdk/arg-names.js";
 import {
@@ -74,7 +67,9 @@ import { finalizeDag, getAllIterationsArgNames, getDagTaskRecords, type Dag } fr
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag } from "./serde.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
-import type { OperatorContext, OperatorOutcome } from "../sdk/operator.js";
+import { handleFailure, retrySettingsOf, type FailureHandler } from "./failure.js";
+import { isFailTaskError, type FailureOutcome } from "./retry-eval.js";
+import type { OperatorContext, OperatorOutcome, OperatorResult } from "../sdk/operator.js";
 import { createExecutionTimeout, type ExecutionTimeout } from "./execution-timeout.js";
 import {
   runInTaskScope,
@@ -412,29 +407,27 @@ async function handleTask(
   timeout: ExecutionTimeout,
 ): Promise<OperatorOutcome> {
   const ti = details.ti;
-  // How a task ends as a failure: log the reason, then report the task as failed (or for retry, if
-  // it has retries left). Each operator gets this, and the catches below use it for any error
-  // reading the Dag or an operator throws.
-  const fail = (
-    message: string,
-    options?: Parameters<OperatorContext["fail"]>[1],
-    stack?: string | null,
-  ) => {
-    const { logEvent = "Task failed", logFields, ...ending } = options ?? {};
-    logs.error(logEvent, {
-      ...logFields,
-      task_id: ti.task_id,
-      error: message,
-      ...(stack !== undefined && { stack }),
-    });
-    return buildFailureResponse(details, message, ending);
-  };
+  const ctx = buildContext(details, timeout.signal, logs);
+  const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs, {
+    returnsDagResult: details.ti_context.returns_dag_result === true,
+  });
   let task: BundleTask | undefined;
+  let lookupFailure: { readonly error: unknown } | undefined;
   try {
     task = getBundleTask(bundle, ti.dag_id, ti.task_id);
-  } catch (err) {
-    return fail(errorMessage(err), undefined, errorStack(err));
+  } catch (error) {
+    lookupFailure = { error };
   }
+  // A task that is not in the bundle has no retry settings, so it takes the standard logic.
+  const retrySettings = task && retrySettingsOf(task.dag, ti.task_id);
+  const failureHandler: FailureHandler = {
+    details,
+    logs,
+    ctx,
+    client,
+    ...(retrySettings && { retrySettings }),
+  };
+  if (lookupFailure !== undefined) return failTask(failureHandler, lookupFailure.error);
 
   if (!task) {
     logs.warning("No handler registered for task", {
@@ -452,54 +445,62 @@ async function handleTask(
     return response;
   }
 
-  const ctx = buildContext(details, timeout.signal, logs);
-  const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs, {
-    returnsDagResult: details.ti_context.returns_dag_result === true,
-  });
   const loop = details.ti_context.loop;
   const scope: TaskScope = {
     ctx,
     client,
+    timing: timeout,
     ...(loop != null && { loop: createLoopSource(loop, client) }),
   };
   const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
   const doXcomPush = pushesReturnValue(task.dag, ti.task_id);
   if (task.kind === BundleTaskKind.HANDLER) {
-    return runHandler(
-      details,
-      task.fn,
-      scope,
-      client,
-      logs,
-      timeout,
-      doXcomPush,
-      allIterationsArgs,
-    );
+    return runHandler(failureHandler, task.fn, scope, timeout, doXcomPush, allIterationsArgs);
   }
 
-  try {
-    switch (task.kind) {
-      case BundleTaskKind.OPERATOR:
-        return await timeout.run(() =>
-          runOperator(
-            task.operator,
-            buildOperatorContext({
-              details,
-              dag: task.dag,
-              ctx,
-              client,
-              logs,
-              fail,
-              scope,
-              ...(allIterationsArgs && { allIterationsArgs }),
-              doXcomPush,
-            }),
-          ),
-        );
-    }
-  } catch (err) {
-    return failTask(details, logs, err);
+  // How an operator ends the task as a failure: log the reason, and hand back the failure. The
+  // retry policy is asked below, once, after the execution timeout has had its say.
+  const fail: OperatorContext["fail"] = (error, options) => {
+    const { logEvent = "Task failed", logFields, caught, ...ending } = options ?? {};
+    const thrown = typeof error === "string" && caught !== true ? new Error(error) : error;
+    logs.error(logEvent, {
+      ...logFields,
+      task_id: ti.task_id,
+      error: errorMessage(thrown),
+      ...(typeof error !== "string" && { stack: errorStack(thrown) }),
+    });
+    return { type: "OperatorFailure", error: thrown, options: ending };
+  };
+  const operatorContext = buildOperatorContext({
+    details,
+    dag: task.dag,
+    ctx,
+    client,
+    logs,
+    fail,
+    scope,
+    ...(allIterationsArgs && { allIterationsArgs }),
+    doXcomPush,
+  });
+  const { earlyArgNames } = task.operator;
+  if (earlyArgNames !== undefined && !details.ti_context.next_method) {
+    // Read before the timeout starts; a failed read fails the task where the operator binds them.
+    await operatorContext.resolveArgs(earlyArgNames).catch(() => undefined);
   }
+  let result: OperatorResult;
+  try {
+    result = await runWithTimeout(
+      timeout,
+      failureHandler,
+      () => runOperator(task.operator, operatorContext),
+      (outcome) => (outcome.type === "OperatorFailure" ? outcome.error : undefined),
+    );
+  } catch (err) {
+    return failTask(failureHandler, err);
+  }
+  return result.type === "OperatorFailure"
+    ? handleFailure(failureHandler, result.error, result.options)
+    : result;
 }
 
 /**
@@ -520,13 +521,12 @@ function pushesReturnValue(dag: Dag | undefined, taskId: string): boolean {
 
 /** Bind a handler's arguments, or the failure to report when they cannot be bound. */
 async function bindArgs(
-  details: StartupDetails,
+  failureHandler: FailureHandler,
   handler: TaskFunction,
   scope: TaskScope,
-  client: CoordinatorClient,
-  logs: LogChannel,
   allIterationsArgs?: ReadonlySet<string>,
-): Promise<BoundArgs | RuntimeRetryTask | RuntimeTaskState> {
+): Promise<BoundArgs | FailureOutcome> {
+  const { details, logs, client } = failureHandler;
   try {
     return await resolveArgs(details.ti_context?.arg_bindings, {
       client,
@@ -537,28 +537,26 @@ async function bindArgs(
     });
   } catch (err) {
     // Before the handler ran, so nothing it might have written is at stake.
-    const message = errorMessage(err);
     logs.error("Cannot bind this task's call arguments", {
       task_id: scope.ctx.taskId,
-      error: message,
+      error: errorMessage(err),
     });
-    return buildFailureResponse(details, message);
+    return handleFailure(failureHandler, err);
   }
 }
 
 /** Run the author's handler: bind its arguments, call it, push what it returns. */
 async function runHandler(
-  details: StartupDetails,
+  failureHandler: FailureHandler,
   handler: TaskFunction,
   scope: TaskScope,
-  client: CoordinatorClient,
-  logs: LogChannel,
   timeout: ExecutionTimeout,
   doXcomPush: boolean,
   allIterationsArgs?: ReadonlySet<string>,
-): Promise<RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState> {
+): Promise<RuntimeSucceedTask | FailureOutcome> {
+  const { logs, client } = failureHandler;
   const { ctx } = scope;
-  const bound = await bindArgs(details, handler, scope, client, logs, allIterationsArgs);
+  const bound = await bindArgs(failureHandler, handler, scope, allIterationsArgs);
   if (!("args" in bound)) return bound;
   // Startup-details fields already logged above (`Received task
   // startup details`); this line just marks the handler-call boundary.
@@ -568,7 +566,7 @@ async function runHandler(
     // The scope is installed around the call, not awaited inside it: the store
     // follows the handler across every `await` it makes, so `getContext()` and
     // `getClient()` work at any depth without the handler being handed either.
-    const result = await timeout.run(async () =>
+    const result = await runWithTimeout(timeout, failureHandler, async () =>
       runInTaskScope(scope, () => handler(bound.args as never)),
     );
     if (doXcomPush && result !== undefined) {
@@ -588,25 +586,77 @@ async function runHandler(
     // A handler that destructured a bound argument under a name nothing
     // folds to gets no error of its own, so a failing task says what its
     // call actually delivered.
-    return failTask(details, logs, err, { bound_args: bound.names });
+    return failTask(failureHandler, err, { bound_args: bound.names });
   }
 }
 
-/** Log the error a task's work ended with, and build the response that fails the task. */
+/**
+ * Run a task's work under its execution timeout. After the timeout the task fails with it, whatever
+ * the work then ends with, except a `FailTaskError`: that still fails the task without asking its
+ * policy, as Python's `AirflowFailException` raised from an `AirflowTaskTimeout` does.
+ * `failureOf` reads the error of a failure the work returns rather than throws, which is logged
+ * where it is returned.
+ */
+async function runWithTimeout<T>(
+  timeout: ExecutionTimeout,
+  failureHandler: FailureHandler,
+  start: () => Promise<T>,
+  failureOf: (value: T) => unknown = () => undefined,
+): Promise<T> {
+  let ended: { readonly value: T } | { readonly error: unknown } | undefined;
+  try {
+    return await timeout.run(async () => {
+      try {
+        const value = await start();
+        ended = { value };
+        return value;
+      } catch (err) {
+        ended = { error: err };
+        throw err;
+      }
+    });
+  } catch (err) {
+    if (!(err instanceof TaskTimeoutError) || ended === undefined) throw err;
+    if ("value" in ended) {
+      if (isFailTaskError(failureOf(ended.value))) return ended.value;
+      throw err;
+    }
+    if (isFailTaskError(ended.error)) throw ended.error;
+    // The work's own abort at the timeout or stop, such as a `sleep` given the task's signal or a
+    // rethrown reason of that signal, says nothing new.
+    if (
+      ended.error instanceof TaskTimeoutError ||
+      ended.error === timeout.signal.reason ||
+      isAbortError(ended.error)
+    ) {
+      throw err;
+    }
+    failureHandler.logs.error("Task failed after its execution timeout", {
+      task_id: failureHandler.details.ti.task_id,
+      error: errorMessage(ended.error),
+      stack: errorStack(ended.error),
+    });
+    throw err;
+  }
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}
+
+/** Log the error a task's work ended with, and build the response its retry policy decides. */
 function failTask(
-  details: StartupDetails,
-  logs: LogChannel,
+  failureHandler: FailureHandler,
   err: unknown,
   fields: Record<string, unknown> = {},
-): RuntimeRetryTask | RuntimeTaskState {
-  const message = errorMessage(err);
-  logs.error(err instanceof TaskTimeoutError ? "Task timed out" : "Task failed", {
-    task_id: details.ti.task_id,
-    error: message,
+): Promise<FailureOutcome> {
+  failureHandler.logs.error(err instanceof TaskTimeoutError ? "Task timed out" : "Task failed", {
+    task_id: failureHandler.details.ti.task_id,
+    error: errorMessage(err),
     stack: errorStack(err),
     ...fields,
   });
-  return buildFailureResponse(details, message);
+  return handleFailure(failureHandler, err);
 }
 
 /**
@@ -652,30 +702,6 @@ async function sendSupervisorResponse(
     });
     throw err;
   }
-}
-
-function buildFailureResponse(
-  details: StartupDetails,
-  message: string,
-  {
-    retry = true,
-    loopDecision,
-  }: { readonly retry?: boolean; readonly loopDecision?: LoopDecisionPayload } = {},
-): RuntimeRetryTask | RuntimeTaskState {
-  const endDate = new Date().toISOString();
-  if (retry && details.ti_context.should_retry) {
-    return {
-      type: "RetryTask",
-      end_date: endDate,
-      retry_reason: message.slice(0, 500),
-    };
-  }
-  return {
-    type: "TaskState",
-    state: "failed",
-    end_date: endDate,
-    ...(loopDecision !== undefined && { loop_decision: loopDecision }),
-  };
 }
 
 function responseType(body: unknown): string {

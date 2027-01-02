@@ -24,11 +24,13 @@ import type { JsonCompatible } from "../src/sdk/client-types.js";
 import type {
   ArgNameMap,
   Branch,
+  ChainPolicy,
   Condition,
   ConnectionResult,
   DagRun,
   DagRunType,
   DagSpec,
+  ErrorClass,
   GetXComOpts,
   JsonValue,
   LoopContext,
@@ -36,7 +38,11 @@ import type {
   LoopOptions,
   LoopRef,
   Node,
+  NoRetryPolicy,
   Param,
+  RetryContext,
+  RetryPolicyFn,
+  RulesPolicy,
   SetXComOpts,
   TaskClient,
   Registerable,
@@ -63,6 +69,7 @@ import {
   Bundle,
   ConnectionNotFoundError,
   Dag,
+  FailTaskError,
   getClient,
   getContext,
   getLoop,
@@ -70,6 +77,9 @@ import {
   isWeightRule,
   Label,
   NEVER_EXPIRE,
+  RetryDecision,
+  RetryPolicy,
+  RetryRule,
   SUPERVISOR_API_VERSION,
   TaskHandler,
   TaskTimeoutError,
@@ -359,6 +369,30 @@ describe("public API", () => {
     });
     expect(loop).toMatchObject({ dagId: "public_api_loop", groupId: "refine" });
     expectTypeOf<LoopRef["before"]>().toEqualTypeOf<(...downstream: readonly Node[]) => LoopRef>();
+  });
+
+  it("exports the retry policy builders of ADR-0007, and keeps the opaque classes out", () => {
+    const rules = RetryPolicy.rules(
+      RetryRule.on([TypeError, RangeError], RetryDecision.retry({ delay: 30 })),
+      RetryRule.otherwise(RetryDecision.fail("unexpected")),
+    );
+    const chain = RetryPolicy.chain(rules, () => RetryDecision.default());
+    const dag = new Dag("public_api_retry", { retryPolicy: chain });
+    dag.task("opted_out", async () => undefined, undefined, { retryPolicy: RetryPolicy.none() });
+
+    expect(new FailTaskError("no")).toMatchObject({ name: "FailTaskError", message: "no" });
+    expect(Object.keys(RetryDecision).sort()).toEqual(["default", "fail", "reschedule", "retry"]);
+    expect(Object.keys(RetryPolicy).sort()).toEqual(["chain", "none", "rules"]);
+    expectTypeOf(rules).toEqualTypeOf<RulesPolicy>();
+    expectTypeOf(chain).toEqualTypeOf<ChainPolicy>();
+    expectTypeOf(RetryPolicy.none()).toEqualTypeOf<NoRetryPolicy>();
+    expectTypeOf<ErrorClass>().toEqualTypeOf<abstract new (...args: never[]) => Error>();
+    expectTypeOf<RetryPolicyFn>().parameter(1).toEqualTypeOf<RetryContext>();
+    expectTypeOf<RetryContext["ti"]>().toEqualTypeOf<TaskContext>();
+    for (const name of ["RulesPolicy", "ChainPolicy", "NoRetryPolicy", "on", "chain"]) {
+      expect(name in sdk).toBe(false);
+    }
+    expect(dag.taskIds).toEqual(["opted_out"]);
   });
 
   it("exports public error classes", () => {

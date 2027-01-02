@@ -25,6 +25,7 @@ export { withArgNames } from "./sdk/arg-names.js";
 export { getClient, getContext, TaskTimeoutError } from "./sdk/task.js";
 export { getLoop } from "./sdk/loop.js";
 export { ConnectionNotFoundError, VariableNotFoundError } from "./sdk/client.js";
+export { FailTaskError, RetryDecision, RetryPolicy, RetryRule } from "./sdk/retry.js";
 export { NEVER_EXPIRE } from "./sdk/client-types.js";
 export { SUPERVISOR_API_VERSION } from "./coordinator/index.js";
 export type { ArgNameMap } from "./sdk/arg-names.js";
@@ -61,4 +62,12 @@ export type {
 export type { DagRun, DagRunType, TaskContext, TaskFunction } from "./sdk/task.js";
 export type { LoopContext, LoopDecision, UntilCallable } from "./sdk/loop.js";
 export type { Param } from "./sdk/param.js";
+export type {
+  ChainPolicy,
+  ErrorClass,
+  NoRetryPolicy,
+  RetryContext,
+  RetryPolicyFn,
+  RulesPolicy,
+} from "./sdk/retry.js";
 export type { XComSequence } from "./sdk/xcom-sequence.js";

@@ -591,6 +591,72 @@ not rendered.
 The task runs on Node.js like the Dag's other tasks, and inherits the Dag's ``queue``. With ``deferrable``, it
 waits in the triggerer, which needs the standard provider installed.
 
+Past its ``executionTimeout``, the task sends no trigger. Once it has sent one, Airflow's answer stands even if the
+timeout passes meanwhile, as in Python: a task that does not wait succeeds, a deferrable task defers, and a failed
+request or a run that already exists ends the task as it would without a timeout. Only a task that polls is timed
+while it waits, and it stops waiting at the timeout.
+
+.. _typescript-sdk/retry-policies:
+
+Retry policies
+~~~~~~~~~~~~~~
+
+A retry policy looks at the error a task failed with and decides what happens next, as Python's ``retry_policy``
+does. Set ``retryPolicy`` on a task, or on the Dag for every task that sets none of its own:
+
+.. code-block:: typescript
+
+    import { Dag, FailTaskError, RetryDecision, RetryPolicy, RetryRule } from "@apache-airflow/ts-sdk";
+
+    const dag = new Dag("orders_sync", {
+      queue: "typescript",
+      retryPolicy: RetryPolicy.rules(
+        RetryRule.on(AuthError, RetryDecision.fail("bad credentials")),
+        RetryRule.on([TimeoutError, ConnectionResetError], RetryDecision.retry({ delay: 30 })),
+        RetryRule.on(ClusterBusyError, RetryDecision.reschedule({ delay: 300, maxReschedules: 12 })),
+      ),
+    });
+
+    const orders = dag.task(
+      "fetch_orders",
+      async ({ region }: { region: string }) => {
+        if (region === "") throw new FailTaskError("no region given");
+        return api.orders(region);
+      },
+      { region: "eu-west" },
+      {
+        retries: 5,
+        retryPolicy: (error) =>
+          error instanceof RateLimitError
+            ? RetryDecision.retry({ delay: error.retryAfter, reason: "rate limited" })
+            : RetryDecision.default(),
+      },
+    );
+
+    dag.task("audit", auditLedger, { orders }, { retries: 2, retryPolicy: RetryPolicy.none() });
+
+A task's own policy replaces the Dag's, and ``RetryPolicy.none()`` opts a task out of it, as ``retry_policy=None``
+does in Python. A policy is a function, ``RetryPolicy.rules(...)`` or ``RetryPolicy.chain(...)``, and returns one of
+four decisions, which ``RetryDecision`` builds, with delays and timeouts in seconds:
+
+* ``RetryDecision.retry({ delay, reason })`` runs the task again if it has a retry left, after ``delay`` or else the
+  task's ``retryDelay``. It never adds to ``retries``, so a task without a retry left fails.
+* ``RetryDecision.fail(reason)`` fails the task without using its retries.
+* ``RetryDecision.reschedule({ delay, reason, maxReschedules, rescheduleTimeout })`` sets the task to
+  ``up_for_reschedule`` and runs it again without using a retry, until the try was rescheduled ``maxReschedules``
+  times or ``rescheduleTimeout`` has passed since its first reschedule. It needs at least one of the two. Past a
+  bound, the task's retries apply.
+* ``RetryDecision.default()`` leaves the task to its ``retries``.
+
+A task that sets no ``retries`` or ``retryDelay`` takes ``[core] default_task_retries`` or
+``[core] default_task_retry_delay``, as a Python task does.
+
+Throw ``FailTaskError``, or a subclass of it, to fail a task without asking its policy and without using its retries,
+as ``AirflowFailException`` does in Python.
+
+The API reference of ``RetryPolicy``, ``RetryRule`` and ``RetryDecision`` describes how rules match, what the retry
+reason says, which failures ask the policy, and when it runs.
+
 A complete example
 ~~~~~~~~~~~~~~~~~~
 
@@ -761,14 +827,21 @@ after Airflow has recorded the task's result.
 A value the handler returns becomes the task's ``return_value`` XCom, as with Python's ``@task``, and is what a
 downstream task receives. A handler that returns nothing (``undefined``) pushes nothing; returning ``null``
 stores a null XCom. A task that sets ``doXcomPush: false`` pushes no ``return_value``. An uncaught exception or
-a rejected promise fails the task, and retries it if the task has retries.
+a rejected promise fails the task, and retries it if the task has retries, unless its retry policy decides otherwise
+(see :ref:`typescript-sdk/retry-policies`).
 
 When a task's ``executionTimeout`` passes, ``signal`` is aborted with a ``TaskTimeoutError`` as its ``reason``. The
 handler then has until Airflow sends SIGTERM,
 :ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` after the timeout, to finish. When it
 finishes, or at the SIGTERM, the task fails with the timeout, even if the handler returned a value, and retries if it
-has retries. The process then exits, so any work still running stops with it. A handler that never yields to the
-event loop, such as one stuck in a synchronous loop, cannot see the signal or the SIGTERM; Airflow kills its process
+has retries or as its retry policy decides. A handler that throws ``FailTaskError`` by then fails the task without a
+retry, as Python's ``AirflowFailException`` does. As for a Python operator, only the task's own code counts against
+the timeout: reading its arguments from upstream XComs, pushing its return value and skipping downstream tasks do
+not. A SIGTERM before the timeout leaves the timeout running, as in Python. A timeout that passes while synchronous
+work blocks the event loop counts once the handler yields or ends, so such a handler fails with it too. A condition
+or a switch that decided before its timeout keeps its decision; one that decides after it skips nothing. The process
+then exits, so any work still running stops with it. A handler that never yields to the event loop, such as one
+stuck in a synchronous loop, cannot see the signal or the SIGTERM; Airflow kills its process
 ``[core] killed_task_cleanup_time`` after the SIGTERM.
 
 The ``TaskClient``
@@ -1117,6 +1190,9 @@ Limitations
   of a Python Dag's stub task and ``getClient().getXCom()`` read one value, and Airflow refuses a one-value
   read of a loop task from outside its loop. Read the loop's output in a Python task, or declare the Dag in
   TypeScript and pass the loop's ``all()`` as an input.
+* **A retry policy of a Dag declared in TypeScript is TypeScript code.** It cannot name a Python policy, such as the
+  Common AI provider's ``LLMRetryPolicy``. A ``TaskHandler`` takes no retry policy, and a stub task of a Python Dag
+  cannot set one.
 * **Experimental.** The API may change in incompatible ways between releases.
 * **One Node.js process per task instance.** Tasks cannot share in-process state; use XComs or an external
   store.

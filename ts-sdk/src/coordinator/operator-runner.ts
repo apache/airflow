@@ -30,7 +30,7 @@ import type {
 } from "./protocol.js";
 import { isPlainRecord, skipTasks, type Dag } from "../sdk/dag.js";
 import { getBooleanEnv } from "../sdk/env.js";
-import type { Operator, OperatorContext, OperatorOutcome } from "../sdk/operator.js";
+import type { Operator, OperatorContext, OperatorResult } from "../sdk/operator.js";
 import { runInTaskScope, type TaskContext, type TaskScope } from "../sdk/task.js";
 
 const EXECUTE_COMPLETE = "execute_complete";
@@ -58,7 +58,7 @@ export interface OperatorContextDeps {
 export async function runOperator(
   operator: Operator<never, unknown>,
   op: OperatorContext,
-): Promise<OperatorOutcome> {
+): Promise<OperatorResult> {
   const nextMethod = op.details.ti_context.next_method;
   if (!nextMethod) return operator.execute(op);
   const nextKwargs = op.details.ti_context.next_kwargs;
@@ -80,6 +80,7 @@ function failedToResume(op: OperatorContext, kwargs: Record<string, unknown>) {
 
 export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext {
   const { details, dag, ctx, client, logs, fail, allIterationsArgs, doXcomPush } = deps;
+  const boundArgs = new Map<ReadonlyMap<string, string>, Promise<object>>();
   return {
     details,
     dag,
@@ -88,15 +89,20 @@ export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext
     logs,
     fail,
     runInScope: (fn) => runInTaskScope(deps.scope, fn),
-    async resolveArgs(argNames = NO_ARG_NAMES) {
-      const bound = await resolveArgs(details.ti_context?.arg_bindings, {
-        client,
-        signal: ctx.signal,
-        logs,
-        argNames,
-        ...(allIterationsArgs && { allIterationsArgs }),
-      });
-      return bound.args;
+    // Kept per set of names, so arguments the runtime read before the timeout are not read again.
+    resolveArgs(argNames = NO_ARG_NAMES) {
+      let bound = boundArgs.get(argNames);
+      if (bound === undefined) {
+        bound = resolveArgs(details.ti_context?.arg_bindings, {
+          client,
+          signal: ctx.signal,
+          logs,
+          argNames,
+          ...(allIterationsArgs && { allIterationsArgs }),
+        }).then((b) => b.args);
+        boundArgs.set(argNames, bound);
+      }
+      return bound;
     },
     async succeed(value, { loopDecision } = {}): Promise<RuntimeSucceedTask> {
       if (doXcomPush && value !== undefined) await client.setXCom({ key: XCOM_RETURN_KEY, value });

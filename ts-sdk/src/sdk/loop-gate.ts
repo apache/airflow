@@ -22,13 +22,12 @@
 
 import type { LoopDecisionPayload } from "../generated/supervisor.js";
 import { getArgNames } from "./arg-names.js";
-import { errorMessage, errorStack } from "./error-message.js";
 import type { LoopDecision, UntilCallable } from "./loop.js";
 import {
   brandOperator,
   type Operator,
   type OperatorContext,
-  type OperatorOutcome,
+  type OperatorResult,
 } from "./operator.js";
 
 /** Core finds a loop's gate by this task type, whatever language the gate runs in (ADR-0017 decision 2). */
@@ -46,6 +45,7 @@ export function createLoopGate(until: UntilCallable<never> | undefined): Operato
   return brandOperator<Operator<never, void>>({
     operatorName: LOOP_GATE_TASK_TYPE,
     taskType: LOOP_GATE_TASK_TYPE,
+    ...(until !== undefined && { earlyArgNames: getArgNames(until) }),
     execute: (op) => executeLoopGate(until, op),
   });
 }
@@ -62,7 +62,7 @@ export function createLoopGate(until: UntilCallable<never> | undefined): Operato
 async function executeLoopGate(
   until: UntilCallable<never> | undefined,
   op: OperatorContext,
-): Promise<OperatorOutcome> {
+): Promise<OperatorResult> {
   const { ctx, logs } = op;
   const loop = op.details.ti_context.loop;
   if (loop == null) {
@@ -80,9 +80,7 @@ async function executeLoopGate(
     try {
       args = await op.resolveArgs(getArgNames(until));
     } catch (err) {
-      return op.fail(errorMessage(err), {
-        logEvent: "Cannot bind this task's call arguments",
-      });
+      return op.fail(err, { caught: true, logEvent: "Cannot bind this task's call arguments" });
     }
     let returned: unknown;
     try {
@@ -90,16 +88,14 @@ async function executeLoopGate(
     } catch (err) {
       // A handler that destructured an argument under a name nothing folds to gets no error of its
       // own, so say what it was called with.
-      return op.fail(errorMessage(err), {
-        logFields: { stack: errorStack(err), bound_args: Object.keys(args) },
-      });
+      return op.fail(err, { caught: true, logFields: { bound_args: Object.keys(args) } });
     }
     try {
       decision = toLoopDecisionPayload(returned);
     } catch (err) {
       // The handler would return the same value again, so a retry cannot help, as Python's
       // AirflowFailException for a malformed LoopDecision has it.
-      return op.fail(errorMessage(err), { retry: false });
+      return op.fail(err, { retry: false });
     }
     if (!decision.stop && loop.index >= loop.max_iterations) {
       // Python raises LoopMaxIterationsExceeded, an AirflowFailException, which is never retried.

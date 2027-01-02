@@ -43,7 +43,9 @@ import { Bundle } from "../../src/sdk/bundle.js";
 import { withArgNames } from "../../src/sdk/arg-names.js";
 import { TaskHandler } from "../../src/sdk/task-handler.js";
 import { getClient, getContext, TaskTimeoutError } from "../../src/sdk/task.js";
-import { getLoop, type LoopContext } from "../../src/sdk/loop.js";
+import { FailTaskError, RetryDecision, RetryPolicy, RetryRule } from "../../src/sdk/retry.js";
+import { getLoop, type LoopContext, type LoopDecision } from "../../src/sdk/loop.js";
+import { untyped } from "../helpers/casts.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
 
@@ -70,6 +72,13 @@ beforeEach(() => {
   testDag = new Dag("test_dag");
   otherDag = new Dag("other_dag");
   bundle = new Bundle(testDag, otherDag);
+  // The retry defaults come from the environment: keep the host's out of the tests.
+  vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRIES", undefined);
+  vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY", undefined);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 interface MockResult {
@@ -80,6 +89,21 @@ interface MockResult {
   exitCodes: number[];
 }
 
+/**
+ * A failure the task's retry policy did not decide: the error goes to the task log only, and
+ * `retry_reason` stays unset (core ADR-0021 decision 6).
+ */
+function expectFailureLogged(
+  result: MockResult,
+  type: "RetryTask" | "TaskState",
+  error: string,
+): void {
+  const body = result.firstResponse!.body;
+  expect(body).toMatchObject({ type });
+  expect(body).not.toHaveProperty("retry_reason");
+  expect(result.logRecords.some((r) => r["error"] === error)).toBe(true);
+}
+
 /** Callback used by `driveSupervisor` to answer runtime-initiated
  *  requests. Return `{ body, error? }` to reply with that arity-3
  *  frame, or `null` to ignore the request (the runtime will hang
@@ -87,7 +111,7 @@ interface MockResult {
 type Responder = (
   msgType: string,
   body: Record<string, unknown>,
-) => { body: unknown; error?: unknown } | null;
+) => { body: unknown; error?: unknown; delayMs?: number } | null;
 
 function frameBytes(id: number, body: unknown, isResponse: boolean): Buffer {
   const arr = isResponse ? [id, body, null] : [id, body];
@@ -233,7 +257,9 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
           // runtime never hangs on auto-generated RPCs (e.g. the
           // return_value XCom push).
           { body: null };
-        commSock.write(frameBytes(f.id, reply.body, true));
+        const send = () => commSock.write(frameBytes(f.id, reply.body, true));
+        if (reply.delayMs === undefined) send();
+        else setTimeout(send, reply.delayMs);
         continue;
       }
       // Arity-3: a response from the runtime. The terminal frame
@@ -245,10 +271,12 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
   });
   logsSock.on("data", (chunk: Buffer) => logChunks.push(chunk));
 
-  // Wait for the runtime to finish AND for the comm socket to deliver
-  // its final bytes (FIN signals that all preceding frames are flushed).
+  // Wait for the runtime to finish AND for both sockets to deliver their
+  // final bytes (FIN signals that all preceding frames and log lines are
+  // flushed), so assertions on either never race the last write.
   const commSocketEnded = new Promise<void>((resolve) => commSock.on("end", () => resolve()));
-  await Promise.all([runtimeDone, commSocketEnded]);
+  const logsSocketEnded = new Promise<void>((resolve) => logsSock.on("end", () => resolve()));
+  await Promise.all([runtimeDone, commSocketEnded, logsSocketEnded]);
 
   comm.server.close();
   logs.server.close();
@@ -506,10 +534,7 @@ describe("coordinator runtime integration", () => {
       }),
     );
 
-    expect(result.firstResponse!.body).toMatchObject({
-      type: "RetryTask",
-      retry_reason: "boom",
-    });
+    expectFailureLogged(result, "RetryTask", "boom");
   });
 
   it.each([
@@ -527,7 +552,7 @@ describe("coordinator runtime integration", () => {
       makeStartupDetails("throws_non_error", "test_dag", "r1", { should_retry: true }),
     );
 
-    expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask", retry_reason: reason });
+    expectFailureLogged(result, "RetryTask", reason);
   });
 
   it("dispatches to a task handler registered for a Python-owned Dag", async () => {
@@ -799,10 +824,7 @@ describe("coordinator runtime integration", () => {
     );
 
     expect(sawAbort).toBe(true);
-    expect(result.firstResponse!.body).toMatchObject({
-      type: "RetryTask",
-      retry_reason: "interrupted",
-    });
+    expectFailureLogged(result, "RetryTask", "interrupted");
     expect(result.runtimeRequests.filter((r) => r.type === "SetXCom")).toHaveLength(0);
   });
 
@@ -1274,35 +1296,29 @@ describe("coordinator runtime integration", () => {
 
     it("fails like any task error when the trigger request itself fails", async () => {
       testDag.task(triggerDagRun({ dagId: "missing" }), undefined, { taskId: "trigger" });
+      const detail = {
+        status_code: 404,
+        message: "Server returned error",
+        detail: {
+          detail: {
+            reason: "not_found",
+            message: "Dag with dag_id: 'missing' not found",
+          },
+        },
+      };
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger", "test_dag", "r1", { should_retry: true }),
         replies({
-          TriggerDagRun: [
-            {
-              body: {
-                type: "ErrorResponse",
-                error: "API_SERVER_ERROR",
-                detail: {
-                  status_code: 404,
-                  message: "Server returned error",
-                  detail: {
-                    detail: {
-                      reason: "not_found",
-                      message: "Dag with dag_id: 'missing' not found",
-                    },
-                  },
-                },
-              },
-            },
-          ],
+          TriggerDagRun: [{ body: { type: "ErrorResponse", error: "API_SERVER_ERROR", detail } }],
         }),
       );
 
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: expect.stringContaining("Dag with dag_id: 'missing' not found"),
-      });
+      expectFailureLogged(
+        result,
+        "RetryTask",
+        `TriggerDagRun failed: API_SERVER_ERROR ${JSON.stringify(detail)}`,
+      );
     });
 
     it("refuses to trigger a paused Dag when failWhenDagIsPaused is set", async () => {
@@ -1324,7 +1340,12 @@ describe("coordinator runtime integration", () => {
 
     it("polls the run's state until it reaches an allowed state", async () => {
       testDag.task(
-        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 0 }),
+        triggerDagRun({
+          dagId: "downstream",
+          waitForCompletion: true,
+          deferrable: false,
+          pokeInterval: 0,
+        }),
         undefined,
         { taskId: "trigger" },
       );
@@ -1350,7 +1371,12 @@ describe("coordinator runtime integration", () => {
 
     it("fails, with retries honoured, when the polled run reaches a failed state", async () => {
       testDag.task(
-        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 0 }),
+        triggerDagRun({
+          dagId: "downstream",
+          waitForCompletion: true,
+          deferrable: false,
+          pokeInterval: 0,
+        }),
         undefined,
         { taskId: "trigger" },
       );
@@ -1363,10 +1389,7 @@ describe("coordinator runtime integration", () => {
         }),
       );
 
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "downstream failed with failed state failed",
-      });
+      expectFailureLogged(result, "RetryTask", "downstream failed with failed state failed");
     });
 
     it("defers to DagStateTrigger with the kwargs Python's serializer writes", async () => {
@@ -1527,10 +1550,7 @@ describe("coordinator runtime integration", () => {
         }),
       );
 
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "Trigger timeout",
-      });
+      expectFailureLogged(result, "RetryTask", "Trigger timeout");
       expect(
         result.logRecords.some((r) =>
           String(r["event"]).includes("Task could not be resumed:\nTraceback"),
@@ -1742,10 +1762,7 @@ describe("coordinator runtime integration", () => {
         const result = await parkedWith("sign_off", { should_retry: true });
 
         expect(requestsOf(result, "CreateHITLDetailPayload")).toEqual([]);
-        expect(result.firstResponse!.body).toMatchObject({
-          type: "RetryTask",
-          retry_reason: reason,
-        });
+        expectFailureLogged(result, "RetryTask", reason);
       },
     );
 
@@ -1759,10 +1776,11 @@ describe("coordinator runtime integration", () => {
       const result = await parkedWith("sign_off", { should_retry: true });
 
       expect(requestsOf(result, "CreateHITLDetailPayload")).toEqual([]);
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: 'The body of task "sign_off" has to be a string or null',
-      });
+      expectFailureLogged(
+        result,
+        "RetryTask",
+        'The body of task "sign_off" has to be a string or null',
+      );
     });
 
     it("resumes with the response without writing the request again", async () => {
@@ -1818,6 +1836,62 @@ describe("coordinator runtime integration", () => {
       expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
       expect(requestTypes(result)).toEqual(["SetXCom"]);
       expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ key: "return_value" });
+    });
+
+    it.each([
+      ["Reject", "SkipDownstreamTasks"],
+      ["Approve", "SetXCom"],
+    ])(
+      "keeps an answer of %s read in time, though its %s is answered past the timeout",
+      async (chosen, slowRequest) => {
+        const decide = testDag.task("decide", approval({ subject: "Go?" }));
+        decide.before(testDag.task("publish", async () => {}));
+
+        const result = await driveSupervisor(
+          makeStartupDetails("decide", "test_dag", "r1", {
+            next_method: "execute_complete",
+            next_kwargs: { event: answer([chosen]) },
+            // Reachable through [core] default_task_execution_timeout.
+            execution_timeout: 0.1,
+            should_retry: true,
+          }),
+          (msgType) => (msgType === slowRequest ? { body: null, delayMs: 250 } : null),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+        expect(requestTypes(result)).toContain(slowRequest);
+      },
+    );
+
+    it("reads the arguments of its text before its timeout starts", async () => {
+      const build = async () => ({ version: "1.4" });
+      testDag.task(
+        "sign_off",
+        approval({
+          subject: ({ build }: { build: { version: string } }) => `Ship ${build.version}?`,
+        }),
+        { build: testDag.task(build) },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("sign_off", "test_dag", "r1", {
+          arg_bindings: [{ name: "build", kind: "xcom", task_id: "build" }],
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+        (msgType, body) =>
+          msgType === "GetXCom"
+            ? {
+                body: { type: "XComResult", key: body["key"], value: { version: "1.4" } },
+                delayMs: 250,
+              }
+            : msgType === "CreateHITLDetailPayload"
+              ? CREATED
+              : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "AwaitInputTask" });
+      expect(requestTypes(result).slice(0, 2)).toEqual(["GetXCom", "SetExecutionTimeout"]);
     });
 
     it("on Reject skips the tasks directly downstream and, as SkipMixin does, pushes no response", async () => {
@@ -1968,19 +2042,22 @@ describe("coordinator runtime integration", () => {
     });
 
     it.each([
-      ["retries", true, { type: "RetryTask", retry_reason: "Response timed out: no response" }],
-      ["fails", false, { type: "TaskState", state: "failed" }],
-    ])("%s when the timeout passes without defaults", async (_label, shouldRetry, outcome) => {
-      testDag.task("decide", approval({ subject: "Go?", responseTimeout: 60 }));
+      ["retries", true, "RetryTask"],
+      ["fails", false, "TaskState"],
+    ] as const)(
+      "%s when the timeout passes without defaults",
+      async (_label, shouldRetry, type) => {
+        testDag.task("decide", approval({ subject: "Go?", responseTimeout: 60 }));
 
-      const result = await resumedWith(
-        "decide",
-        { error: "no response", error_type: "timeout" },
-        { should_retry: shouldRetry },
-      );
+        const result = await resumedWith(
+          "decide",
+          { error: "no response", error_type: "timeout" },
+          { should_retry: shouldRetry },
+        );
 
-      expect(result.firstResponse!.body).toMatchObject(outcome);
-    });
+        expectFailureLogged(result, type, "Response timed out: no response");
+      },
+    );
 
     it("fails with Airflow's own reason when the resume error is not a timeout", async () => {
       testDag.task("decide", approval({ subject: "Go?" }));
@@ -1991,7 +2068,7 @@ describe("coordinator runtime integration", () => {
         { should_retry: true },
       );
 
-      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask", retry_reason: "boom" });
+      expectFailureLogged(result, "RetryTask", "boom");
     });
 
     it.each<[string, Record<string, unknown>]>([
@@ -2069,12 +2146,12 @@ describe("coordinator runtime integration", () => {
           should_retry: true,
         });
 
-        expect(result.firstResponse!.body).toMatchObject({
-          type: "RetryTask",
-          retry_reason:
-            `params_input ${JSON.stringify(received.split(","))} does not match params ` +
+        expectFailureLogged(
+          result,
+          "RetryTask",
+          `params_input ${JSON.stringify(received.split(","))} does not match params ` +
             '["region","retries"]',
-        });
+        );
         expect(result.runtimeRequests).toEqual([]);
       });
     });
@@ -2278,10 +2355,7 @@ describe("coordinator runtime integration", () => {
       );
 
       expect(seen.reason).toBeInstanceOf(TaskTimeoutError);
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "Task timed out after 0.05 seconds",
-      });
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.05 seconds");
       expect(result.runtimeRequests).toEqual([
         {
           type: "SetExecutionTimeout",
@@ -2320,6 +2394,80 @@ describe("coordinator runtime integration", () => {
       );
 
       expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+    });
+
+    it("fails a task that throws FailTaskError after the timeout, without asking its policy", async () => {
+      const policy = vi.fn(() => RetryDecision.retry({ reason: "must not run" }));
+      testDag.task(
+        "slow",
+        async () => {
+          const { signal } = getContext();
+          await new Promise((resolve) => signal.addEventListener("abort", resolve));
+          throw new FailTaskError("gave up");
+        },
+        undefined,
+        { retryPolicy: policy },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+      );
+
+      expectFailureLogged(result, "TaskState", "gave up");
+      expect(policy).not.toHaveBeenCalled();
+    });
+
+    it("logs what a handler throws after the timeout, and fails with the timeout", async () => {
+      testDag.task("slow", async () => {
+        const { signal } = getContext();
+        await new Promise((resolve) => signal.addEventListener("abort", resolve));
+        throw new Error("cleanup broke");
+      });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.05 seconds");
+      expect(
+        result.logRecords.find(
+          (r) => r["event"] === "[ts-sdk.runtime] Task failed after its execution timeout",
+        ),
+      ).toMatchObject({ task_id: "slow", error: "cleanup broke" });
+    });
+
+    it("skips nothing for a condition that decides after the timeout", async () => {
+      const whenTrue = testDag.task("when_true", async () => undefined);
+      const whenFalse = testDag.task("when_false", async () => undefined);
+      testDag
+        .if(
+          async () => {
+            const { signal } = getContext();
+            await new Promise((resolve) => signal.addEventListener("abort", resolve));
+            return true;
+          },
+          undefined,
+          { taskId: "decide" },
+        )
+        .whenTrue(whenTrue)
+        .whenFalse(whenFalse);
+
+      const result = await driveSupervisor(
+        makeStartupDetails("decide", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.05 seconds");
+      expect(requestsOf(result, "SkipDownstreamTasks")).toEqual([]);
       expect(requestsOf(result, "SetXCom")).toEqual([]);
     });
 
@@ -2368,10 +2516,11 @@ describe("coordinator runtime integration", () => {
       );
 
       expect(ran).toBe(false);
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "Task not run: its execution timeout is negative (-1 seconds)",
-      });
+      expectFailureLogged(
+        result,
+        "RetryTask",
+        "Task not run: its execution timeout is negative (-1 seconds)",
+      );
     });
 
     it("still enforces the timeout when the supervisor rejects SetExecutionTimeout", async () => {
@@ -2434,10 +2583,7 @@ describe("coordinator runtime integration", () => {
       );
 
       expect(Date.now() - started).toBeLessThan(5000);
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "Task timed out after 0.05 seconds",
-      });
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.05 seconds");
       // The handler is still waiting, but the process does not wait for it.
       expect(result.exitCodes).toEqual([0]);
     });
@@ -2471,15 +2617,17 @@ describe("coordinator runtime integration", () => {
         }),
       );
 
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "Task aborted by SIGTERM",
-      });
+      expectFailureLogged(result, "RetryTask", "Task aborted by SIGTERM");
     });
 
     it("times an operator too, stopping triggerDagRun's wait for the run", async () => {
       testDag.task(
-        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 60 }),
+        triggerDagRun({
+          dagId: "downstream",
+          waitForCompletion: true,
+          deferrable: false,
+          pokeInterval: 60,
+        }),
         undefined,
         { taskId: "trigger" },
       );
@@ -2497,14 +2645,412 @@ describe("coordinator runtime integration", () => {
               : null,
       );
 
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "Task timed out after 0.05 seconds",
-      });
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.05 seconds");
       expect(result.runtimeRequests[0]!.type).toBe("SetExecutionTimeout");
       expect(
         result.logRecords.find((r) => r["event"] === "[ts-sdk.runtime] Task timed out"),
       ).toMatchObject({ task_id: "trigger", stack: expect.any(String) as unknown });
+      // The wait's own abort is the timeout, so it is not logged as a second failure.
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Task failed after its execution timeout",
+        ),
+      ).toBe(false);
+    });
+
+    it.each([
+      ["a task that does not wait", {}, "SucceedTask"],
+      ["a deferrable task", { waitForCompletion: true, deferrable: true }, "DeferTask"],
+    ])(
+      "lets %s end as its trigger leaves it once the run exists, past the timeout",
+      async (_label, options, type) => {
+        testDag.task(triggerDagRun({ dagId: "downstream", ...options }), undefined, {
+          taskId: "trigger",
+        });
+
+        const result = await driveSupervisor(
+          makeStartupDetails("trigger", "test_dag", "r1", {
+            execution_timeout: 0.05,
+            should_retry: true,
+          }),
+          (msgType) =>
+            msgType === "TriggerDagRun"
+              ? { body: { type: "OKResponse", ok: true }, delayMs: 150 }
+              : null,
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type });
+        expect(requestsOf(result, "TriggerDagRun")).toHaveLength(1);
+      },
+    );
+
+    /** Keep the event loop busy for `ms`, as synchronous work does. */
+    function blockFor(ms: number): void {
+      const end = performance.now() + ms;
+      while (performance.now() < end) {
+        // Nothing yields, so no timer can fire meanwhile.
+      }
+    }
+
+    it.each([
+      ["returns", () => "late value"],
+      [
+        "throws",
+        () => {
+          throw new Error("late error");
+        },
+      ],
+    ])(
+      "times out a handler that blocks the event loop past its timeout and then %s",
+      async (_label, end) => {
+        const policy = vi.fn((error: unknown) =>
+          RetryDecision.retry({ reason: (error as Error).name }),
+        );
+        testDag.task(
+          "blocking",
+          async () => {
+            blockFor(400);
+            return end();
+          },
+          undefined,
+          { retryPolicy: policy },
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("blocking", "test_dag", "r1", {
+            execution_timeout: 0.1,
+            should_retry: true,
+          }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "RetryTask",
+          retry_reason: "TaskTimeoutError",
+        });
+        expect(requestsOf(result, "SetXCom")).toEqual([]);
+      },
+    );
+
+    it("skips nothing for a condition that blocks the event loop past its timeout", async () => {
+      const whenTrue = testDag.task("when_true", async () => undefined);
+      const whenFalse = testDag.task("when_false", async () => undefined);
+      testDag
+        .if(
+          async () => {
+            // After an await, so the decision runs on before the timer can fire.
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            blockFor(400);
+            return false;
+          },
+          undefined,
+          { taskId: "decide" },
+        )
+        .whenTrue(whenTrue)
+        .whenFalse(whenFalse);
+
+      const result = await driveSupervisor(
+        makeStartupDetails("decide", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.1 seconds");
+      expect(requestsOf(result, "SkipDownstreamTasks")).toEqual([]);
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+    });
+
+    it("sends no trigger once the task is past its timeout", async () => {
+      testDag.task(triggerDagRun({ dagId: "downstream", failWhenDagIsPaused: true }), undefined, {
+        taskId: "trigger",
+      });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+        (msgType) =>
+          msgType === "GetDag"
+            ? {
+                body: { type: "DagResult", dag_id: "downstream", is_paused: false },
+                delayMs: 150,
+              }
+            : null,
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.05 seconds");
+      expect(requestsOf(result, "TriggerDagRun")).toEqual([]);
+    });
+
+    it.each([
+      [
+        "skipped when the run already exists",
+        { skipWhenAlreadyExists: true },
+        { type: "ErrorResponse", error: "DAGRUN_ALREADY_EXISTS" },
+        { type: "TaskState", state: "skipped" },
+      ],
+      [
+        "failed when the run already exists",
+        {},
+        { type: "ErrorResponse", error: "DAGRUN_ALREADY_EXISTS" },
+        { type: "TaskState", state: "failed" },
+      ],
+      [
+        "with the error of the trigger request",
+        {},
+        { type: "ErrorResponse", error: "API_SERVER_ERROR", detail: { message: "no such Dag" } },
+        { type: "RetryTask" },
+      ],
+    ])(
+      "ends a task that waits %s, though the answer comes past the timeout",
+      async (_label, options, body, response) => {
+        testDag.task(
+          triggerDagRun({
+            dagId: "downstream",
+            waitForCompletion: true,
+            deferrable: false,
+            ...options,
+          }),
+          undefined,
+          { taskId: "trigger" },
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("trigger", "test_dag", "r1", {
+            execution_timeout: 0.1,
+            should_retry: true,
+          }),
+          (msgType) => (msgType === "TriggerDagRun" ? { body, delayMs: 250 } : null),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject(response);
+        expect(
+          result.logRecords.some((r) => r["event"] === "[ts-sdk.runtime] Task timed out"),
+        ).toBe(false);
+        expect(requestsOf(result, "GetDagRunState")).toEqual([]);
+      },
+    );
+
+    it("times out a task that waits before its first poll, when its run was created past the timeout", async () => {
+      testDag.task(
+        triggerDagRun({
+          dagId: "downstream",
+          waitForCompletion: true,
+          deferrable: false,
+          pokeInterval: 0,
+        }),
+        undefined,
+        { taskId: "trigger" },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+        (msgType) =>
+          msgType === "TriggerDagRun"
+            ? { body: { type: "OKResponse", ok: true }, delayMs: 250 }
+            : msgType === "GetDagRunState"
+              ? { body: { type: "DagRunStateResult", state: "success" } }
+              : null,
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.1 seconds");
+      expect(requestsOf(result, "SetXCom").map((b) => b["key"])).toContain("trigger_run_id");
+      expect(requestsOf(result, "GetDagRunState")).toEqual([]);
+    });
+
+    it("lets a condition that decided in time succeed, though its skip is sent past the timeout", async () => {
+      const whenTrue = testDag.task("when_true", async () => undefined);
+      const whenFalse = testDag.task("when_false", async () => undefined);
+      testDag
+        .if(async () => true, undefined, { taskId: "decide" })
+        .whenTrue(whenTrue)
+        .whenFalse(whenFalse);
+
+      const result = await driveSupervisor(
+        makeStartupDetails("decide", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+        (msgType) => (msgType === "SkipDownstreamTasks" ? { body: null, delayMs: 250 } : null),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SkipDownstreamTasks")).toHaveLength(1);
+    });
+
+    /** Wait 40 ms, emit Airflow's SIGTERM, then wait past a 0.1 s timeout before `end`. */
+    function stoppedThen<T>(end: () => T): () => Promise<T> {
+      return async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        process.emit("SIGTERM");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return end();
+      };
+    }
+
+    it("does not time out a task that ended in time while it pushes its result", async () => {
+      let signal: AbortSignal | undefined;
+      testDag.task("quick", async () => {
+        signal = getContext().signal;
+        return "fast";
+      });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("quick", "test_dag", "r1", { execution_timeout: 0.2 }),
+        (msgType) => (msgType === "SetXCom" ? { body: null, delayMs: 400 } : null),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(signal!.aborted).toBe(false);
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Exiting after the task timed out",
+        ),
+      ).toBe(false);
+      expect(result.exitCodes).toEqual([]);
+    });
+
+    it("does not time out a task that failed in time while its policy decides", async () => {
+      testDag.task(
+        "quick",
+        async () => {
+          throw new Error("failed fast");
+        },
+        undefined,
+        {
+          retryPolicy: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            return RetryDecision.retry({ reason: "slow policy" });
+          },
+        },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("quick", "test_dag", "r1", {
+          execution_timeout: 0.2,
+          should_retry: true,
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "slow policy",
+      });
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Exiting after the task timed out",
+        ),
+      ).toBe(false);
+      expect(result.exitCodes).toEqual([]);
+    });
+
+    it("does not log a stopped task's rethrown signal reason as a failure after its timeout", async () => {
+      testDag.task(
+        "stopped",
+        stoppedThen(() => {
+          throw getContext().signal.reason as Error;
+        }),
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("stopped", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.1 seconds");
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Task failed after its execution timeout",
+        ),
+      ).toBe(false);
+    });
+
+    it("fails a task stopped before its timeout that then throws FailTaskError, without asking its policy", async () => {
+      const policy = vi.fn(() => RetryDecision.retry({ reason: "must not run" }));
+      testDag.task(
+        "stopped",
+        stoppedThen(() => {
+          throw new FailTaskError("gave up");
+        }),
+        undefined,
+        { retryPolicy: policy },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("stopped", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+      );
+
+      expectFailureLogged(result, "TaskState", "gave up");
+      expect(policy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        "throws",
+        () => {
+          throw new Error("interrupted");
+        },
+      ],
+      ["returns", () => "done"],
+    ])(
+      "keeps the timeout of a task stopped before it that then %s after it",
+      async (_label, end) => {
+        const policy = vi.fn((error: unknown) =>
+          RetryDecision.retry({ reason: (error as Error).name }),
+        );
+        testDag.task("stopped", stoppedThen(end), undefined, { retryPolicy: policy });
+
+        const result = await driveSupervisor(
+          makeStartupDetails("stopped", "test_dag", "r1", {
+            execution_timeout: 0.1,
+            should_retry: true,
+          }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "RetryTask",
+          retry_reason: "TaskTimeoutError",
+        });
+        expect(policy).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("skips nothing for a condition stopped before its timeout that decides after it", async () => {
+      const whenTrue = testDag.task("when_true", async () => undefined);
+      const whenFalse = testDag.task("when_false", async () => undefined);
+      testDag
+        .if(
+          stoppedThen(() => true),
+          undefined,
+          { taskId: "decide" },
+        )
+        .whenTrue(whenTrue)
+        .whenFalse(whenFalse);
+
+      const result = await driveSupervisor(
+        makeStartupDetails("decide", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.1 seconds");
+      expect(requestsOf(result, "SkipDownstreamTasks")).toEqual([]);
+      // The guard rethrows the signal's reason, which is not a failure of its own.
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Task failed after its execution timeout",
+        ),
+      ).toBe(false);
     });
   });
 
@@ -2831,6 +3377,61 @@ describe("coordinator runtime integration", () => {
       });
     });
 
+    it("fails a gate whose until handler throws FailTaskError after the timeout", async () => {
+      const group = testDag.taskGroup("g");
+      group.task("leaf", async () => 1);
+      group.loop(
+        async () => {
+          const { signal } = getContext();
+          await new Promise((resolve) => signal.addEventListener("abort", resolve));
+          throw new FailTaskError("gave up");
+        },
+        {},
+        { maxIterations: 3 },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+      );
+
+      expectFailureLogged(result, "TaskState", "gave up");
+    });
+
+    it("reads a gate's arguments before its timeout starts", async () => {
+      const group = testDag.taskGroup("g");
+      const leaf = group.task("leaf", async () => 1);
+      group.loop(
+        async ({ value }: { value: number }) => value > 0,
+        { value: leaf },
+        {
+          maxIterations: 3,
+        },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+          arg_bindings: [{ name: "value", kind: "xcom", task_id: "g.leaf" }],
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+        (msgType, body) =>
+          msgType === "GetXCom"
+            ? { body: { type: "XComResult", key: body["key"], value: 1 }, delayMs: 250 }
+            : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        loop_decision: { stop: true },
+      });
+      expect(result.runtimeRequests.map((r) => r.type)).toEqual(["GetXCom", "SetExecutionTimeout"]);
+    });
+
     it("retries a gate whose until handler throws, as any task", async () => {
       const group = testDag.taskGroup("g");
       group.task("leaf", async () => 1);
@@ -2849,10 +3450,7 @@ describe("coordinator runtime integration", () => {
         }),
       );
 
-      expect(result.firstResponse!.body).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "cannot decide",
-      });
+      expectFailureLogged(result, "RetryTask", "cannot decide");
     });
 
     it("logs what a throwing until handler was called with, in the one failure record", async () => {
@@ -3184,6 +3782,446 @@ describe("coordinator runtime integration", () => {
       await driveSupervisor(makeStartupDetails("plain"));
 
       expect(String(error)).toMatch(/task "plain" of Dag "test_dag", which is not in a loop/);
+    });
+  });
+
+  describe("retry policies", () => {
+    class RateLimitError extends Error {}
+    class AuthError extends Error {}
+    class BusyError extends Error {}
+
+    const dagPolicy = RetryPolicy.chain(
+      RetryPolicy.rules(
+        RetryRule.on(AuthError, RetryDecision.fail("bad credentials")),
+        RetryRule.on(RateLimitError, RetryDecision.retry({ delay: 4, reason: "rate limited" })),
+      ),
+    );
+
+    /** A Dag whose tasks use `retryPolicy` unless they set their own. */
+    function declareDag(retryPolicy: RetryPolicy = dagPolicy): void {
+      testDag = new Dag("test_dag", { retryPolicy });
+      bundle = new Bundle(testDag, otherDag);
+    }
+
+    const retryable = { should_retry: true, max_tries: 3 };
+
+    it("retries with the delay and the reason of the Dag's policy", async () => {
+      declareDag();
+      testDag.task("call", async () => {
+        throw new RateLimitError("429 slow down");
+      });
+
+      const result = await driveSupervisor(makeStartupDetails("call", "test_dag", "r1", retryable));
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_delay_seconds: 4,
+        retry_reason: "RetryRules: rate limited",
+      });
+      expect(result.logRecords).toContainEqual(
+        expect.objectContaining({
+          event: "[ts-sdk.runtime] Retry policy decision",
+          action: "retry",
+          reason: "RetryRules: rate limited",
+        }),
+      );
+    });
+
+    it("fails at once, with the reason, though the task has retries left", async () => {
+      declareDag();
+      testDag.task("call", async () => {
+        throw new AuthError("bad key");
+      });
+
+      const result = await driveSupervisor(makeStartupDetails("call", "test_dag", "r1", retryable));
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "TaskState",
+        state: "failed",
+        retry_reason: "RetryRules: bad credentials",
+      });
+    });
+
+    it("uses what the task sets in place of the Dag's policy", async () => {
+      declareDag();
+      testDag.task(
+        "call",
+        async () => {
+          throw new RateLimitError("429");
+        },
+        undefined,
+        { retryPolicy: RetryPolicy.rules(RetryRule.otherwise(RetryDecision.fail("own rule"))) },
+      );
+
+      const result = await driveSupervisor(makeStartupDetails("call", "test_dag", "r1", retryable));
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "TaskState",
+        state: "failed",
+        retry_reason: "own rule",
+      });
+    });
+
+    it("applies only the task's retries to a task that opted out with none", async () => {
+      declareDag();
+      testDag.task(
+        "call",
+        async () => {
+          throw new AuthError("bad key");
+        },
+        undefined,
+        { retryPolicy: RetryPolicy.none() },
+      );
+
+      const result = await driveSupervisor(makeStartupDetails("call", "test_dag", "r1", retryable));
+
+      expectFailureLogged(result, "RetryTask", "bad key");
+      expect(
+        result.logRecords.some((r) => String(r["event"]).includes("Retry policy decision")),
+      ).toBe(false);
+    });
+
+    it("fails a FailTaskError without asking the policy", async () => {
+      const policy = vi.fn(() => RetryDecision.retry({ reason: "must not run" }));
+      declareDag(policy);
+      testDag.task("call", async () => {
+        throw new FailTaskError("REGION is not set");
+      });
+
+      const result = await driveSupervisor(makeStartupDetails("call", "test_dag", "r1", retryable));
+
+      expectFailureLogged(result, "TaskState", "REGION is not set");
+      expect(policy).not.toHaveBeenCalled();
+    });
+
+    it("falls back to the task's retries when the policy throws", async () => {
+      declareDag(() => {
+        throw new Error("bug in the policy");
+      });
+      testDag.task("call", async () => {
+        throw new Error("boom");
+      });
+
+      const result = await driveSupervisor(makeStartupDetails("call", "test_dag", "r1", retryable));
+
+      expectFailureLogged(result, "RetryTask", "boom");
+    });
+
+    it("consults the policy for a task whose arguments cannot be bound", async () => {
+      const seen: unknown[] = [];
+      declareDag((error) => {
+        seen.push(error);
+        return RetryDecision.retry({ reason: "upstream was empty" });
+      });
+      testDag.task("call", async () => "should not run");
+
+      const result = await driveSupervisor(
+        makeStartupDetails("call", "test_dag", "r1", {
+          ...retryable,
+          arg_bindings: [{ name: "totals", kind: "xcom", task_id: "make_totals" }],
+        }),
+        (msgType) =>
+          msgType === "GetXCom"
+            ? { body: { type: "ErrorResponse", error: "XCOM_NOT_FOUND" } }
+            : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "upstream was empty",
+      });
+      expect(seen[0]).toBeInstanceOf(Error);
+    });
+
+    it("consults the policy for a failure an operator reports as a message", async () => {
+      const seen: unknown[] = [];
+      declareDag((error) => {
+        seen.push(error);
+        return RetryDecision.fail("operator failed");
+      });
+      testDag.task(triggerDagRun({ dagId: "downstream", failWhenDagIsPaused: true }), undefined, {
+        taskId: "trigger",
+      });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", retryable),
+        (msgType) =>
+          msgType === "GetDag"
+            ? { body: { type: "DagResult", dag_id: "downstream", is_paused: true } }
+            : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "TaskState",
+        state: "failed",
+        retry_reason: "operator failed",
+      });
+      expect(seen[0]).toBeInstanceOf(Error);
+      expect((seen[0] as Error).message).toBe("Dag downstream is paused");
+    });
+
+    describe("of a loop's gate", () => {
+      const loop = {
+        node_id: "g",
+        index: 1,
+        max_iterations: 3,
+        terminal_task_id: "g.leaf",
+        terminal_is_mapped: false,
+        region_id: "0192f0c0-0000-7000-8000-000000000001",
+        trajectory: 0,
+      };
+
+      it("is asked with what the until handler threw, as for any task", async () => {
+        declareDag(RetryPolicy.rules(RetryRule.on(BusyError, RetryDecision.fail("gate policy"))));
+        const group = testDag.taskGroup("g");
+        group.task("leaf", async () => 1);
+        group.loop(
+          async () => {
+            throw new BusyError("cannot decide");
+          },
+          {},
+          { maxIterations: 3 },
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("g.__loop_gate", "test_dag", "r1", { ...retryable, loop }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "TaskState",
+          retry_reason: "gate policy",
+        });
+      });
+
+      it("gets a string the until handler threw as it was thrown", async () => {
+        const seen: unknown[] = [];
+        declareDag((error) => {
+          seen.push(error);
+          return RetryDecision.fail("gate policy");
+        });
+        const group = testDag.taskGroup("g");
+        group.task("leaf", async () => 1);
+        group.loop(() => Promise.reject("cannot decide"), {}, { maxIterations: 3 });
+
+        await driveSupervisor(
+          makeStartupDetails("g.__loop_gate", "test_dag", "r1", { ...retryable, loop }),
+        );
+
+        expect(seen).toEqual(["cannot decide"]);
+      });
+
+      it("asks the policy once when the execution timeout fires while the handler is failing", async () => {
+        const policy = vi.fn(() => RetryDecision.retry({ delay: 1, reason: "timed out" }));
+        declareDag(policy);
+        const group = testDag.taskGroup("g");
+        group.task("leaf", async () => 1);
+        group.loop(
+          () =>
+            new Promise<never>((_, reject) => {
+              const { signal } = getContext();
+              signal.addEventListener("abort", () => reject(new BusyError("aborted")));
+            }),
+          {},
+          { maxIterations: 3 },
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+            ...retryable,
+            loop,
+            execution_timeout: 0.05,
+          }),
+        );
+
+        expect(policy).toHaveBeenCalledOnce();
+        expect(policy.mock.calls[0]).toEqual([expect.any(TaskTimeoutError), expect.anything()]);
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "RetryTask",
+          retry_reason: "timed out",
+        });
+        expect(
+          result.logRecords.filter((r) => r["event"] === "[ts-sdk.runtime] Retry policy decision"),
+        ).toHaveLength(1);
+      });
+
+      it("is not asked for a failure that a retry cannot fix", async () => {
+        const policy = vi.fn(() => RetryDecision.retry({ reason: "must not run" }));
+        declareDag(policy);
+        const group = testDag.taskGroup("g");
+        group.task("leaf", async () => 1);
+        group.loop(async () => untyped<LoopDecision>(1), {}, { maxIterations: 3 });
+
+        const result = await driveSupervisor(
+          makeStartupDetails("g.__loop_gate", "test_dag", "r1", { ...retryable, loop }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+        expect(result.firstResponse!.body).not.toHaveProperty("retry_reason");
+        expect(policy).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("that reschedules", () => {
+      const busy = RetryPolicy.rules(
+        RetryRule.on(
+          BusyError,
+          RetryDecision.reschedule({ delay: 3, maxReschedules: 2, reason: "still busy" }),
+        ),
+      );
+
+      function declareBusyTask(retryPolicy: RetryPolicy = busy, retries?: number): void {
+        testDag.task(
+          "busy",
+          async () => {
+            throw new BusyError("no capacity");
+          },
+          undefined,
+          { retryPolicy, ...(retries !== undefined && { retries }) },
+        );
+      }
+
+      it("asks Airflow to run the task again after the delay, without using a retry", async () => {
+        declareBusyTask(busy, 1);
+        const before = Date.now();
+
+        const result = await driveSupervisor(
+          makeStartupDetails("busy", "test_dag", "r1", { ...retryable, task_reschedule_count: 1 }),
+        );
+
+        const body = result.firstResponse!.body as Record<string, string>;
+        expect(body).toMatchObject({ type: "RescheduleTask", state: "up_for_reschedule" });
+        expect(body).not.toHaveProperty("retry_reason");
+        expect(Date.parse(body["reschedule_date"]!) - before).toBeGreaterThanOrEqual(3000);
+        expect(Date.parse(body["reschedule_date"]!) - before).toBeLessThan(10_000);
+        expect(requestsOf(result, "SetXCom")).toEqual([]);
+      });
+
+      it("falls back to the retry logic, with the bound as the reason, once it is reached", async () => {
+        declareBusyTask(busy, 1);
+
+        const result = await driveSupervisor(
+          makeStartupDetails("busy", "test_dag", "r1", { ...retryable, task_reschedule_count: 2 }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "RetryTask",
+          retry_reason: "Reschedule limit reached (max_reschedules=2): still busy",
+        });
+      });
+
+      it("asks the supervisor when the first reschedule started, for a timeout", async () => {
+        declareBusyTask(
+          RetryPolicy.rules(
+            RetryRule.on(BusyError, RetryDecision.reschedule({ rescheduleTimeout: 3600 })),
+          ),
+          1,
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("busy", "test_dag", "r1", {
+            should_retry: false,
+            max_tries: 1,
+            task_reschedule_count: 4,
+          }),
+          (msgType) =>
+            msgType === "GetTaskRescheduleStartDate"
+              ? {
+                  body: {
+                    type: "TaskRescheduleStartDate",
+                    start_date: new Date(Date.now() - 2 * 3600_000).toISOString(),
+                  },
+                }
+              : null,
+        );
+
+        expect(requestsOf(result, "GetTaskRescheduleStartDate")).toEqual([
+          { type: "GetTaskRescheduleStartDate", ti_id: "ti-1", try_number: 1 },
+        ]);
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "TaskState",
+          state: "failed",
+          retry_reason:
+            "Reschedule limit reached (reschedule_timeout=1:00:00): Matched rule for BusyError",
+        });
+      });
+
+      it("keeps the retry logic, with no reason, when that request fails", async () => {
+        declareBusyTask(
+          RetryPolicy.rules(
+            RetryRule.on(BusyError, RetryDecision.reschedule({ rescheduleTimeout: 3600 })),
+          ),
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("busy", "test_dag", "r1", { ...retryable, task_reschedule_count: 1 }),
+          (msgType) =>
+            msgType === "GetTaskRescheduleStartDate"
+              ? { body: { type: "ErrorResponse", error: "API_SERVER_ERROR" } }
+              : null,
+        );
+
+        expectFailureLogged(result, "RetryTask", "no capacity");
+      });
+    });
+
+    it("still evaluates the policy after the task timed out", async () => {
+      const seen: unknown[] = [];
+      declareDag((error) => {
+        seen.push(error);
+        return RetryDecision.retry({ delay: 1, reason: "timed out" });
+      });
+      testDag.task("slow", () => {
+        return new Promise<never>((_, reject) => {
+          const { signal } = getContext();
+          signal.addEventListener("abort", () => reject(signal.reason as Error));
+        });
+      });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { ...retryable, execution_timeout: 0.05 }),
+      );
+
+      expect(seen[0]).toBeInstanceOf(TaskTimeoutError);
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_delay_seconds: 1,
+        retry_reason: "timed out",
+      });
+    });
+
+    it("is asked about the error of a task Airflow stopped, as Python's is", async () => {
+      const policy = vi.fn((error: unknown) =>
+        RetryDecision.fail(`stopped: ${(error as Error).message}`),
+      );
+      declareDag(policy);
+      testDag.task("stopped", async () => {
+        process.emit("SIGTERM");
+        throw new Error("interrupted");
+      });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("stopped", "test_dag", "r1", retryable),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "TaskState",
+        state: "failed",
+        retry_reason: "stopped: interrupted",
+      });
+      expect(policy).toHaveBeenCalledOnce();
+    });
+
+    it("leaves a stub TaskHandler to the task's retries, since it can have no policy", async () => {
+      declareDag();
+      bundle.register(
+        new TaskHandler("py_dag", "work", async () => {
+          throw new RateLimitError("429");
+        }),
+      );
+
+      const result = await driveSupervisor(makeStartupDetails("work", "py_dag", "r1", retryable));
+
+      expectFailureLogged(result, "RetryTask", "429");
     });
   });
 });

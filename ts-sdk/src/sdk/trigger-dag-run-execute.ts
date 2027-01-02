@@ -21,8 +21,9 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { isPlainRecord } from "./dag.js";
-import type { OperatorContext, OperatorOutcome } from "./operator.js";
+import type { OperatorContext, OperatorResult } from "./operator.js";
 import type { TriggerDagRunTask } from "./trigger-dag-run.js";
+import { getTaskTiming } from "./task.js";
 
 const DAG_STATE_TRIGGER = "airflow.providers.standard.triggers.external_task.DagStateTrigger";
 /** `TriggerDagRunLink().xcom_key`: the XCom the "Triggered DAG" extra link reads. */
@@ -32,7 +33,7 @@ const RUN_ID_XCOM_KEY = "trigger_run_id";
 export async function executeTriggerDagRun(
   trigger: TriggerDagRunTask,
   op: OperatorContext,
-): Promise<OperatorOutcome> {
+): Promise<OperatorResult> {
   const { client, logs } = op;
   const logicalDate = utcNowIsoformat();
   const runId = trigger.runId ?? `manual__${logicalDate}`;
@@ -41,6 +42,13 @@ export async function executeTriggerDagRun(
     return op.fail(`Dag ${trigger.dagId} is paused`);
   }
 
+  // A task past its timeout, or stopped, fails anyway: triggering now would leave a run behind that
+  // its retry triggers again. From the request on, the task ends as the trigger leaves it, as in the
+  // Go and Java SDKs and as in Python, whose timer has stopped by then. Only the wait for the run
+  // below is timed again.
+  const timing = op.runInScope(getTaskTiming);
+  op.ctx.signal.throwIfAborted();
+  timing?.stopTiming();
   logs.info("Triggering Dag Run.", { trigger_dag_id: trigger.dagId });
   const [, triggered] = await Promise.all([
     client.setXCom({ key: LINK_XCOM_KEY, value: dagRunUrl(trigger.dagId, runId) }),
@@ -94,6 +102,7 @@ export async function executeTriggerDagRun(
     });
   }
 
+  timing?.resumeTiming();
   while (true) {
     logs.info("Waiting for dag run to complete execution in allowed state.", {
       dag_id: trigger.dagId,
@@ -119,7 +128,7 @@ export async function resumeTriggerDagRun(
   trigger: TriggerDagRunTask,
   op: OperatorContext,
   event: unknown,
-): Promise<OperatorOutcome> {
+): Promise<OperatorResult> {
   const eventData = decodeEvent(event);
   const runIds = eventData?.["run_ids"];
   if (eventData === undefined || !Array.isArray(runIds)) {

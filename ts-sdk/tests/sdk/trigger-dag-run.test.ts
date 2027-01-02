@@ -22,6 +22,11 @@ import { serializeDag } from "../../src/coordinator/serde.js";
 import { Bundle, finalizeBundleDags, getBundleTask } from "../../src/sdk/bundle.js";
 import { Dag, getDagOrderEdges, getDagTaskRecords, type TaskRecord } from "../../src/sdk/dag.js";
 import { triggerDagRun, type TriggerDagRunSpec } from "../../src/sdk/trigger-dag-run.js";
+import type { CoordinatorClient } from "../../src/coordinator/client.js";
+import type { LogChannel } from "../../src/coordinator/log-channel.js";
+import type { OperatorContext } from "../../src/sdk/operator.js";
+import { TaskTimeoutError, type TaskContext } from "../../src/sdk/task.js";
+import { fakeOf, untyped } from "../helpers/casts.js";
 
 type Json = Record<string, unknown>;
 
@@ -349,5 +354,22 @@ describe("triggerDagRun", () => {
         'AIRFLOW__OPERATORS__DEFAULT_DEFERRABLE is "yes", which is not a boolean; use true or false',
       );
     });
+  });
+});
+
+describe("triggerDagRun at run time", () => {
+  it("triggers no run once the task's signal has fired, such as at its timeout", async () => {
+    const triggerDagRunRequest = vi.fn();
+    const op = untyped<OperatorContext>({
+      client: fakeOf<CoordinatorClient>({ triggerDagRun: triggerDagRunRequest, setXCom: vi.fn() }),
+      logs: fakeOf<LogChannel>({ info: vi.fn() }),
+      ctx: fakeOf<TaskContext>({ signal: AbortSignal.abort(new TaskTimeoutError(0.05)) }),
+      runInScope: <T>(fn: () => T): T => fn(),
+    });
+
+    await expect(triggerDagRun({ dagId: "downstream" }).execute(op)).rejects.toBeInstanceOf(
+      TaskTimeoutError,
+    );
+    expect(triggerDagRunRequest).not.toHaveBeenCalled();
   });
 });
