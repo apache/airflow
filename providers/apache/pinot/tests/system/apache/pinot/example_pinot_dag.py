@@ -48,10 +48,10 @@ with DAG(
     # [START howto_operator_pinot_dbapi_example]
     @task
     def pinot_dbi_api():
-        PinotDbApiHook(
-            task_id="run_example_pinot_script",
-            pinot="ls /;",
-            pinot_options="-x local",
+        hook = PinotDbApiHook(pinot_broker_conn_id="pinot_broker_default")
+        return hook.get_records(
+            "SELECT playerName, runs FROM baseballStats WHERE yearID = %(year)s LIMIT 10",
+            parameters={"year": 2000},
         )
 
     # [END howto_operator_pinot_dbapi_example]

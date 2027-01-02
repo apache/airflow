@@ -335,7 +335,10 @@ class PinotDbApiHook(DbApiHook):
         :param parameters: The parameters to render the SQL query with.
         """
         with self.get_conn() as cur:
-            cur.execute(sql)
+            if parameters:
+                cur.execute(sql, parameters)
+            else:
+                cur.execute(sql)
             send_sql_hook_lineage(context=self, sql=sql, sql_parameters=parameters, cur=cur)
             return cur.fetchall()
 
@@ -348,7 +351,10 @@ class PinotDbApiHook(DbApiHook):
         :param parameters: The parameters to render the SQL query with.
         """
         with self.get_conn() as cur:
-            cur.execute(sql)
+            if parameters:
+                cur.execute(sql, parameters)
+            else:
+                cur.execute(sql)
             send_sql_hook_lineage(context=self, sql=sql, sql_parameters=parameters, cur=cur)
             return cur.fetchone()
 
