@@ -3,6 +3,11 @@
 
 # Task SDK — Agent Instructions
 
+## Worker communication
+
+- Users author Dags with the Task SDK (`airflow.sdk`).
+- Workers execute tasks via Task SDK and communicate with the API server through the Execution API — **never access the metadata DB directly**. Each task receives a short-lived JWT token scoped to its task instance ID.
+
 ## Metrics
 
 Do not add a counter or a timer that is emitted from the task process. The process exits when the

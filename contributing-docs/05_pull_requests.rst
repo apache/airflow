@@ -366,6 +366,15 @@ Most of our coding style rules are enforced programmatically by ruff and mypy, w
 with static checks and on every Pull Request (PR), but there are some rules that are not yet automated and
 are more Airflow specific or semantic than style.
 
+* ``time.monotonic()`` for durations, not ``time.time()``.
+* Imports at top of file. Valid exceptions: circular imports, lazy loading for worker isolation,
+  ``TYPE_CHECKING`` blocks.
+* Guard heavy type-only imports (e.g., ``kubernetes.client``) with ``TYPE_CHECKING`` in multi-process code
+  paths.
+* Name functions and methods with action verbs: ``get_``, ``extract_``, ``find_``, ``compute_``, ``build_``,
+  etc. Avoid noun-only names like ``_serialize_keys`` or ``_base_names`` — they read as attributes, not
+  callables. Predicates (``is_``, ``has_``) are the one exception.
+
 Don't Use Asserts Outside Tests
 ...............................
 
@@ -583,6 +592,11 @@ Our community has decided to stop adding new ``raise AirflowException`` and to a
 3. For provider-specific implementations, exceptions should be defined within ``providers/<provider>/src/airflow/providers/<provider>/exceptions.py``.
 
 The use of points 2 and 3 should only be considered when point 1 is inappropriate, which should be a rare occurrence.
+
+The only acceptable way an ``AirflowException`` line may move is relocating an already-existing one verbatim
+during a refactor (e.g. moving code between files) — that is not a new usage. When you touch code that already
+raises ``AirflowException``, prefer narrowing it to a more specific exception rather than leaving or
+duplicating it.
 
 In other words instead of doing:
 

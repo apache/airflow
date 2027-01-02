@@ -34,6 +34,30 @@ Follow these guidelines when writing unit tests:
 * For tests, use standard Python "asserts" and ``pytest`` decorators/context managers for testing rather than ``unittest`` ones. See `pytest docs <http://doc.pytest.org/en/latest/assert.html>`__ for details.
 * Use the ``pytest.mark.parametrize`` marker for tests that have variations in parameters. See `pytest docs <https://docs.pytest.org/en/latest/how-to/parametrize.html>`__ for details.
 * Use ``pytest.warns`` to capture warnings instead of the ``recwarn`` fixture. We aim for zero warnings in our tests; therefore, we run pytest with ``--disable-warnings`` and utilize a custom warning capture system.
+* Target exactly 100% coverage of what the PR changes — no more, no less. Every changed or added behaviour
+  must have a test; every test must fail without the PR's change. Do not add tests for pre-existing logic that
+  was already present before the PR, and do not test standard-library or third-party functions. The exception
+  is deliberate behaviour or integration tests, which may cross those boundaries by design.
+* Use ``spec``/``autospec`` when mocking.
+* Prefer ``@mock.patch`` decorators over ``with mock.patch(...)`` context managers for patching. Use
+  ``conf_vars`` (from ``tests_common.test_utils.config``) for Airflow config overrides — as a decorator when
+  the value is fixed, as a context manager when it varies via ``@pytest.mark.parametrize`` or is only known at
+  run time. In ``async def`` tests always use it as a context manager inside the body: as a decorator it hides
+  the coroutine from pytest-asyncio and the test fails.
+* Use ``time_machine`` for time-dependent tests. Do not use ``datetime.now()``
+* Do not make a test race the code under test: no ``threading.Timer`` that releases it and no tight
+  elapsed-time bound such as ``time.monotonic() - start < 1``. Both flake on loaded CI runners. Synchronise
+  with ``threading.Event`` or ``threading.Barrier`` and assert order instead, e.g. that an event is still
+  unset when the call returns. A watchdog timer that only stops a hung test, or a coarse bound far from the
+  expected time, is fine. To fake time, patch the module's own reference
+  (``mock.patch("pkg.module.time", autospec=True)``); ``mock.patch("pkg.module.time.monotonic")`` patches the
+  global ``time`` module, same as ``mock.patch("time.monotonic")``, so boto, moto and other libraries see the
+  fake clock too.
+* Test fixtures: ``devel-common/src/tests_common/pytest_plugin.py``.
+* Test location mirrors source: ``airflow/cli/cli_parser.py`` → ``tests/cli/test_cli_parser.py``.
+* Do not assert on raw log text (``caplog.text`` for example), these are legacy string matching APIs planned
+  for removal. Structured assertions via ``caplog`` (which resolves to ``cap_structlog`` under structlog) are
+  fine and preferred: ``"event name" in caplog`` or ``{"event": ..., "field": ...} in caplog``.
 
 Handling warnings
 .................
@@ -222,11 +246,8 @@ rerun in Breeze as needed (``-n auto`` will parallelize tests using the ``pytest
    type: agents-md-commands
    order: 10
    lines:
-     - "- **Run a single test:** `uv run --project <PROJECT> pytest path/to/test.py::TestClass::test_method -xvs`"
-     - "- **Run a test file:** `uv run --project <PROJECT> pytest path/to/test.py -xvs`"
-     - "- **Run all tests in package:** `uv run --project <PROJECT> pytest path/to/package -xvs`"
-     - "- **If uv tests fail with missing system dependencies, run the tests with breeze**: `breeze run pytest <tests> -xvs`"
-     - "- **Run a Python script:** `uv run --project <PROJECT> python dev/my_script.py`"
+     - "- Test a node ID, file or directory with `uv run --project <project> pytest <tests> -xvs`. If system dependencies are missing, retry with `breeze run pytest <tests> -xvs`."
+     - "- Run a script with `uv run --project <project> python dev/my_script.py` or the CLI with `breeze run airflow dags list`."
 .. AGENT-SKILL-END
 
 Airflow DB tests
@@ -293,16 +314,7 @@ As explained before, you cannot run DB tests in parallel using the ``pytest-xdis
    type: agents-md-commands
    order: 20
    lines:
-     - "- **Run core or provider tests suite in parallel:** `breeze testing <test_group> --run-in-parallel` (test groups: `core-tests`, `providers-tests`)"
-     - "- **Run core or provider db tests suite in parallel:** `breeze testing <test_group> --run-db-tests-only --run-in-parallel` (test groups: `core-tests`, `providers-tests`)"
-     - "- **Run core or provider non-db tests suite in parallel:** `breeze testing <test_group> --skip-db-tests --use-xdist` (test groups: `core-tests`, `providers-tests`)"
-     - "- **Run single provider complete test suite:** `breeze testing providers-tests --test-type \"Providers[PROVIDERS_LIST]\"` (e.g., `Providers[google]` or `Providers[amazon]` or \"Providers[amazon,google]\")"
-     - "- **Run Helm tests in parallel with xdist** `breeze testing helm-tests --use-xdist`"
-     - "- **Run Helm tests with specific K8s version:** `breeze testing helm-tests --use-xdist --kubernetes-version <version>` (bare version, e.g. `1.35.8`, unlike the `v`-prefixed `breeze k8s` versions; allowed versions in `breeze testing helm-tests --help`)"
-     - "- **Run specific Helm test type:** `breeze testing helm-tests --use-xdist --test-type <type>` (types: `airflow_aux`, `airflow_core`, `apiserver`, `dagprocessor`, `other`, `redis`, `security`, `statsd`, `webserver`)"
-     - "- **Run other suites of tests** `breeze testing <test_group>` (test groups: `airflow-ctl-tests`, `docker-compose-tests`, `task-sdk-tests`)"
-     - "- **Run scripts tests:** `uv run --project scripts pytest scripts/tests/ -xvs`"
-     - "- **Run Airflow CLI:** `breeze run airflow dags list`"
+     - "- See [Breeze test commands](dev/breeze/doc/05_test_commands.rst) for full suites and [database tests](contributing-docs/testing/unit_tests.rst#airflow-db-tests) for backend selection."
 .. AGENT-SKILL-END
 
 Examples of marking test as DB test
@@ -1172,13 +1184,6 @@ directly to the container.
    changes you make locally in both tests and provider sources are immediately reflected inside the
    breeze container, and you can re-run the tests inside the ``breeze`` container without restarting it
    (which makes it faster to iterate).
-
-.. AGENT-SKILL-START
-   type: agents-md-commands
-   order: 25
-   lines:
-     - "- **Run provider tests against a released Airflow version:** `breeze shell --use-airflow-version <VERSION> --mount-sources providers-and-tests`, then `pytest providers/<provider>/tests/...` inside the shell"
-.. AGENT-SKILL-END
 
 .. note::
 
