@@ -128,6 +128,41 @@ def test_parse_bundle_config(value, expected):
         assert names == expected
 
 
+def _bundle_config_for(*paths):
+    return [
+        {
+            "name": f"bundle-{index}",
+            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+            "kwargs": {"path": str(path)},
+        }
+        for index, path in enumerate(paths)
+    ]
+
+
+def _shared_source_warnings(bundle_config, caplog):
+    with conf_vars(
+        {
+            ("core", "load_examples"): "False",
+            ("dag_processor", "dag_bundle_config_list"): json.dumps(bundle_config),
+        }
+    ):
+        with caplog.at_level("WARNING"):
+            DagBundlesManager()
+    return [
+        record
+        for record in caplog.records
+        if record.levelname == "WARNING" and "read the same source" in record.message
+    ]
+
+
+def test_manager_warns_about_bundles_sharing_a_source(tmp_path, caplog):
+    assert _shared_source_warnings(_bundle_config_for(tmp_path, tmp_path), caplog)
+
+
+def test_manager_does_not_warn_about_bundles_with_different_sources(tmp_path, caplog):
+    assert not _shared_source_warnings(_bundle_config_for(tmp_path / "a", tmp_path / "b"), caplog)
+
+
 class BasicBundle(BaseDagBundle):
     def refresh(self):
         pass
