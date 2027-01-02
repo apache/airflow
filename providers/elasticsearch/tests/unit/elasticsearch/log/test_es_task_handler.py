@@ -987,6 +987,31 @@ class TestElasticsearchRemoteLogIO:
     def test_read_returns_no_logs_when_ti_is_none(self):
         assert self.elasticsearch_io.read("executor_callbacks/dag/run/cb", None) == ([], [])
 
+    @patch.object(elasticsearch.Elasticsearch, "bulk", autospec=True)
+    def test_write_to_es_continues_after_rejected_line(self, mock_bulk, caplog):
+        self.elasticsearch_io.client = elasticsearch.Elasticsearch("http://localhost:9200")
+        # More than one 500-document bulk request, with a rejection in the first.
+        log_lines = [{"message": "bad"}, *[{"message": str(i)} for i in range(500)]]
+        indexed = []
+
+        def bulk(client, *, operations, **kwargs):
+            items = []
+            # Each index action is followed by its JSON document.
+            for document in operations[1::2]:
+                line = json.loads(document)
+                if line["message"] == "bad":
+                    items.append({"index": {"status": 400, "error": {"type": "mapper_parsing_exception"}}})
+                else:
+                    indexed.append(line)
+                    items.append({"index": {"status": 201}})
+            return SimpleNamespace(body={"items": items})
+
+        mock_bulk.side_effect = bulk
+
+        assert self.elasticsearch_io._write_to_es(log_lines) is False
+        assert indexed == log_lines[1:]
+        assert "mapper_parsing_exception" in caplog.text
+
 
 class TestFormatErrorDetail:
     def test_returns_none_for_empty(self):

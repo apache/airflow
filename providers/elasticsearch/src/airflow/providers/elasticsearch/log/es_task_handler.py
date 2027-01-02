@@ -865,13 +865,15 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         # Prepare the bulk request for Elasticsearch
         bulk_actions = [{"_index": self.target_index, "_source": log} for log in log_lines]
         try:
-            _ = helpers.bulk(self.client, bulk_actions)
+            _, errors = helpers.bulk(self.client, bulk_actions, raise_on_error=False)
+            if errors:
+                # helpers.bulk returns a count only when stats_only=True.
+                errors = cast("list[dict[str, Any]]", errors)
+                self.log.error("Bulk upload failed for %d log(s)", len(errors))
+                for error in errors:
+                    self.log.error("Elasticsearch bulk index error: %s", error)
+                return False
             return True
-        except helpers.BulkIndexError as bie:
-            self.log.exception("Bulk upload failed for %d log(s)", len(bie.errors))
-            for error in bie.errors:
-                self.log.exception(error)
-            return False
         except Exception as e:
             self.log.exception("Unable to insert logs into Elasticsearch. Reason: %s", str(e))
             return False
