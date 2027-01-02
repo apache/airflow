@@ -59,12 +59,14 @@ def import_(args, api_client=NEW_API_CLIENT) -> list[str]:
     action_on_existence = BulkActionOnExistence(args.action_on_existing_key)
     vars_to_update = []
     for k, v in var_json.items():
-        value, description = v, None
+        value, optional_fields = v, {}
         if isinstance(v, dict) and "value" in v:
-            value, description = v["value"], v.get("description")
+            # Passed only when the file sets it, so an overwrite keeps the stored description otherwise.
+            value = v["value"]
+            optional_fields = {"description": v["description"]} if "description" in v else {}
 
         try:
-            vars_to_update.append(VariableBody(key=k, value=value, description=description))
+            vars_to_update.append(VariableBody(key=k, value=value, **optional_fields))
         except ValidationError as e:
             _, invalid = split_validation_errors(VariableBody, e, str)
             Console().print(
