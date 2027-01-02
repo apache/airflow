@@ -16,12 +16,25 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-This is an example dag for using a Kubernetes Executor Configuration.
+Example Dag: change the pod of a single task with ``pod_override`` on the KubernetesExecutor.
+
+The KubernetesExecutor runs every task in its own pod, built from the ``pod_template_file``. A task can
+change its own pod by passing a ``V1Pod`` as ``executor_config={"pod_override": ...}``: Airflow merges it
+into the template. Each task below changes one part of the pod: an annotation, a volume, a sidecar
+container, a label, the image, and the resources and scheduling rules.
+
+This is a documentation example: the provider's ``kubernetes_executor.rst`` includes the volume and the
+sidecar tasks. It is also run by ``kubernetes-tests``, which waits for ``start_task`` and the Dag run to
+succeed, so keep the ``dag_id`` and ``start_task`` when changing it.
+
+Prerequisites: the KubernetesExecutor, and the ``kubernetes`` package, which the ``cncf.kubernetes``
+provider installs. The sidecar task pulls the ``ubuntu:24.04`` image.
 """
 
 from __future__ import annotations
 
-import os
+import time
+from pathlib import Path
 
 import pendulum
 from kubernetes.client import models as k8s
@@ -29,26 +42,39 @@ from kubernetes.client import models as k8s
 from airflow.providers.common.compat.sdk import conf
 from airflow.sdk import DAG, task
 
+DAG_DOC_MD = """
+### Change the pod of a task with pod_override
 
-def print_stuff():
-    print("annotated!")
+Each task runs in its own pod on the KubernetesExecutor and changes one part of that pod:
 
+- `start_task` adds an annotation.
+- `task_with_volume` mounts a volume into the `base` container.
+- `task_with_sidecar` adds a sidecar container that shares a volume with `base`.
+- `task_with_labels` adds a label.
+- `task_with_image` runs in a different image.
+- `task_with_resource_limits` sets memory requests and limits, pod anti-affinity and a toleration.
+
+`base` is the name of the container that runs the task, so a container named `base` in the override is
+merged into it, and any other container is added to the pod. See
+[pod_override](https://airflow.apache.org/docs/apache-airflow-providers-cncf-kubernetes/stable/kubernetes_executor.html#pod-override).
+"""
 
 with DAG(
     dag_id="example_kubernetes_executor",
     schedule=None,
     start_date=pendulum.datetime(2021, 1, 1, tz="UTC"),
     catchup=False,
-    tags=["example", "example3"],
+    tags=["example", "kubernetes"],
+    doc_md=DAG_DOC_MD,
 ) as dag:
-    # You can use annotations on your kubernetes pods!
     start_task_executor_config = {
         "pod_override": k8s.V1Pod(metadata=k8s.V1ObjectMeta(annotations={"test": "annotation"}))
     }
 
     @task(executor_config=start_task_executor_config)
     def start_task():
-        print_stuff()
+        """Run in a pod with the annotation ``test: annotation``."""
+        print("This pod has the annotation test: annotation.")
 
     # [START task_with_volume]
     executor_config_volume_mount = {
@@ -65,7 +91,7 @@ with DAG(
                 volumes=[
                     k8s.V1Volume(
                         name="example-kubernetes-test-volume",
-                        host_path=k8s.V1HostPathVolumeSource(path="/tmp/"),
+                        empty_dir=k8s.V1EmptyDirVolumeSource(),
                     )
                 ],
             )
@@ -73,19 +99,13 @@ with DAG(
     }
 
     @task(executor_config=executor_config_volume_mount)
-    def test_volume_mount():
-        """
-        Tests whether the volume has been mounted.
-        """
+    def task_with_volume():
+        """Write to the mounted volume and read the file back."""
+        test_file = Path("/foo/volume_mount_test.txt")
+        test_file.write_text("Hello")
+        print(test_file.read_text())
 
-        with open("/foo/volume_mount_test.txt", "w") as foo:
-            foo.write("Hello")
-
-        return_code = os.system("cat /foo/volume_mount_test.txt")
-        if return_code != 0:
-            raise ValueError(f"Error when checking volume mount. Return code {return_code}")
-
-    volume_task = test_volume_mount()
+    volume_task = task_with_volume()
     # [END task_with_volume]
 
     # [START task_with_sidecar]
@@ -99,7 +119,7 @@ with DAG(
                     ),
                     k8s.V1Container(
                         name="sidecar",
-                        image="ubuntu",
+                        image="ubuntu:24.04",
                         args=['echo "retrieved from mount" > /shared/test.txt'],
                         command=["bash", "-cx"],
                         volume_mounts=[k8s.V1VolumeMount(mount_path="/shared/", name="shared-empty-dir")],
@@ -113,39 +133,36 @@ with DAG(
     }
 
     @task(executor_config=executor_config_sidecar)
-    def test_sharedvolume_mount():
-        """
-        Tests whether the volume has been mounted.
-        """
-        for i in range(5):
-            try:
-                return_code = os.system("cat /shared/test.txt")
-                if return_code != 0:
-                    raise ValueError(f"Error when checking volume mount. Return code {return_code}")
-            except ValueError as e:
-                if i > 4:
-                    raise e
+    def task_with_sidecar():
+        """Read the file that the sidecar container writes to the shared volume."""
+        shared_file = Path("/shared/test.txt")
+        # The containers of a pod start in no fixed order, so the sidecar may not have written the file yet.
+        deadline = time.monotonic() + 60
+        while not shared_file.exists():
+            if time.monotonic() > deadline:
+                raise FileNotFoundError(f"The sidecar did not write {shared_file} within 60 seconds")
+            time.sleep(1)
+        print(shared_file.read_text())
 
-    sidecar_task = test_sharedvolume_mount()
+    sidecar_task = task_with_sidecar()
     # [END task_with_sidecar]
 
-    # You can add labels to pods
-    executor_config_non_root = {
+    executor_config_labels = {
         "pod_override": k8s.V1Pod(metadata=k8s.V1ObjectMeta(labels={"release": "stable"}))
     }
 
-    @task(executor_config=executor_config_non_root)
-    def non_root_task():
-        print_stuff()
+    @task(executor_config=executor_config_labels)
+    def task_with_labels():
+        """Run in a pod with the label ``release: stable``, which selectors can match."""
+        print("This pod has the label release: stable.")
 
-    third_task = non_root_task()
+    labels_task = task_with_labels()
+
     worker_container_repository = conf.get("kubernetes_executor", "worker_container_repository")
     worker_container_tag = conf.get("kubernetes_executor", "worker_container_tag")
 
-    # You can also change the base image, here we used the worker image for demonstration.
-    # Note that the image must have the same configuration as the
-    # worker image. Could be that you want to run this task in a special docker image that has a zip
-    # library built-in. You build the special docker image on top your worker image.
+    # The image must be able to run Airflow tasks, so build it on top of the worker image, for example
+    # to add a library that only this task needs. The worker image itself is used here.
     kube_exec_config_special = {
         "pod_override": k8s.V1Pod(
             spec=k8s.V1PodSpec(
@@ -159,12 +176,13 @@ with DAG(
     }
 
     @task(executor_config=kube_exec_config_special)
-    def base_image_override_task():
-        print_stuff()
+    def task_with_image():
+        """Run in the image set in ``executor_config`` instead of the default worker image."""
+        print(f"This pod runs {worker_container_repository}:{worker_container_tag}.")
 
-    base_image_task = base_image_override_task()
+    base_image_task = task_with_image()
 
-    # Use k8s_client.V1Affinity to define node affinity
+    # Pod anti-affinity: don't schedule the pod on a node that already runs a pod labeled app=airflow.
     k8s_affinity = k8s.V1Affinity(
         pod_anti_affinity=k8s.V1PodAntiAffinity(
             required_during_scheduling_ignored_during_execution=[
@@ -180,10 +198,9 @@ with DAG(
         )
     )
 
-    # Use k8s_client.V1Toleration to define node tolerations
+    # Allow the pod on nodes tainted dedicated=airflow. It doesn't force the pod onto them.
     k8s_tolerations = [k8s.V1Toleration(key="dedicated", operator="Equal", value="airflow")]
 
-    # Use k8s_client.V1ResourceRequirements to define resource limits
     k8s_resource_requirements = k8s.V1ResourceRequirements(
         requests={"memory": "512Mi"}, limits={"memory": "512Mi"}
     )
@@ -205,8 +222,9 @@ with DAG(
 
     @task(executor_config=kube_exec_config_resource_limits)
     def task_with_resource_limits():
-        print_stuff()
+        """Run with 512Mi of memory, pod anti-affinity and a toleration."""
+        print("This pod requests and is limited to 512Mi of memory.")
 
-    four_task = task_with_resource_limits()
+    resource_limits_task = task_with_resource_limits()
 
-    (start_task() >> [volume_task, sidecar_task] >> third_task >> [base_image_task, four_task])
+    (start_task() >> [volume_task, sidecar_task] >> labels_task >> [base_image_task, resource_limits_task])
