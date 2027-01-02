@@ -25,6 +25,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   base: "./",
   build: { chunkSizeWarningLimit: 1600, manifest: true },
+  // The api-server fills in the nonce of the Content Security Policy when it renders the page.
+  html: { cspNonce: "{{ csp_nonce }}" },
   optimizeDeps: {
     exclude: ["@guanmingchiu/sqlparser-ts"], // WASM package needs to be excluded from pre-bundling
   },

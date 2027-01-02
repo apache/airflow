@@ -22,6 +22,7 @@ from unittest import mock
 from urllib.parse import urlencode
 
 import pytest
+from fastapi.testclient import TestClient
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
@@ -547,6 +548,17 @@ class TestSimpleAuthManager:
         from airflow.api_fastapi.auth.managers.simple.middleware import SimpleAllAdminMiddleware
 
         assert auth_manager.get_fastapi_middlewares() == [(SimpleAllAdminMiddleware, {})]
+
+    def test_login_page_only_runs_its_own_scripts(self, auth_manager, monkeypatch):
+        # The page for the Vite dev server is the only one that exists without a build of the UI.
+        monkeypatch.setenv("DEV_MODE", "true")
+
+        response = TestClient(auth_manager.get_fastapi_app()).get("/login")
+
+        policy = response.headers["content-security-policy"]
+        nonce = policy.partition("'nonce-")[2].partition("'")[0]
+        assert nonce
+        assert response.text.count(f'<script type="module" nonce="{nonce}"') == response.text.count("<script")
 
     def test_generate_password_uses_expected_alphabet_and_length(self):
         alphabet = set("abcdefghkmnpqrstuvwxyzABCDEFGHKMNPQRSTUVWXYZ23456789")

@@ -206,6 +206,12 @@ Common integration issues and solutions:
 **Component not loading**
     Check that the bundle URL is accessible and matches the expected format.
 
+**Scripts blocked by the Content Security Policy**
+    The Airflow UI sends a ``Content-Security-Policy`` header that blocks inline scripts and ``eval``. The bundle itself
+    and the scripts that it loads are allowed, also when they come from another host. If the console of the browser shows
+    a violation, build the bundle without ``eval`` (for example without the ``eval`` source maps of webpack) or change
+    :ref:`content_security_policy <config:api__content_security_policy>`.
+
 **React development issues**
     Refer to the ``README.md`` file generated with your project for detailed troubleshooting of React-specific development issues.
 
@@ -229,3 +235,5 @@ This is how the fab provider integrates users, roles, actions, resources and per
 Airflow 3 plugins will be improved to allow UI customization for the entire react app, it is recommended
 to upgrade your plugins to Airflow 3 plugins when possible. Until then for a temporary or custom needs
 it is possible to use a Middleware to inject custom javascript or css to the core UI index request.
+An injected ``<script>`` only runs if it has the nonce of the page in its ``nonce`` attribute. The Middleware finds the
+nonce in the ``Content-Security-Policy`` header of the response (``'nonce-<value>'``).

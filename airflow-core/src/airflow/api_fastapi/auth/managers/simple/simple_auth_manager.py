@@ -41,6 +41,7 @@ from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
 from airflow.api_fastapi.auth.managers.models.resource_details import AccessView, TeamDetails
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.api_fastapi.common.types import MenuItem
+from airflow.api_fastapi.common.ui_page import render_ui_page
 from airflow.configuration import AIRFLOW_HOME, conf
 from airflow.models.asset import AssetModel
 from airflow.utils.session import NEW_SESSION, provide_session
@@ -465,12 +466,7 @@ class SimpleAuthManager(BaseAuthManager[SimpleAuthManagerUser]):
 
         @app.get("/{rest_of_path:path}", response_class=HTMLResponse, include_in_schema=False)
         def webapp(request: Request, rest_of_path: str):
-            return templates.TemplateResponse(
-                request,
-                "/index.html",
-                {"backend_server_base_url": request.base_url.path},
-                media_type="text/html",
-            )
+            return render_ui_page(templates, request, {"backend_server_base_url": request.base_url.path})
 
         return app
 

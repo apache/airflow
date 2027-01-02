@@ -35,6 +35,7 @@ from starlette.testclient import TestClient
 
 from airflow.api_fastapi.app import create_app
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN, BaseAuthManager
+from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
 from airflow.api_fastapi.core_api.app import (
     base_react_app_bundle_urls,
     init_config,
@@ -378,8 +379,8 @@ class TestBaseReactAppPreload:
     def test_index_preloads_each_bundle_after_the_base_tag(self, template):
         html = self._render(template, ["/bar/main.js?a=1&b=2", "https://cdn.example.com/x.js"])
 
-        assert '<link rel="modulepreload" href="/bar/main.js?a=1&amp;b=2" />' in html
-        assert '<link rel="modulepreload" href="https://cdn.example.com/x.js" />' in html
+        assert '<link rel="modulepreload" href="/bar/main.js?a=1&amp;b=2"' in html
+        assert '<link rel="modulepreload" href="https://cdn.example.com/x.js"' in html
         assert html.index("<base ") < html.index('rel="modulepreload"')
 
     @pytest.mark.parametrize("template", ["index.html", "dev/index.html"])
@@ -484,6 +485,24 @@ class TestWebappAuthentication:
         )
 
         assert urlsplit(response.headers["location"]).path == "/api/v2/auth/login"
+
+
+class TestContentSecurityPolicy:
+    @patch("airflow.api_fastapi.core_api.app.base_react_app_bundle_urls", return_value=["/plugin/main.js"])
+    def test_ui_page_only_runs_its_own_scripts(self, _, monkeypatch):
+        # The page for the Vite dev server is the only one that exists without a build of the UI.
+        monkeypatch.setenv("DEV_MODE", "true")
+        app = FastAPI()
+        app.dependency_overrides[get_optional_user] = lambda: Mock(spec=BaseUser)
+        init_views(app)
+
+        response = TestClient(app).get("/dags/example", headers={"Accept": "text/html"})
+
+        policy = response.headers["content-security-policy"]
+        nonce = policy.partition("'nonce-")[2].partition("'")[0]
+        assert nonce
+        assert response.text.count(f'<script type="module" nonce="{nonce}"') == response.text.count("<script")
+        assert f'<link rel="modulepreload" href="/plugin/main.js" nonce="{nonce}" />' in response.text
 
 
 class TestMiddlewareInitialisation:

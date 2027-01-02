@@ -2011,6 +2011,21 @@ api:
       version_added: 3.4.0
       example: ~
       default: ""
+    content_security_policy:
+      description: |
+        ``Content-Security-Policy`` header of the pages of the Airflow UI. ``{nonce}`` is replaced with
+        a random value that is different for each response.
+
+        With the default policy the browser only runs the scripts of the UI and the scripts that these
+        load, for example the bundles of React plugins. It doesn't run inline scripts, inline event
+        handlers, ``javascript:`` URLs and ``eval``.
+
+        Leave it empty to send no header.
+      type: string
+      version_added: 3.5.0
+      example: ~
+      default: >-
+        script-src 'nonce-{nonce}' 'strict-dynamic' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'
     grid_view_sorting_order:
       description: |
         Sorting order in grid view. Valid values are: ``topological``, ``hierarchical_alphabetical``
