@@ -141,9 +141,9 @@ describe("TaskInstanceTooltip", () => {
     expect(durationText).toContain("2h");
   });
 
-  it("shows only start date when max_end_date is null", () => {
+  it("shows live duration without an end date for a running task group", () => {
     const taskInstance: LightGridTaskInstanceSummary = {
-      child_states: null,
+      child_states: { running: 1 },
       max_end_date: null,
       min_start_date: "2025-01-01T00:00:00Z",
       state: "running",
@@ -158,10 +158,66 @@ describe("TaskInstanceTooltip", () => {
       { wrapper: Wrapper },
     );
 
-    expect(screen.getByText(/state/iu)).toBeInTheDocument();
+    expect(screen.getAllByText(/state/iu)).toHaveLength(2);
     expect(screen.getByText(/startDate/iu)).toBeInTheDocument();
     expect(screen.queryByText(/endDate/iu)).toBeNull();
-    expect(screen.queryByText(/duration/iu)).toBeNull();
+    expect(screen.getByText(/duration/iu)).toBeInTheDocument();
+  });
+
+  it("hides the end date and shows live duration when a task group is running with a child end date", () => {
+    const startDate = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const childEndDate = new Date(Date.parse(startDate) + 1000).toISOString();
+
+    const taskInstance: LightGridTaskInstanceSummary = {
+      child_states: { running: 1, success: 1 },
+      max_end_date: childEndDate,
+      min_start_date: startDate,
+      state: "running",
+      task_display_name: "My Task",
+      task_id: "my_task",
+    };
+
+    render(
+      <TaskInstanceTooltip open taskInstance={taskInstance}>
+        <span>trigger</span>
+      </TaskInstanceTooltip>,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByText(/startDate/iu)).toBeInTheDocument();
+    expect(screen.queryByText(/endDate/iu)).toBeNull();
+
+    const durationText = screen.getByText(/duration/iu).parentElement?.textContent;
+
+    expect(durationText).toContain("2h");
+  });
+
+  it("shows live duration without an end date when a task group has a queued child", () => {
+    const startDate = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const childEndDate = new Date(Date.parse(startDate) + 1000).toISOString();
+
+    const taskInstance: LightGridTaskInstanceSummary = {
+      child_states: { queued: 1, success: 1 },
+      max_end_date: childEndDate,
+      min_start_date: startDate,
+      state: "queued",
+      task_display_name: "My Task",
+      task_id: "my_task",
+    };
+
+    render(
+      <TaskInstanceTooltip open taskInstance={taskInstance}>
+        <span>trigger</span>
+      </TaskInstanceTooltip>,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByText(/startDate/iu)).toBeInTheDocument();
+    expect(screen.queryByText(/endDate/iu)).toBeNull();
+
+    const durationText = screen.getByText(/duration/iu).parentElement?.textContent;
+
+    expect(durationText).toContain("2h");
   });
 
   it("shows no dates when min_start_date is null", () => {
@@ -181,7 +237,7 @@ describe("TaskInstanceTooltip", () => {
       { wrapper: Wrapper },
     );
 
-    expect(screen.getByText(/state/iu)).toBeInTheDocument();
+    expect(screen.getAllByText(/state/iu).length).toBeGreaterThan(0);
     expect(screen.queryByText(/startDate/iu)).toBeNull();
     expect(screen.queryByText(/endDate/iu)).toBeNull();
   });
