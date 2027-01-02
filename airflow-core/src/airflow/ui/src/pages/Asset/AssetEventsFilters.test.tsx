@@ -39,13 +39,13 @@ describe("Asset event filters", () => {
   ])("narrows the events to one row for $query", async ({ kept, query }) => {
     render(<AppWrapper initialEntries={[route(query)]} />);
 
-    await waitFor(() => expect(screen.getByText(kept)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(new RegExp(`^${kept}(?: / |$)`, "u"))).toBeInTheDocument());
   });
 
   it("shows both events when no filter is applied", async () => {
     render(<AppWrapper initialEntries={["/assets/1"]} />);
 
-    await waitFor(() => expect(screen.getByText("producer_dag")).toBeInTheDocument());
-    expect(screen.getByText("scheduled_producer_dag")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/^producer_dag(?: \/ |$)/u)).toBeInTheDocument());
+    expect(screen.getByText(/^scheduled_producer_dag(?: \/ |$)/u)).toBeInTheDocument();
   });
 });
