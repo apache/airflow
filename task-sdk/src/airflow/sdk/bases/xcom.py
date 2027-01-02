@@ -1227,12 +1227,12 @@ def is_own_xcom(owner: _OwnTaskInstance, dag_id: str, run_id: str, task_id: str,
 def _find_own_coordinate(dag_id: str, run_id: str, task_id: str, map_index: int) -> XComCoordinate | None:
     """Return the task instance making the write as a coordinate when the coordinates are its own."""
     # The Dag definitions import this module, so importing them at the top level is circular.
-    from airflow.sdk.definitions._internal.contextmanager import _CURRENT_CONTEXT
+    from airflow.sdk.definitions._internal.contextmanager import _get_context_stack
 
     owner: _OwnTaskInstance
     if (trigger_ti := _current_trigger_ti.get()) is not None:
         owner = trigger_ti
-    elif _CURRENT_CONTEXT and (running := _CURRENT_CONTEXT[-1].get("ti")) is not None:
+    elif (stack := _get_context_stack()) and (running := stack[-1].get("ti")) is not None:
         owner = running
     else:
         return None

@@ -24,6 +24,7 @@ from .secrets_masker import (
     SecretsMasker,
     _is_v1_env_var,
     _secrets_masker,
+    isolated_secrets_masker,
     mask_secret,
     merge,
     redact,
@@ -33,6 +34,7 @@ from .secrets_masker import (
 
 __all__ = [
     "SecretsMasker",
+    "isolated_secrets_masker",
     "mask_secret",
     "redact",
     "reset_secrets_masker",
