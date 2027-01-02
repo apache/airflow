@@ -150,9 +150,10 @@ class WorkflowTrigger(BaseTrigger):
         ``{run_id: {task_id: [state of each task instance]}}``: states per task instance rather than a count,
         as a mapped task has one task instance per map index. Ids whose state keys could be confused
         (``load`` and ``load_1``) are asked for in separate calls. With ``external_task_group_id`` it is the
-        ``get_task_states`` response as is, a ``TaskStatesByRun``, ``{run_id: {key: state}}``.
+        result of ``_read_task_group_states``, a ``TaskStatesByRun``, ``{run_id: {key: state}}``.
         """
         from airflow.providers.standard.utils.sensor_helper import (
+            _read_task_group_states,
             _states_by_run_and_task,
             _unambiguous_task_id_groups,
         )
@@ -170,7 +171,8 @@ class WorkflowTrigger(BaseTrigger):
                 responses.append((group, response))
             return _states_by_run_and_task(responses)
         if self.external_task_group_id:
-            return await sync_to_async(RuntimeTaskInstance.get_task_states)(
+            return await sync_to_async(_read_task_group_states)(
+                RuntimeTaskInstance,
                 dag_id=self.external_dag_id,
                 task_group_id=self.external_task_group_id,
                 logical_dates=self.logical_dates,
