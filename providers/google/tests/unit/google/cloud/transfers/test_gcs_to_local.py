@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import os
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -129,3 +130,48 @@ class TestGoogleCloudStorageDownloadOperator:
         assert result.outputs[0].name == LOCAL_FILE_PATH
         assert result.inputs[0].namespace == f"gs://{TEST_BUCKET}"
         assert result.inputs[0].name == TEST_OBJECT
+
+    def test_prepare_transfer_maps_object_to_file_transfer_operator(self):
+        operator = GCSToLocalFilesystemOperator(
+            task_id=TASK_ID,
+            bucket=TEST_BUCKET,
+            object_name=TEST_OBJECT,
+            filename=LOCAL_FILE_PATH,
+            gcp_conn_id="my_gcp_conn",
+        )
+        operator.prepare_transfer()
+        assert operator._previous_transfer is None
+        assert operator.src == f"gs://{TEST_BUCKET}/{TEST_OBJECT}"
+        assert operator.dst == f"file://{os.path.abspath(LOCAL_FILE_PATH)}"
+        assert operator.source_conn_id == "my_gcp_conn"
+        assert operator.if_exists == "overwrite"
+
+        # Calling prepare_transfer() twice must be idempotent (e.g. OpenLineage start event fork).
+        operator.prepare_transfer()
+        assert operator.src == f"gs://{TEST_BUCKET}/{TEST_OBJECT}"
+        assert operator.dst == f"file://{os.path.abspath(LOCAL_FILE_PATH)}"
+
+    def test_prepare_transfer_falls_back_for_store_to_xcom_key(self):
+        operator = GCSToLocalFilesystemOperator(
+            task_id=TASK_ID,
+            bucket=TEST_BUCKET,
+            object_name=TEST_OBJECT,
+            store_to_xcom_key=XCOM_KEY,
+        )
+        operator.prepare_transfer()
+        assert operator._previous_transfer is not None
+        _, message = operator._previous_transfer
+        assert "store_to_xcom_key" in message
+
+    def test_prepare_transfer_falls_back_for_impersonation_chain(self):
+        operator = GCSToLocalFilesystemOperator(
+            task_id=TASK_ID,
+            bucket=TEST_BUCKET,
+            object_name=TEST_OBJECT,
+            filename=LOCAL_FILE_PATH,
+            impersonation_chain="sa@project.iam.gserviceaccount.com",
+        )
+        operator.prepare_transfer()
+        assert operator._previous_transfer is not None
+        _, message = operator._previous_transfer
+        assert "impersonation_chain" in message
