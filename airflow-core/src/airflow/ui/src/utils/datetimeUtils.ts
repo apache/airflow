@@ -287,20 +287,20 @@ export const renderExactDuration = (
     return undefined;
   }
 
-  const total = duration;
-
-  if (!Number.isFinite(total) || total < 0) {
+  if (!Number.isFinite(duration) || duration < 0) {
     return undefined;
   }
 
-  if (total < 1) {
-    return formatParts(getDurationParts(total), locale, "narrow");
+  if (duration < 1) {
+    return renderDuration(duration, locale);
   }
 
+  // Round before splitting units so a carry out of seconds reaches minutes, hours and days.
+  const total = Number(duration.toFixed(3));
   const days = Math.floor(total / SECONDS_PER_DAY);
   const hours = Math.floor((total % SECONDS_PER_DAY) / SECONDS_PER_HOUR);
   const minutes = Math.floor((total % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE);
-  const seconds = Number((total % SECONDS_PER_MINUTE).toFixed(3));
+  const seconds = total % SECONDS_PER_MINUTE;
   const parts: Array<DurationPart> = [
     { unit: "day" as const, value: days },
     { unit: "hour" as const, value: hours },
