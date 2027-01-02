@@ -72,16 +72,13 @@ class MetastoreBackend(BaseSecretsBackend):
 
         :param conn_id: Connection ID
         :param team_name: Team name associated to the task trying to access the connection (if any)
-        :param session: SQLAlchemy Session
+        :param session: SQLAlchemy Session. When provided, the returned connection stays attached
+            to it, so changes made to it are saved on commit.
         :return: Connection Object
         """
-        if session is None:
-            with create_session(scoped=False) as session:
-                return self.get_connection(conn_id, team_name, session=session)
-
         from airflow.models import Connection
 
-        conn = session.scalar(
+        stmt = (
             select(Connection)
             .where(
                 Connection.conn_id == conn_id,
@@ -89,8 +86,16 @@ class MetastoreBackend(BaseSecretsBackend):
             )
             .limit(1)
         )
+        if session is None:
+            with create_session(scoped=False) as own_session:
+                conn = own_session.scalar(stmt)
+                if conn:
+                    own_session.expunge(conn)
+                return conn
+
+        conn = session.scalar(stmt.execution_options(populate_existing=True))
         if conn:
-            session.expunge(conn)
+            conn.on_db_load()
         return conn
 
     async def aget_connection(
