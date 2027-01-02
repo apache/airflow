@@ -20,9 +20,14 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
-from asyncssh import SSHClientConnection, SSHCompletedProcess
+from asyncssh import ConnectionLost, SSHClientConnection, SSHCompletedProcess
 
 from airflow.providers.ssh.triggers.ssh_remote_job import SSHRemoteJobTrigger
+from airflow.providers.ssh.utils.remote_job import (
+    RemoteJobPaths,
+    build_posix_kill_command,
+    build_windows_kill_command,
+)
 
 
 def _make_trigger(**overrides):
@@ -54,6 +59,7 @@ class TestSSHRemoteJobTrigger:
             log_chunk_size=32768,
             log_offset=1000,
             max_reconnect_attempts=7,
+            cancel_on_kill=False,
         )
 
         classpath, kwargs = trigger.serialize()
@@ -70,6 +76,7 @@ class TestSSHRemoteJobTrigger:
         assert kwargs["log_chunk_size"] == 32768
         assert kwargs["log_offset"] == 1000
         assert kwargs["max_reconnect_attempts"] == 7
+        assert kwargs["cancel_on_kill"] is False
 
     def test_serialization_round_trips(self):
         """The serialized kwargs must be sufficient to rebuild the trigger."""
@@ -86,6 +93,7 @@ class TestSSHRemoteJobTrigger:
         assert trigger.log_chunk_size == 65536
         assert trigger.log_offset == 0
         assert trigger.max_reconnect_attempts == 5
+        assert trigger.cancel_on_kill is True
 
     @pytest.mark.asyncio
     async def test_run_job_completed_success(self):
@@ -277,3 +285,91 @@ class TestSSHRemoteJobTrigger:
 
         conn.run.assert_awaited_once_with("echo 42", timeout=12.0, check=False)
         assert (exit_code, stdout, stderr) == (0, "42", "")
+
+
+class TestSSHRemoteJobTriggerOnKill:
+    @pytest.fixture(autouse=True)
+    def _enable_on_kill(self, monkeypatch):
+        monkeypatch.setattr("airflow.providers.ssh.triggers.ssh_remote_job.AIRFLOW_V_3_4_PLUS", True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("remote_os", "build_kill_command"),
+        [
+            pytest.param("posix", build_posix_kill_command, id="posix"),
+            pytest.param("windows", build_windows_kill_command, id="windows"),
+        ],
+    )
+    async def test_on_kill_kills_the_remote_job(self, remote_os, build_kill_command):
+        """on_kill signals the process recorded in the job's pid file and closes its connection."""
+        paths = RemoteJobPaths(job_id="test_job", remote_os=remote_os)
+        trigger = _make_trigger(job_dir=paths.job_dir, remote_os=remote_os)
+        conn = mock.create_autospec(SSHClientConnection, instance=True)
+        conn.run.return_value = SSHCompletedProcess(exit_status=0, stdout="", stderr="")
+
+        with mock.patch.object(trigger, "_connect", return_value=conn, autospec=True):
+            await trigger.on_kill()
+
+        conn.run.assert_awaited_once_with(build_kill_command(paths.pid_file), timeout=30.0, check=False)
+        conn.close.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cancel_on_kill", "airflow_3_4_plus"),
+        [
+            pytest.param(False, True, id="disabled"),
+            pytest.param(True, False, id="before-airflow-3-4"),
+        ],
+    )
+    async def test_on_kill_leaves_the_job_running(self, monkeypatch, cancel_on_kill, airflow_3_4_plus):
+        monkeypatch.setattr(
+            "airflow.providers.ssh.triggers.ssh_remote_job.AIRFLOW_V_3_4_PLUS", airflow_3_4_plus
+        )
+        trigger = _make_trigger(cancel_on_kill=cancel_on_kill)
+
+        with mock.patch.object(trigger, "_connect", autospec=True) as mock_connect:
+            await trigger.on_kill()
+
+        mock_connect.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_on_kill_retries_connection_failures(self):
+        """A refused connection or a dropped command does not leave the job running."""
+        trigger = _make_trigger()
+        dropped = mock.create_autospec(SSHClientConnection, instance=True)
+        dropped.run.side_effect = ConnectionLost("dropped")
+        conn = mock.create_autospec(SSHClientConnection, instance=True)
+        conn.run.return_value = SSHCompletedProcess(exit_status=0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(
+                trigger, "_connect", side_effect=[OSError("refused"), dropped, conn], autospec=True
+            ),
+            mock.patch("asyncio.sleep", autospec=True) as mock_sleep,
+        ):
+            await trigger.on_kill()
+
+        conn.run.assert_awaited_once_with(build_posix_kill_command("/tmp/job/pid"), timeout=30.0, check=False)
+        dropped.close.assert_called_once_with()
+        assert mock_sleep.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "expected_attempts"),
+        [
+            pytest.param(OSError("refused"), 3, id="connection-error-until-budget-is-spent"),
+            pytest.param(ValueError("bad connection"), 1, id="other-error-is-not-retried"),
+        ],
+    )
+    async def test_on_kill_logs_failure_without_raising(self, error, expected_attempts):
+        trigger = _make_trigger(max_reconnect_attempts=2)
+
+        with (
+            mock.patch.object(trigger, "_connect", side_effect=error, autospec=True) as mock_connect,
+            mock.patch("asyncio.sleep", autospec=True),
+            mock.patch.object(trigger.log, "exception", autospec=True) as mock_log,
+        ):
+            await trigger.on_kill()
+
+        assert mock_connect.await_count == expected_attempts
+        mock_log.assert_called_once_with("Failed to kill remote job %s. It may still be running.", "test_job")

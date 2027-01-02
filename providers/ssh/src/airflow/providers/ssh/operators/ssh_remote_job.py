@@ -89,6 +89,9 @@ class SSHRemoteJobOperator(BaseOperator):
         (default 30.0).
     :param max_reconnect_attempts: Consecutive connection failures the trigger tolerates (with
         backoff) before failing the task while monitoring the remote job (default 5).
+    :param cancel_on_kill: If True (default), kill the remote job when the task is killed, both
+        while the operator is running and, for the deferred task, while it waits in the
+        triggerer (requires Airflow 3.4+).
 
     .. note::
         A large ``expand()`` fan-out opens many SSH connections against one host. The remote
@@ -138,6 +141,7 @@ class SSHRemoteJobOperator(BaseOperator):
         cleanup_retries: int = 3,
         command_timeout: float = 30.0,
         max_reconnect_attempts: int = 5,
+        cancel_on_kill: bool = True,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -158,6 +162,7 @@ class SSHRemoteJobOperator(BaseOperator):
         self.cleanup_retries = max(1, cleanup_retries)
         self.command_timeout = command_timeout
         self.max_reconnect_attempts = max_reconnect_attempts
+        self.cancel_on_kill = cancel_on_kill
         self.skip_on_exit_code = (
             skip_on_exit_code
             if isinstance(skip_on_exit_code, Container)
@@ -381,6 +386,7 @@ class SSHRemoteJobOperator(BaseOperator):
                 log_offset=0,
                 command_timeout=self.command_timeout,
                 max_reconnect_attempts=self.max_reconnect_attempts,
+                cancel_on_kill=self.cancel_on_kill,
             ),
             method_name="execute_complete",
             timeout=timedelta(seconds=self.timeout) if self.timeout else None,
@@ -424,6 +430,7 @@ class SSHRemoteJobOperator(BaseOperator):
                     log_offset=event.get("log_offset", 0),
                     command_timeout=self.command_timeout,
                     max_reconnect_attempts=self.max_reconnect_attempts,
+                    cancel_on_kill=self.cancel_on_kill,
                 ),
                 method_name="execute_complete",
                 timeout=timedelta(seconds=self.timeout) if self.timeout else None,
@@ -497,9 +504,14 @@ class SSHRemoteJobOperator(BaseOperator):
         """
         Attempt to kill the remote process when the task is killed.
 
+        This runs on the worker. A kill of the deferred task goes through the trigger instead.
+
         Since the operator is recreated after deferral, instance variables may not
         be set. We retrieve job information from XCom if needed.
         """
+        if not self.cancel_on_kill:
+            return
+
         job_id = self._job_id
         pid_file = self._paths.pid_file if self._paths else None
         remote_os = self._detected_os
