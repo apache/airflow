@@ -53,10 +53,9 @@ Extra
 .. note::
    You must define either ``work_group`` or ``s3_staging_dir`` in extra field.
 
-You can pass additional parameters to PyAthena by specifying them in the
-``extra`` field of your connection as JSON. For example, to specify
-please see the `documentation <https://github.com/laughingman7743/PyAthena/>`_
-for PyAthena supported parameters.
+To pass additional parameters to PyAthena, specify them as JSON in the ``extra`` field
+of your connection. See the `PyAthena documentation <https://github.com/laughingman7743/PyAthena/>`_
+for supported parameters.
 
 Since this connection type uses authentication methods from the
 `Amazon Web Services Connection <./aws.html>`_ documentation, please refer to that
