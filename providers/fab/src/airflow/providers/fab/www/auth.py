@@ -48,7 +48,9 @@ if TYPE_CHECKING:
     from airflow.api_fastapi.auth.managers.models.batch_apis import (
         IsAuthorizedDagRequest,
     )
-    from airflow.models import DagRun, Pool, TaskInstance, Variable
+
+    # Typed against the core Variable ORM model, which the API server passes in.
+    from airflow.models import DagRun, Pool, TaskInstance, Variable  # noqa: TID251
     from airflow.models.connection import Connection
     from airflow.models.xcom import XComModel
 

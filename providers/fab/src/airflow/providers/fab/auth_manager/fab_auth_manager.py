@@ -55,7 +55,9 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
 )
 from airflow.api_fastapi.common.types import ExtraMenuItem, MenuItem
 from airflow.exceptions import AirflowConfigException, AirflowProviderDeprecationWarning
-from airflow.models import Connection, DagModel, Pool, Variable
+
+# The auth manager runs in the API server and queries the core Variable ORM model, not the SDK one.
+from airflow.models import Connection, DagModel, Pool, Variable  # noqa: TID251
 from airflow.models.asset import AssetModel
 from airflow.providers.common.compat.sdk import AirflowException, conf
 from airflow.providers.common.compat.security.access_view import (

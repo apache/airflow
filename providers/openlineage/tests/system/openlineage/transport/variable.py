@@ -24,7 +24,7 @@ from openlineage.client.transport import Config, Transport, get_default_factory
 
 # We use `airflow.models.variable.Variable` instead of `airflow.sdk.Variable`, even for Airflow 3, as it also
 # works on scheduler. It may emit DeprecationWarning on workers, but it's needed for DAG events to be emitted.
-from airflow.models.variable import Variable
+from airflow.models.variable import Variable  # noqa: TID251
 
 if TYPE_CHECKING:
     from openlineage.client.client import Event

@@ -27,7 +27,6 @@ import pytest
 from botocore.exceptions import WaiterError
 
 from airflow.models import DAG, DagRun, TaskInstance
-from airflow.models.variable import Variable
 from airflow.providers.amazon.aws.hooks.dms import DmsHook
 from airflow.providers.amazon.aws.operators.dms import (
     DmsCreateReplicationConfigOperator,
@@ -1024,10 +1023,10 @@ class TestDmsDescribeReplicationConfigsOperator:
     @pytest.mark.db_test
     @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_template_fields_native(
-        self, mock_conn, session, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
+        self, mock_conn, monkeypatch, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
     ):
         logical_date = timezone.datetime(2020, 1, 1)
-        Variable.set("test_filter", self.filter, session=session)
+        monkeypatch.setenv("AIRFLOW_VAR_TEST_FILTER", str(self.filter))
 
         dag = DAG(
             "test_dms",

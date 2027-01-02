@@ -246,7 +246,7 @@ class RenderedTaskInstanceFields(Base):
         if os.environ.get("AIRFLOW_IS_K8S_EXECUTOR_POD", None):
             # we can safely import it here from provider. In Airflow 2.7.0+ you need to have new version
             # of kubernetes provider installed to reach this place
-            from airflow.providers.cncf.kubernetes.template_rendering import render_k8s_pod_yaml
+            from airflow.providers.cncf.kubernetes.template_rendering import render_k8s_pod_yaml  # noqa: TID251
 
             self.k8s_pod_yaml = render_k8s_pod_yaml(ti)
         self.rendered_fields = (

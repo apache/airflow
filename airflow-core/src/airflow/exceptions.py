@@ -263,7 +263,7 @@ class VariableNotUnique(AirflowException):
 # 2) if you have new provider, both provider and pod generator will throw the
 #    "airflow.providers.cncf.kubernetes" as it will be imported here from the provider.
 try:
-    from airflow.providers.cncf.kubernetes.exceptions import PodMutationHookException
+    from airflow.providers.cncf.kubernetes.exceptions import PodMutationHookException  # noqa: TID251
 except ImportError:
 
     class PodMutationHookException(AirflowException):  # type: ignore[no-redef]
@@ -271,7 +271,7 @@ except ImportError:
 
 
 try:
-    from airflow.providers.cncf.kubernetes.exceptions import PodReconciliationError
+    from airflow.providers.cncf.kubernetes.exceptions import PodReconciliationError  # noqa: TID251
 except ImportError:
 
     class PodReconciliationError(AirflowException):  # type: ignore[no-redef]
