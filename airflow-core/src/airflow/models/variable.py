@@ -23,8 +23,9 @@ import logging
 import warnings
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, delete, or_, select
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, delete, insert, or_, select, update
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column, reconstructor, synonym
 
 from airflow._shared.secrets_backend.base import accepts_kwarg, call_secrets_backend_method
@@ -57,6 +58,10 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 log = logging.getLogger(__name__)
+
+
+class VariableOwnershipError(PermissionError):
+    """Raised when a write would overwrite a variable that belongs to a different owner."""
 
 
 class Variable(Base, LoggingMixin):
@@ -235,6 +240,8 @@ class Variable(Base, LoggingMixin):
         serialize_json: bool = False,
         team_name: str | None = None,
         session: Session | None = None,
+        *,
+        enforce_team_ownership: bool = False,
     ) -> None:
         """
         Set a value for an Airflow Variable with a given Key.
@@ -249,6 +256,8 @@ class Variable(Base, LoggingMixin):
         :param serialize_json: Serialize the value to a JSON string
         :param team_name: Team name associated to the variable (if any)
         :param session: optional session, use if provided or create a new one
+        :param enforce_team_ownership: Only overwrite an existing variable if it belongs to exactly
+            ``team_name`` (``None`` meaning global), otherwise raise ``VariableOwnershipError``
         """
         # TODO: This is not the best way of having compat, but it's "better than erroring" for now. This still
         # means SQLA etc is loaded, but we can't avoid that unless/until we add import shims as a big
@@ -309,14 +318,43 @@ class Variable(Base, LoggingMixin):
                 description=description,
                 is_encrypted=is_encrypted,
             )
-            stmt = build_upsert_stmt(
-                get_dialect_name(session), Variable, ["key"], upsert_values, update_fields
-            )
-            session.execute(stmt)
+            if enforce_team_ownership:
+                Variable._upsert_if_owned(upsert_values, update_fields, session=session)
+            else:
+                stmt = build_upsert_stmt(
+                    get_dialect_name(session), Variable, ["key"], upsert_values, update_fields
+                )
+                session.execute(stmt)
             # invalidate key in cache for faster propagation
             # we cannot save the value set because it's possible that it's shadowed by a custom backend
             # (see call to check_for_write_conflict above)
             SecretCache.invalidate_variable(key, team_name=team_name)
+
+    @staticmethod
+    def _upsert_if_owned(
+        upsert_values: dict[str, Any], update_fields: dict[str, Any], *, session: Session
+    ) -> None:
+        """Create the variable, or update it only if it already belongs to the same team."""
+        key = upsert_values["key"]
+        update_stmt = (
+            update(Variable)
+            .where(Variable.key == key, Variable.team_name == upsert_values["team_name"])
+            .values(**update_fields)
+        )
+        if getattr(session.execute(update_stmt), "rowcount", 0) == 1:
+            return
+        try:
+            with session.begin_nested():
+                session.execute(insert(Variable).values(**upsert_values))
+        except IntegrityError as err:
+            # Either a concurrent writer of the same team created the key, or another owner has it.
+            if getattr(session.execute(update_stmt), "rowcount", 0) == 1:
+                return
+            if session.scalar(select(Variable.key).where(Variable.key == key)) is not None:
+                raise VariableOwnershipError(
+                    f"Variable {key} already exists and is not owned by the writing team"
+                ) from err
+            raise
 
     @staticmethod
     def update(

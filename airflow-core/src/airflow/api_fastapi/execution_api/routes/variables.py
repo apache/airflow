@@ -38,7 +38,8 @@ from airflow.api_fastapi.execution_api.security import (
     allow_non_ti_writer,
     get_team_name_dep,
 )
-from airflow.models.variable import Variable
+from airflow.configuration import conf
+from airflow.models.variable import Variable, VariableOwnershipError
 from airflow.secrets.resolver import resolve_variable
 
 
@@ -159,7 +160,22 @@ def put_variable(
     team_name: Annotated[str | None, Depends(get_team_name_dep)],
 ):
     """Set an Airflow Variable."""
-    Variable.set(key=variable_key, value=body.value, description=body.description, team_name=team_name)
+    try:
+        Variable.set(
+            key=variable_key,
+            value=body.value,
+            description=body.description,
+            team_name=team_name,
+            enforce_team_ownership=conf.getboolean("core", "multi_team"),
+        )
+    except VariableOwnershipError:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail={
+                "reason": "access_denied",
+                "message": f"The caller cannot overwrite variable '{variable_key}'",
+            },
+        )
     return {"message": "Variable successfully set"}
 
 
