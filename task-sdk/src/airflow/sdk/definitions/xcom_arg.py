@@ -447,7 +447,15 @@ class _MapResult(Sequence):
             value = list(self.value.items())[index]
         else:
             value = self.value[index]
+        return self._apply(value)
 
+    def __iter__(self) -> Iterator[Any]:
+        # Sequence.__iter__ would mistake an IndexError from a map callable for exhaustion.
+        values = self.value.items() if isinstance(self.value, dict) else self.value
+        for value in values:
+            yield self._apply(value)
+
+    def _apply(self, value: Any) -> Any:
         for f in self.callables:
             value = f(value)
         return value
@@ -577,6 +585,9 @@ class ZipXComArg(XComArg):
 @attrs.define
 class _ConcatResult(Sequence):
     values: Sequence[Sequence | dict]
+
+    def __iter__(self) -> Iterator[Any]:
+        return itertools.chain.from_iterable(self.values)
 
     def __getitem__(self, index: Any) -> Any:
         if index >= 0:

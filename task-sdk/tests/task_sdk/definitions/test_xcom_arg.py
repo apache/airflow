@@ -271,6 +271,22 @@ def test_xcom_map_zip_nest(mock_supervisor_comms, run_ti):
     assert results == {"aa", "bbbb", "cccccc", "dddddddd"}
 
 
+@pytest.mark.parametrize("concat", [False, True])
+@pytest.mark.parametrize("records", [[["cat"], [], ["dog"]], {"a": ["cat"], "b": [], "c": ["dog"]}])
+def test_xcom_map_iteration_propagates_index_error(records, concat):
+    rows = make_xcom_arg(records)
+    if isinstance(records, dict):
+        rows = rows.map(lambda item: item[1])
+    labels = rows.map(lambda row: row[0])
+    if concat:
+        labels = labels.concat(make_xcom_arg(["bird"]))
+
+    values = iter(labels.resolve({}))
+    assert next(values) == "cat"
+    with pytest.raises(IndexError):
+        next(values)
+
+
 def test_xcom_map_raise_to_skip(run_ti, mock_supervisor_comms):
     result = []
 
