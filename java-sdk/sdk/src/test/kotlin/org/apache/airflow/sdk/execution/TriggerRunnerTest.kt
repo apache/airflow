@@ -20,6 +20,7 @@
 package org.apache.airflow.sdk.execution
 
 import org.apache.airflow.sdk.Client
+import org.apache.airflow.sdk.TaskTimeoutException
 import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.DagRun
 import org.apache.airflow.sdk.execution.comm.DeferTask
@@ -32,6 +33,7 @@ import org.apache.airflow.sdk.execution.comm.TaskState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -58,6 +60,9 @@ private class FakeTrigger(
   val triggered = mutableListOf<TriggerCall>()
   val xComs = mutableListOf<Pair<String, Any?>>()
   var polls = 0
+  var onTrigger: () -> Unit = {}
+  var onPoll: () -> Unit = {}
+  var onPaused: () -> Unit = {}
 
   override fun triggerDagRun(
     dagId: String,
@@ -69,6 +74,7 @@ private class FakeTrigger(
     note: String?,
   ): Boolean {
     triggered += TriggerCall(dagId, runId, logicalDate, runAfter, conf, resetDagRun, note)
+    onTrigger()
     return alreadyExists
   }
 
@@ -79,10 +85,14 @@ private class FakeTrigger(
     val started = triggered.last()
     assertEquals(started.dagId, dagId)
     assertEquals(started.runId, runId)
+    onPoll()
     return states[polls++.coerceAtMost(states.lastIndex)]
   }
 
-  override fun isDagPaused(dagId: String): Boolean = paused
+  override fun isDagPaused(dagId: String): Boolean {
+    onPaused()
+    return paused
+  }
 
   override fun setXCom(
     key: String,
@@ -184,6 +194,164 @@ internal class TriggerRunnerTest {
       now = { NOW },
       randomSuffix = { "RaNd0m88" },
     )
+
+  @Test
+  @DisplayName("Should sleep no longer than the execution_timeout has left, and stop waiting once it has passed")
+  fun shouldWaitNoLongerThanTheTimeout() {
+    var clock = 0L
+    val details = startupDetails().also { it.tiContext.executionTimeout = 10 }
+    val timeout = ExecutionTimeout.of(details) { clock }!!.also { it.start {} }
+    val slept = mutableListOf<Duration>()
+    val transport = FakeTrigger(states = listOf("running"))
+
+    assertThrows(TaskTimeoutException::class.java) {
+      TriggerRunner.run(
+        TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(300)),
+        details,
+        Client(details, transport),
+        env = { null },
+        sleep = {
+          slept += it
+          clock += it.toNanos()
+        },
+        now = { NOW },
+        timeout = timeout,
+      )
+    }
+
+    assertEquals(listOf(Duration.ofSeconds(10)), slept, "a 300 s sleep would outlast the supervisor's SIGTERM")
+    assertEquals(0, transport.polls)
+  }
+
+  @Test
+  @DisplayName("Should time out without reading the run's state when the sleep to the deadline returns early")
+  fun shouldTimeOutWhenTheSleepToTheDeadlineReturnsEarly() {
+    var clock = 0L
+    val details = startupDetails().also { it.tiContext.executionTimeout = 10 }
+    val timeout = ExecutionTimeout.of(details) { clock }!!.also { it.start {} }
+    val transport = FakeTrigger(states = listOf("success"))
+
+    assertThrows(TaskTimeoutException::class.java) {
+      TriggerRunner.run(
+        TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(300)),
+        details,
+        Client(details, transport),
+        env = { null },
+        // Thread.sleep takes whole milliseconds, so it can return up to 1 ms before the deadline.
+        sleep = { clock += it.toNanos() - 1 },
+        now = { NOW },
+        timeout = timeout,
+      )
+    }
+
+    assertEquals(0, transport.polls)
+  }
+
+  @Test
+  @DisplayName("Should poll against the original deadline, not one restarted after the untimed trigger request")
+  fun shouldPollAgainstTheOriginalDeadline() {
+    var clock = 0L
+    val details = startupDetails().also { it.tiContext.executionTimeout = 10 }
+    val timeout = ExecutionTimeout.of(details) { clock }!!.also { it.start {} }
+    val slept = mutableListOf<Duration>()
+    val transport = FakeTrigger(states = listOf("running")).also { it.onTrigger = { clock += Duration.ofSeconds(4).toNanos() } }
+
+    assertThrows(TaskTimeoutException::class.java) {
+      TriggerRunner.run(
+        TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(300)),
+        details,
+        Client(details, transport),
+        env = { null },
+        sleep = {
+          slept += it
+          clock += it.toNanos()
+        },
+        now = { NOW },
+        timeout = timeout,
+      )
+    }
+
+    assertEquals(listOf(Duration.ofSeconds(6)), slept, "the request took 4 of the 10 seconds")
+  }
+
+  @Test
+  @DisplayName("Should time out when the deadline passes during a later wait, after polls that found the run still running")
+  fun shouldTimeOutInALaterWait() {
+    var clock = 0L
+    val details = startupDetails().also { it.tiContext.executionTimeout = 6 }
+    val timeout = ExecutionTimeout.of(details) { clock }!!.also { it.start {} }
+    val slept = mutableListOf<Duration>()
+    val transport = FakeTrigger(states = listOf("running", "running", "success"))
+
+    assertThrows(TaskTimeoutException::class.java) {
+      TriggerRunner.run(
+        TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(4)),
+        details,
+        Client(details, transport),
+        env = { null },
+        sleep = {
+          slept += it
+          clock += it.toNanos()
+        },
+        now = { NOW },
+        timeout = timeout,
+      )
+    }
+
+    assertEquals(listOf(Duration.ofSeconds(4), Duration.ofSeconds(2)), slept)
+    assertEquals(1, transport.polls)
+  }
+
+  @Test
+  @DisplayName("Should fail with a failure found in time, however long logging it takes")
+  fun shouldKeepAFailureFoundInTime() {
+    val cases =
+      listOf(
+        TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(1)) to
+          "downstream failed with failed state failed",
+        TriggerDagRun("downstream").config("fail_when_dag_is_paused", true) to "Dag downstream is paused",
+      )
+    for ((trigger, message) in cases) {
+      var clock = 0L
+      var slowLog = false
+      val details = startupDetails().also { it.tiContext.executionTimeout = 10 }
+      val timeout = ExecutionTimeout.of(details) { clock }!!.also { it.start {} }
+      val transport =
+        FakeTrigger(paused = true, states = listOf("failed")).also {
+          it.onPoll = { slowLog = true }
+          it.onPaused = { slowLog = trigger.settings["fail_when_dag_is_paused"] == true }
+        }
+      val seen = mutableListOf<Throwable>()
+      val savedNamed = Log.namedThresholds
+      // A log line moves the clock an hour once the failure is found, standing for a slow log.
+      Log.namedThresholds =
+        object : Map<String, Level> by emptyMap() {
+          override fun get(key: String): Level? {
+            if (slowLog) clock += Duration.ofHours(1).toNanos()
+            return null
+          }
+        }
+      try {
+        TriggerRunner.run(
+          trigger,
+          details,
+          Client(details, transport),
+          env = { null },
+          sleep = { clock += it.toNanos() },
+          now = { NOW },
+          timeout = timeout,
+        ) { e ->
+          // As TaskRunner does, which reads the clock once the failure reaches it.
+          seen += timeout.asTimeout(e, clock)
+          TaskResult.failure(shouldRetry = false)
+        }
+      } finally {
+        Log.namedThresholds = savedNamed
+      }
+
+      assertEquals(message, seen.single().message)
+    }
+  }
 
   @Test
   @DisplayName("Should trigger the run, record its link and succeed without waiting")

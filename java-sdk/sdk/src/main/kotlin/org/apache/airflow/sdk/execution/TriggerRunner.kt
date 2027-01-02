@@ -23,6 +23,7 @@
 package org.apache.airflow.sdk.execution
 
 import org.apache.airflow.sdk.Client
+import org.apache.airflow.sdk.TaskTimeoutException
 import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.DeferTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
@@ -56,7 +57,12 @@ internal object TriggerRunner {
    * leaves the task instance in.
    *
    * A task resumed by the triggerer reads its outcome from the event the
-   * trigger fired with, rather than triggering a second run.
+   * trigger fired with, rather than triggering a second run. Once [timeout] has passed, a
+   * task triggers no run. The trigger request is not timed, as in Python, so a request
+   * that fails reaches the policy with its own error, and a task that does not poll for
+   * its run keeps the outcome of its request. One that polls times out at the original
+   * deadline, sleeping no longer than the timeout has left so that it stops before the
+   * supervisor's SIGTERM.
    */
   fun run(
     trigger: TriggerDagRun,
@@ -66,9 +72,25 @@ internal object TriggerRunner {
     sleep: (Duration) -> Unit = { Thread.sleep(it.toMillis()) },
     now: () -> OffsetDateTime = { OffsetDateTime.now(ZoneOffset.UTC) },
     randomSuffix: () -> String = ::randomRunIdSuffix,
+    timeout: ExecutionTimeout? = null,
+    fail: (Throwable) -> Any = { TaskResult.failure(request.tiContext?.shouldRetry == true) },
   ): Any {
+    val failed = { message: String ->
+      val error = IllegalStateException(message)
+      // The clock is read before logging, so that a slow log line cannot turn a failure found in time
+      // into a timeout.
+      val failure =
+        try {
+          timeout?.stop()
+          error
+        } catch (e: TaskTimeoutException) {
+          timeout!!.timeoutException(error)
+        }
+      logger.error(message)
+      fail(failure)
+    }
     val nextMethod = request.tiContext?.nextMethod as String?
-    if (nextMethod != null) return resume(trigger, request, nextMethod)
+    if (nextMethod != null) return resume(trigger, request, nextMethod, failed)
 
     val runAfter = asOffsetDateTime(trigger.settings["run_after"])
     // `DagRun.generate_run_id`: a run the task gave only a run_after has no logical date, and is
@@ -87,11 +109,14 @@ internal object TriggerRunner {
         ?: ("manual__${pythonIsoformat(namesRun)}" + if (logicalDate == null) "_${randomSuffix()}" else "")
 
     if (trigger.flag("fail_when_dag_is_paused") && client.impl.isDagPaused(trigger.dagId)) {
-      return failed(request, "Dag ${trigger.dagId} is paused")
+      return failed("Dag ${trigger.dagId} is paused")
     }
 
     logger.info("Triggering Dag Run.", mapOf("trigger_dag_id" to trigger.dagId))
     client.setXCom(LINK_XCOM_KEY, dagRunUrl(env, trigger.dagId, runId))
+    // As in Python, whose timer ends before the trigger request, the request is not timed, so a
+    // request that fails reaches the policy with its own error. A task that polls resumes the clock.
+    timeout?.stop()
     val alreadyExists =
       client.impl.triggerDagRun(
         dagId = trigger.dagId,
@@ -133,16 +158,27 @@ internal object TriggerRunner {
       return defer(trigger, request, runId, pokeInterval, env)
     }
 
+    timeout?.resume()
     while (true) {
       logger.info(
         "Waiting for dag run to complete execution in allowed state.",
         mapOf("dag_id" to trigger.dagId, "run_id" to runId, "allowed_state" to allowedStates(trigger)),
       )
+      val left = timeout?.remaining()
+      if (left != null && left <= pokeInterval) {
+        // Not left to check(): a sleep can return just before the deadline, and the task would poll again.
+        sleep(left)
+        throw timeout.timeoutException(null)
+      }
       sleep(pokeInterval)
+      timeout?.check()
       val state = client.impl.getDagRunState(trigger.dagId, runId)
+      // A state read after the deadline is a timeout, whatever it is, as in Go and TypeScript. One read
+      // in time stands, so the clock stops before the state is logged.
+      timeout?.stop()
       if (state in failedStates(trigger)) {
         logger.error("DagRun finished with failed state.", mapOf("dag_id" to trigger.dagId, "state" to state))
-        return failed(request, "${trigger.dagId} failed with failed state $state")
+        return failed("${trigger.dagId} failed with failed state $state")
       }
       if (state in allowedStates(trigger)) {
         logger.info("DagRun finished with allowed state.", mapOf("dag_id" to trigger.dagId, "state" to state))
@@ -152,6 +188,7 @@ internal object TriggerRunner {
         "DagRun not yet in allowed or failed state.",
         mapOf("dag_id" to trigger.dagId, "state" to state),
       )
+      timeout?.resume()
     }
   }
 
@@ -186,21 +223,21 @@ internal object TriggerRunner {
     trigger: TriggerDagRun,
     request: StartupDetails,
     nextMethod: String,
+    failed: (String) -> Any,
   ): Any {
     val kwargs = request.tiContext?.nextKwargs as? Map<*, *> ?: emptyMap<Any?, Any?>()
     if (nextMethod == TRIGGER_FAIL) {
       (kwargs["traceback"] as? List<*>)?.let { logger.error("Trigger failed:\n${it.joinToString("\n")}") }
-      return failed(request, (kwargs["error"] ?: "Unknown").toString())
+      return failed((kwargs["error"] ?: "Unknown").toString())
     }
     if (nextMethod != EXECUTE_COMPLETE) {
-      return failed(request, "Task cannot resume with next_method \"$nextMethod\"")
+      return failed("Task cannot resume with next_method \"$nextMethod\"")
     }
     val event =
       decodeEvent(kwargs["event"])
-        ?: return failed(request, "Task resumed with an event it cannot read: ${kwargs["event"]}")
+        ?: return failed("Task resumed with an event it cannot read: ${kwargs["event"]}")
     val runIds =
       event["run_ids"] as? List<*> ?: return failed(
-        request,
         "Task resumed with an event it cannot read: ${kwargs["event"]}",
       )
     val failedRunIds =
@@ -217,7 +254,6 @@ internal object TriggerRunner {
       }
     if (failedRunIds.isNotEmpty()) {
       return failed(
-        request,
         "${trigger.dagId} failed with failed states ${failedStates(trigger)} for run_ids $failedRunIds",
       )
     }
@@ -236,14 +272,6 @@ internal object TriggerRunner {
     if (items.size != 2) return null
     val data = items[1] as? Map<*, *> ?: return null
     return data.entries.associate { (key, value) -> key.toString() to value }
-  }
-
-  private fun failed(
-    request: StartupDetails,
-    message: String,
-  ): Any {
-    logger.error(message)
-    return TaskResult.failure(request.tiContext?.shouldRetry == true)
   }
 
   private fun allowedStates(trigger: TriggerDagRun): List<String> =

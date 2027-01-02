@@ -30,6 +30,7 @@ import org.apache.airflow.sdk.execution.comm.ErrorResponse
 import org.apache.airflow.sdk.execution.comm.GetConnection
 import org.apache.airflow.sdk.execution.comm.GetDag
 import org.apache.airflow.sdk.execution.comm.GetDagRunState
+import org.apache.airflow.sdk.execution.comm.GetTaskRescheduleStartDate
 import org.apache.airflow.sdk.execution.comm.GetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.GetVariable
 import org.apache.airflow.sdk.execution.comm.GetXCom
@@ -38,9 +39,11 @@ import org.apache.airflow.sdk.execution.comm.GetXComSequenceItem
 import org.apache.airflow.sdk.execution.comm.GetXComSequenceSlice
 import org.apache.airflow.sdk.execution.comm.OKResponse
 import org.apache.airflow.sdk.execution.comm.PutVariable
+import org.apache.airflow.sdk.execution.comm.SetExecutionTimeout
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.SetXCom
 import org.apache.airflow.sdk.execution.comm.SkipDownstreamTasks
+import org.apache.airflow.sdk.execution.comm.TaskRescheduleStartDate
 import org.apache.airflow.sdk.execution.comm.TaskStateStoreResult
 import org.apache.airflow.sdk.execution.comm.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.VariableResult
@@ -48,6 +51,7 @@ import org.apache.airflow.sdk.execution.comm.XComCountResponse
 import org.apache.airflow.sdk.execution.comm.XComResult
 import org.apache.airflow.sdk.execution.comm.XComSequenceIndexResult
 import org.apache.airflow.sdk.execution.comm.XComSequenceSliceResult
+import org.apache.airflow.sdk.toDateTime
 import java.time.OffsetDateTime
 import java.util.UUID
 
@@ -196,6 +200,22 @@ interface Client {
     taskId: String,
     key: String,
   ): Any? = throw UnsupportedOperationException("GetXCom with previous_iteration")
+
+  /**
+   * When try [tryNumber] of task instance [tiId] was first rescheduled, or `null` when it was not. It
+   * has a body so that a Client written for a test that does not reschedule need not implement it.
+   */
+  fun getTaskRescheduleStartDate(
+    tiId: UUID,
+    tryNumber: Int,
+  ): OffsetDateTime? = throw UnsupportedOperationException("GetTaskRescheduleStartDate")
+
+  /**
+   * Tells the supervisor the task's `execution_timeout`, so that it restarts its own deadline for the
+   * task from now. It has a body so that a Client written for a test, which has no supervisor, need not
+   * implement it.
+   */
+  fun setExecutionTimeout(seconds: Double) {}
 }
 
 /**
@@ -457,4 +477,20 @@ class CoordinatorClient(
 
   override fun isDagPaused(dagId: String): Boolean =
     runBlocking { exec.communicate<DagResult>(GetDag().also { it.dagId = dagId }) }.isPaused == true
+
+  override fun getTaskRescheduleStartDate(
+    tiId: UUID,
+    tryNumber: Int,
+  ): OffsetDateTime? {
+    val message =
+      GetTaskRescheduleStartDate().also {
+        it.tiId = tiId
+        it.tryNumber = tryNumber
+      }
+    return runBlocking { exec.communicate<TaskRescheduleStartDate>(message) }.startDate.toDateTime()
+  }
+
+  override fun setExecutionTimeout(seconds: Double) {
+    runBlocking { exec.communicate<Unit>(SetExecutionTimeout().also { it.timeoutSeconds = seconds }) }
+  }
 }

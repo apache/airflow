@@ -48,6 +48,19 @@ internal class Cancellation : AutoCloseable {
   @Volatile
   private var hook: (() -> Unit)? = null
 
+  /**
+   * Holds the first stop signal, and lets a second one stop the JVM, for a task that did not hold
+   * them while it ran, so that its retry policy can decide and the SDK can send the result. The trap
+   * stays open until [close].
+   */
+  fun holdForPolicy() {
+    if (trap != null) return
+    trap = trapStopSignals(::takeSignal)
+    if (trap == null) {
+      logger.warning("The SDK cannot catch SIGTERM or SIGINT in this JVM, so a stop signal can end the retry policy")
+    }
+  }
+
   fun check(): Boolean {
     throwIfTaskCannotSeeRequest()
     return requested.count == 0L

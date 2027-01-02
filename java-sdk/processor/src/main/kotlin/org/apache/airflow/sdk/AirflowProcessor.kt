@@ -23,6 +23,7 @@ package org.apache.airflow.sdk
 
 import com.squareup.javapoet.ClassName
 import com.squareup.javapoet.CodeBlock
+import com.squareup.javapoet.FieldSpec
 import com.squareup.javapoet.JavaFile
 import com.squareup.javapoet.MethodSpec
 import com.squareup.javapoet.ParameterizedTypeName
@@ -35,10 +36,12 @@ import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
 import org.apache.airflow.sdk.internal.GROUP_ID
 import org.apache.airflow.sdk.internal.Loops
+import org.apache.airflow.sdk.internal.PreparedTask
 import org.apache.airflow.sdk.internal.Refs
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TaskArgs
 import org.apache.airflow.sdk.internal.TypeRef
+import org.apache.airflow.sdk.internal.ValueTask
 import org.apache.airflow.sdk.internal.deriveJoinNodeIds
 import org.apache.airflow.sdk.internal.foldArgName
 import org.apache.airflow.sdk.internal.registrarName
@@ -116,6 +119,7 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
   "org.apache.airflow.sdk.Airflow.OnKill",
   "org.apache.airflow.sdk.Airflow.Params",
   "org.apache.airflow.sdk.Airflow.Result",
+  "org.apache.airflow.sdk.Airflow.RetryPolicy",
 )
 @SupportedSourceVersion(SourceVersion.RELEASE_11)
 class AirflowProcessor : AbstractProcessor() {
@@ -181,6 +185,11 @@ class AirflowProcessor : AbstractProcessor() {
     }
     roundEnv.getElementsAnnotatedWith(Airflow.OnKill::class.java).filterIsInstance<ExecutableElement>().forEach { el ->
       runCatching { checkKillHook(el) }.onFailure { e ->
+        processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
+      }
+    }
+    roundEnv.getElementsAnnotatedWith(Airflow.RetryPolicy::class.java).filterIsInstance<ExecutableElement>().forEach { el ->
+      runCatching { checkRetryPolicy(el) }.onFailure { e ->
         processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
       }
     }
@@ -350,6 +359,7 @@ class AirflowProcessor : AbstractProcessor() {
     explicitConfig(el, DAG_ANNOTATION, DAG_STRUCTURAL_ATTRIBUTES, SchemaFields.DAG).forEach { (key, value) ->
       buildMethod.addStatement($$"dag.config($S, $L)", key, value)
     }
+    findRetryPolicy(el, "")?.let { buildMethod.addStatement($$"dag.retryPolicy($L)", retryPolicyCode(it)) }
     val taskIds = CodeBlock.join(declarations.map { CodeBlock.of($$"$S", it.id) }, ", ")
     val groupIds = CodeBlock.join(scope.allGroups().map { CodeBlock.of($$"$S", it.fullId) }, ", ")
     val loops = scope.allGroups().filter { it.maxIterations != null }
@@ -695,7 +705,15 @@ class AirflowProcessor : AbstractProcessor() {
     explicitConfig(decl.method, declared.annotation, TASK_STRUCTURAL_ATTRIBUTES, table).forEach { (key, value) ->
       taskDef.add($$".config($S, $L)", key, value)
     }
+    val policy = findLocalTaskId(decl.method)?.let { findRetryPolicy(decl.owner, it) }
+    if (policy != null && retryPolicyForm(policy) != RetryPolicyForm.FACTORY) {
+      taskDef.add($$".retryPolicy($L)", retryPolicyCode(policy))
+    }
     var code = taskDef.build()
+    if (policy != null && retryPolicyForm(policy) == RetryPolicyForm.FACTORY) {
+      // The wiring calls a task method once per use, so the factory runs when the task is registered.
+      code = CodeBlock.of($$"$T.retryPolicyFactory($L, () -> $L)", REFS_TYPE, code, retryPolicyCode(policy))
+    }
     if (decl.method.getAnnotation(Airflow.Result::class.java) != null) {
       code = CodeBlock.of($$"$T.returnsDagResult($L)", REFS_TYPE, code)
     }
@@ -1022,6 +1040,11 @@ class AirflowProcessor : AbstractProcessor() {
    */
   private fun TypeMirror.isView(view: ClassName): Boolean = toString().let { it == view.canonicalName() || it == view.simpleName() }
 
+  private fun isException(type: TypeMirror): Boolean =
+    with(processingEnv) {
+      typeUtils.isAssignable(type, elementUtils.getTypeElement(Exception::class.java.canonicalName).asType())
+    }
+
   private fun isUnchecked(type: TypeMirror): Boolean =
     with(processingEnv) {
       listOf(RuntimeException::class.java, Error::class.java).any {
@@ -1199,6 +1222,135 @@ class AirflowProcessor : AbstractProcessor() {
     }
   }
 
+  /** The [Airflow.RetryPolicy] method of [owner] for task [taskId], or for the Dag when [taskId] is empty. */
+  private fun findRetryPolicy(
+    owner: TypeElement,
+    taskId: String,
+  ): ExecutableElement? =
+    owner.enclosedElements
+      .filterIsInstance<ExecutableElement>()
+      .firstOrNull { it.getAnnotation(Airflow.RetryPolicy::class.java)?.task == taskId }
+
+  /** Which of the two forms of [Airflow.RetryPolicy] [method] has, or null for neither. */
+  private fun retryPolicyForm(method: ExecutableElement): RetryPolicyForm? =
+    with(processingEnv) {
+      val params = method.parameters.map { it.asType() }
+      when {
+        params.size == 2 &&
+          isType(params[0], THROWABLE_TYPE) &&
+          isType(params[1], RETRY_CONTEXT_TYPE) &&
+          isType(method.returnType, RETRY_DECISION_TYPE) -> RetryPolicyForm.POLICY
+        params.isEmpty() && isAssignableTo(method.returnType, RETRY_POLICY_TYPE) -> RetryPolicyForm.FACTORY
+        else -> null
+      }
+    }
+
+  /**
+   * The policy [method] gives: the call of a factory, which runs when the Dag is built, or a lambda
+   * that calls the policy method on each failure. The lambda's parameter names cannot clash with a
+   * task method's parameters, which the enclosing wiring method takes.
+   */
+  private fun retryPolicyCode(method: ExecutableElement): CodeBlock {
+    val owner = ClassName.get(method.enclosingElement as TypeElement)
+    return when (retryPolicyForm(method)) {
+      RetryPolicyForm.FACTORY -> CodeBlock.of($$"new $T().$L()", owner, method.simpleName)
+      else -> CodeBlock.of($$"(error$$, context$$) -> new $T().$L(error$$, context$$)", owner, method.simpleName)
+    }
+  }
+
+  /**
+   * Rejects an [Airflow.RetryPolicy] method outside a class of the Dag, of another form, private,
+   * static or abstract, a factory that throws a checked exception, a second method for the same task
+   * or for the Dag, and one that names a task its class does not declare.
+   */
+  private fun checkRetryPolicy(method: ExecutableElement) {
+    val name = method.simpleName
+    val owner = method.enclosingElement as TypeElement
+    val taskId = method.getAnnotation(Airflow.RetryPolicy::class.java).task
+    val inDag = owner.getAnnotation(Airflow.Dag::class.java) != null
+    val inGroup = owner.getAnnotation(Airflow.TaskGroup::class.java) != null || owner.getAnnotation(Airflow.Loop::class.java) != null
+    val methods = owner.enclosedElements.filterIsInstance<ExecutableElement>()
+    require(inDag || inGroup) {
+      val handlers = methods.any { it.getAnnotation(Airflow.TaskHandler::class.java) != null }
+      "@Airflow.RetryPolicy method '$name' must be in an @Airflow.Dag class, or in the @Airflow.TaskGroup or " +
+        "@Airflow.Loop class that declares its task, and class ${owner.simpleName} is neither, so nothing would " +
+        "use it" + if (handlers) "; a task handler takes no retry policy" else ""
+    }
+    require(TaskKind.declaring.none { kind -> method.annotationMirrors.any { it.names(kind.annotation) } }) {
+      "@Airflow.RetryPolicy method '$name' also declares a task; put the policy on a method of its own and name " +
+        "the task with @Airflow.RetryPolicy(task = ...)"
+    }
+    require(taskId.isNotEmpty() || inDag) {
+      "@Airflow.RetryPolicy method '$name' sets no task, so it is the Dag's policy and must be in the @Airflow.Dag class"
+    }
+    require(method.modifiers.none { it == Modifier.PRIVATE || it == Modifier.STATIC || it == Modifier.ABSTRACT }) {
+      "@Airflow.RetryPolicy method '$name' must not be private, static or abstract"
+    }
+    val form = retryPolicyForm(method) ?: throw IllegalArgumentException(retryPolicyFormError(method))
+    // What the generated call can throw, with each thrown type variable as javac infers it there.
+    val thrown = method.thrownTypes.map { inferredThrownType(it) }
+    if (form == RetryPolicyForm.FACTORY) {
+      val checked = thrown.filterNot { isUnchecked(it) }
+      require(checked.isEmpty()) {
+        "@Airflow.RetryPolicy method '$name' returns a RetryPolicy, so it runs when the Dag is built, where a " +
+          "checked exception cannot be thrown; it must not throw: ${checked.joinToString()}"
+      }
+    } else {
+      // The generated RetryPolicy.evaluate throws Exception, so the method may throw any Exception, but no
+      // other checked Throwable.
+      val beyond = thrown.filterNot { isUnchecked(it) || isException(it) }
+      require(beyond.isEmpty()) {
+        "@Airflow.RetryPolicy method '$name' is called from RetryPolicy.evaluate, which throws Exception; it " +
+          "must not throw: ${beyond.joinToString()}"
+      }
+    }
+    // Report a second policy for the same task once, on the method that repeats it.
+    val first = methods.first { it.getAnnotation(Airflow.RetryPolicy::class.java)?.task == taskId }
+    require(first == method) {
+      val target = if (taskId.isEmpty()) "the Dag" else "task '$taskId'"
+      "Class ${owner.simpleName} declares more than one @Airflow.RetryPolicy method for $target; " +
+        "'${first.simpleName}' already gives its policy"
+    }
+    require(
+      taskId.isEmpty() || methods.any { it.getAnnotation(Airflow.TaskHandler::class.java) == null && findLocalTaskId(it) == taskId },
+    ) {
+      "@Airflow.RetryPolicy method '$name' names task '$taskId', but class ${owner.simpleName} declares no such " +
+        "task; the method must be in the class that declares the task, and name it without its group's prefix"
+    }
+  }
+
+  /** Why [method] has neither form of [Airflow.RetryPolicy], naming the form its parameters point to. */
+  private fun retryPolicyFormError(method: ExecutableElement): String {
+    val name = method.simpleName
+    val params = method.parameters.joinToString(", ") { it.asType().toString() }
+    return when (method.parameters.size) {
+      0 ->
+        "@Airflow.RetryPolicy method '$name' takes nothing, so it is a factory and must return RetryPolicy, not " +
+          "${method.returnType}"
+      2 ->
+        "@Airflow.RetryPolicy method '$name' takes two parameters, so it is the policy and must take (Throwable, " +
+          "RetryContext) and return RetryDecision, not take ($params) and return ${method.returnType}"
+      else ->
+        "@Airflow.RetryPolicy method '$name' must take (Throwable, RetryContext) and return RetryDecision, or take " +
+          "nothing and return RetryPolicy"
+    }
+  }
+
+  /**
+   * [type] as javac infers it at the generated call. A thrown type variable bounded by no more than
+   * `Exception`, `Throwable` or `Object` is inferred as `RuntimeException`, and one with a tighter bound
+   * as that bound (JLS 18.4).
+   */
+  private fun inferredThrownType(type: TypeMirror): TypeMirror {
+    if (type.kind != TypeKind.TYPEVAR) return type
+    val bound = (type as javax.lang.model.type.TypeVariable).upperBound
+    val loose =
+      listOf(Exception::class.java, Throwable::class.java, Any::class.java).any {
+        processingEnv.typeUtils.isSameType(bound, processingEnv.elementUtils.getTypeElement(it.canonicalName).asType())
+      }
+    return if (loose) processingEnv.elementUtils.getTypeElement(RuntimeException::class.java.canonicalName).asType() else bound
+  }
+
   /** Returns the ID under which [method] declares a task in its own class, or null if [method] does not declare a task. */
   private fun findLocalTaskId(method: ExecutableElement): String? {
     val kind = TaskKind.declaring.firstOrNull { kind -> method.annotationMirrors.any { it.names(kind.annotation) } }
@@ -1221,23 +1373,41 @@ class AirflowProcessor : AbstractProcessor() {
   }
 
   private fun buildTask(decl: TaskDeclaration): TypeSpec {
+    val inner = decl.method
+    // The SDK pushes what the method returns, once it knows the task returned within its execution_timeout.
+    val returnsValue = decl.kind in TaskKind.result && inner.returnType.kind != TypeKind.VOID
     val executeSpec =
       MethodSpec
-        .methodBuilder(decl.kind.bodyMethod)
+        .methodBuilder(if (returnsValue) "call" else decl.kind.bodyMethod)
         .addAnnotation(Override::class.java)
         .addModifiers(Modifier.PUBLIC)
         .returns(
-          when (decl.kind) {
-            TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER -> TypeName.VOID
-            TaskKind.CONDITION -> TypeName.BOOLEAN
-            TaskKind.SWITCH -> TASK_CLASS_TYPE
-            TaskKind.UNTIL -> LOOP_DECISION_TYPE
+          when {
+            returnsValue -> TypeName.OBJECT
+            else ->
+              when (decl.kind) {
+                TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER -> TypeName.VOID
+                TaskKind.CONDITION -> TypeName.BOOLEAN
+                TaskKind.SWITCH -> TASK_CLASS_TYPE
+                TaskKind.UNTIL -> LOOP_DECISION_TYPE
+              }
           },
         ).addParameter(CONTEXT_TYPE, "context")
         .addParameter(CLIENT_TYPE, "client")
         .addException(Exception::class.java)
 
-    val inner = decl.method
+    // The task's arguments are read in prepare, which the SDK calls before it starts the
+    // execution_timeout clock, and held in fields of the same names for the task method.
+    val prepareSpec =
+      MethodSpec
+        .methodBuilder("prepare")
+        .addAnnotation(Override::class.java)
+        .addModifiers(Modifier.PUBLIC)
+        .addParameter(CONTEXT_TYPE, "context")
+        .addParameter(CLIENT_TYPE, "client")
+        .addException(Exception::class.java)
+    val fields = mutableListOf<FieldSpec>()
+
     val dataByName = decl.dataParams.associateBy { it.name }
     val innerArgs =
       with(processingEnv) {
@@ -1268,13 +1438,14 @@ class AirflowProcessor : AbstractProcessor() {
             }
           else -> CodeBlock.of($$"new $T<$T>() {}", TYPE_REF_TYPE, TypeName.get(value))
         }
-      executeSpec.addStatement($$"$T $L = $T.of(context, $L)", TypeName.get(param.asType()), LOOP_LOCAL, LOOPS_TYPE, target)
+      fields += FieldSpec.builder(TypeName.get(param.asType()), LOOP_LOCAL, Modifier.PRIVATE).build()
+      prepareSpec.addStatement($$"this.$L = $T.of(context, $L)", LOOP_LOCAL, LOOPS_TYPE, target)
     }
     val taken = decl.dataParams.mapTo(mutableSetOf()) { it.local }
     val argsLocal = generateSequence("args") { "${it}_" }.first { it !in taken }
     val flatParams = decl.dataParams.filterNot { it.isTaskInput }
     if (flatParams.isNotEmpty()) {
-      executeSpec.addStatement(
+      prepareSpec.addStatement(
         $$"$T $L = $T.of(context, client, $L)",
         TASK_ARGS_TYPE,
         argsLocal,
@@ -1284,16 +1455,16 @@ class AirflowProcessor : AbstractProcessor() {
     }
     decl.dataParams.forEach { param ->
       val paramType = TypeName.get(param.type)
+      fields += FieldSpec.builder(paramType, param.local, Modifier.PRIVATE).build()
       if (param.isTaskInput) {
-        executeSpec.addStatement(
-          $$"$T $L = $T.bindInput(context, client, $T.class)",
-          paramType,
+        prepareSpec.addStatement(
+          $$"this.$L = $T.bindInput(context, client, $T.class)",
           param.local,
           ARG_VALUES_TYPE,
           paramType,
         )
       } else {
-        executeSpec.addStatement($$"$T $L = $L", paramType, param.local, positionalAccess(argsLocal, param))
+        prepareSpec.addStatement($$"this.$L = $L", param.local, positionalAccess(argsLocal, param))
       }
     }
 
@@ -1317,9 +1488,8 @@ class AirflowProcessor : AbstractProcessor() {
         $$"return new $${LOOP_DECISION_TYPE.canonicalName()}($L.$L($L))"
       // The SDK pushes a decider's choice itself, after it has skipped what the choice rules out, and
       // a gate's decision once it has told Airflow.
-      decl.kind.refType != null || decl.kind == TaskKind.UNTIL -> $$"return $L.$L($L)"
-      inner.returnType.kind == TypeKind.VOID -> $$"$L.$L($L)"
-      else -> $$"client.setXCom($L.$L($L))"
+      decl.kind.refType != null || decl.kind == TaskKind.UNTIL || returnsValue -> $$"return $L.$L($L)"
+      else -> $$"$L.$L($L)"
     }.also {
       executeSpec.addStatement(
         it,
@@ -1333,9 +1503,13 @@ class AirflowProcessor : AbstractProcessor() {
       TypeSpec
         .classBuilder(decl.className)
         .addModifiers(Modifier.PUBLIC, Modifier.FINAL, Modifier.STATIC)
-        .addMethod(executeSpec.build())
+        .addFields(fields)
+    if (fields.isNotEmpty()) task.addMethod(prepareSpec.build())
+    task.addMethod(executeSpec.build())
     // StoppableTask extends Task, so a class with a hook does not also need to implement Task.
-    if (hook == null || decl.kind.taskInterface != TASK_TYPE) task.addSuperinterface(decl.kind.taskInterface)
+    val taskInterface = if (returnsValue) VALUE_TASK_TYPE else decl.kind.taskInterface
+    if (hook == null || taskInterface != TASK_TYPE) task.addSuperinterface(taskInterface)
+    if (fields.isNotEmpty()) task.addSuperinterface(PREPARED_TASK_TYPE)
     if (hook != null) {
       task
         .addSuperinterface(STOPPABLE_TASK_TYPE)
@@ -1375,7 +1549,8 @@ class AirflowProcessor : AbstractProcessor() {
    */
   private fun collectDataParams(method: ExecutableElement): List<DataParam> {
     val params = mutableListOf<DataParam>()
-    val taken = mutableSetOf("context", "client", LOOP_LOCAL)
+    // A data parameter's local is also a field of the generated task, beside a hook's "instance".
+    val taken = mutableSetOf("context", "client", LOOP_LOCAL, "instance")
     with(processingEnv) {
       require(method.parameters.count { isLoop(it.asType()) } <= 1) {
         "Task method '${method.simpleName}' declares more than one Loop parameter"
@@ -1560,6 +1735,8 @@ private val ARG_TYPE = ClassName.get(Arg::class.java)
 private val TASK_HANDLE_TYPE = ClassName.get(TaskRef::class.java)
 private val TASK_TYPE = ClassName.get(Task::class.java)
 private val STOPPABLE_TASK_TYPE = ClassName.get(StoppableTask::class.java)
+private val VALUE_TASK_TYPE = ClassName.get(ValueTask::class.java)
+private val PREPARED_TASK_TYPE = ClassName.get(PreparedTask::class.java)
 private val CONDITION_TASK_TYPE = ClassName.get(ConditionTask::class.java)
 private val CONDITION_REF_TYPE = ClassName.get(ConditionRef::class.java)
 private val SWITCH_TASK_TYPE = ClassName.get(SwitchTask::class.java)
@@ -1567,6 +1744,14 @@ private val SWITCH_REF_TYPE = ClassName.get(SwitchRef::class.java)
 private val TASK_CLASS_TYPE =
   ParameterizedTypeName.get(ClassName.get(Class::class.java), WildcardTypeName.subtypeOf(TASK_TYPE))
 private val TRIGGER_TYPE = ClassName.get(TriggerDagRun::class.java)
+private val THROWABLE_TYPE = ClassName.get(Throwable::class.java)
+private val RETRY_CONTEXT_TYPE = ClassName.get(RetryContext::class.java)
+private val RETRY_DECISION_TYPE = ClassName.get(RetryDecision::class.java)
+private val RETRY_POLICY_TYPE = ClassName.get(RetryPolicy::class.java)
+
+/** The two forms of an [Airflow.RetryPolicy] method. */
+private enum class RetryPolicyForm { POLICY, FACTORY }
+
 private val VOID_TYPE = ClassName.get("java.lang", "Void")
 private val BOXED_BOOLEAN_TYPE = ClassName.get("java.lang", "Boolean")
 private val DEPS_TYPE = ClassName.get(Deps::class.java)
@@ -1681,6 +1866,11 @@ private fun ProcessingEnvironment.isType(
   t: TypeMirror,
   c: ClassName,
 ): Boolean = typeUtils.isSameType(t, elementUtils.getTypeElement(c.canonicalName()).asType())
+
+private fun ProcessingEnvironment.isAssignableTo(
+  t: TypeMirror,
+  c: ClassName,
+): Boolean = typeUtils.isAssignable(t, elementUtils.getTypeElement(c.canonicalName()).asType())
 
 /**
  * Emits the read for one flat data parameter, bound at its position. A

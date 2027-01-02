@@ -31,8 +31,14 @@ package org.apache.airflow.sdk
  * instead of letting the JVM exit. The SDK then makes [Context.isCancelled]
  * return true and calls [onKill]. A signal that arrives before the SDK starts
  * the task, and any later signal, goes to the JVM, which by default runs its
- * shutdown hooks and exits. The JVM handles every signal this way for a task that
- * does not implement this interface. If the SDK can catch neither signal, for
+ * shutdown hooks and exits. The JVM handles every signal this way while a task
+ * that does not implement this interface runs. Once a task of either kind has
+ * returned or thrown and its [RetryPolicy] runs, the SDK holds a first signal
+ * without calling [onKill], and a second one stops the JVM. A task of this type
+ * that fails after a stop request asks its retry policy about what it threw, or about a
+ * [TaskTimeoutException] once its `execution_timeout` has passed, as in Python. A policy still
+ * running when Airflow stops the task has until the supervisor's SIGKILL, `[core]
+ * killed_task_cleanup_time` seconds after its SIGTERM, to decide. If the SDK can catch neither signal, for
  * example because the JVM runs with `-Xrs`, the SDK fails the task before the
  * task starts. Airflow does not retry the task.
  *

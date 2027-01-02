@@ -1,0 +1,5 @@
+A task that returns after its ``execution_timeout`` now fails with a timeout
+
+A task that returned after its ``execution_timeout`` had passed, but before the supervisor's ``SIGTERM`` ended it,
+used to succeed. It now fails with a ``TaskTimeoutException``, which its retry policy sees, as a Python task fails
+with ``AirflowTaskTimeout``. Raise ``execution_timeout`` for a task that is expected to run past it.

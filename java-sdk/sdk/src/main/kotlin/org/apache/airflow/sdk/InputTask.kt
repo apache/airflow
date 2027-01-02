@@ -51,13 +51,15 @@ import kotlin.Throws
 interface InputTask<I : TaskInput> : Task {
   /**
    * Resolves this task's declared input, then runs [execute]. Implementations
-   * override the three-argument [execute] instead of this method.
+   * override the three-argument [execute] instead of this method. The SDK binds
+   * the input before it starts the task's `execution_timeout`, and this method
+   * takes that input rather than reading it again.
    */
   @Throws(Exception::class)
   override fun execute(
     context: Context,
     client: Client,
-  ) = execute(context, client, ArgValues.bindInput(context, client, inputType()))
+  ) = execute(context, client, context.boundInput?.let { inputType().cast(it) } ?: ArgValues.bindInput(context, client, inputType()))
 
   /**
    * Executes this task.
@@ -86,3 +88,9 @@ interface InputTask<I : TaskInput> : Task {
  */
 @Suppress("UNCHECKED_CAST")
 private fun <I : TaskInput> InputTask<I>.inputType(): Class<I> = resolveInputType(javaClass) as Class<I>
+
+/** Binds this task's input, which the SDK does before it starts the task's `execution_timeout`. */
+internal fun InputTask<*>.bindInput(
+  context: Context,
+  client: Client,
+): TaskInput = ArgValues.bindInput(context, client, inputType())

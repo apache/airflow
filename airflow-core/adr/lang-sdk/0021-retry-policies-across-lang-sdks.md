@@ -370,9 +370,14 @@ Starting a process for every evaluation costs far more than a call to the sideca
 - The TypeScript and Go runtimes stop a task at `execution_timeout` themselves, so it fails through
   the normal path and its policy runs before the supervisor's SIGTERM, `killed_task_cleanup_time`
   later. A Python reference then gets that window minus a few seconds, so with both defaults at 60
-  seconds, `retry_policy_timeout` should be lower. The Java runtime does not stop a task at
-  `execution_timeout` yet, so until it does, only a `StoppableTask` reaches its policy, before
-  SIGKILL.
+  seconds, `retry_policy_timeout` should be lower. In the Java runtime, a task that returns or
+  throws after `execution_timeout` reaches its policy as a `TaskTimeoutException`. An
+  `AirflowFailException` still fails it at once, and a misuse of the SDK still fails it without a
+  retry. A `TriggerDagRun` task's trigger request is not timed, as in Python, so a request that
+  fails reaches its policy with its own error, and a task that does not wait for its run, or defers
+  the wait, keeps the outcome of its request. One that polls for the run stops waiting at the
+  timeout. The runtime does not stop any other task at the timeout. A task still running when the
+  supervisor sends SIGTERM reaches its policy only if it is a `StoppableTask`, before SIGKILL.
 - A TypeScript or Go task that fails with no policy decision no longer puts its error in
   `retry_reason`, as for Python and Java tasks; the error stays in the task log.
 - Each SDK's `capabilities.yaml` adds a `retry-policy` capability, which goes into the compat matrix

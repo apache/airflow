@@ -30,7 +30,7 @@ import org.apache.airflow.sdk.execution.comm.DagRun.DagRunType as CommDagRunType
 
 private val logger = Logger(Context::class)
 
-private fun Any?.toDateTime(): OffsetDateTime? =
+internal fun Any?.toDateTime(): OffsetDateTime? =
   when (this) {
     null -> null
     is OffsetDateTime -> this
@@ -198,6 +198,9 @@ data class Context(
 
   // Set by the runtime for a task that runs in a task loop. A failed read is not kept, so a second call asks again.
   internal var loopReader: Lazy<Loop<Any?>>? = null
+
+  // Set by the runtime for an InputTask, whose input it binds before the task's execution_timeout starts.
+  internal var boundInput: TaskInput? = null
 
   /**
    * The iteration of a task loop that this task runs in, for a task in a loop's

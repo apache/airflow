@@ -852,6 +852,40 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  )
             |
             |  /**
+            |   * Marks the method that gives a task, or every task of the Dag, its
+            |   * [org.apache.airflow.sdk.RetryPolicy], which decides what to do when the task fails.
+            |   * Without [task], it is the policy of every task of the Dag that sets none, and goes in
+            |   * the [Dag] class. With [task], it is that task's own, and goes in the class that
+            |   * declares the task. The method's return type picks its form:
+            |   *
+            |   * ```java
+            |   * @Airflow.RetryPolicy
+            |   * public RetryPolicy dagPolicy() {
+            |   *   return RetryPolicies.rules(RetryRule.on(AuthException.class).then(RetryDecision.fail("bad credentials")));
+            |   * }
+            |   *
+            |   * @Airflow.RetryPolicy(task = "fetch_orders")
+            |   * public RetryDecision fetchOrdersPolicy(Throwable error, RetryContext context) {
+            |   *   return error instanceof RateLimitException ? RetryDecision.retry() : RetryDecision.useDefault();
+            |   * }
+            |   * ```
+            |   *
+            |   * A method that takes a `Throwable` and a [org.apache.airflow.sdk.RetryContext] and returns
+            |   * a [org.apache.airflow.sdk.RetryDecision] is the policy, and runs on each failure. A
+            |   * method that takes nothing and returns a `RetryPolicy` is called once when the Dag is
+            |   * built, so it can return rules, a chain, or [org.apache.airflow.sdk.RetryPolicies.none]
+            |   * for a task. It cannot throw a checked exception. Neither form can be private, static or
+            |   * abstract.
+            |   *
+            |   * @param task ID of the task, without its group's prefix; empty for the Dag's policy.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class RetryPolicy(
+            |    val task: String = "",
+            |  )
+            |
+            |  /**
             |   * Marks the nested class that declares this Dag's task graph.
             |   *
             |   * Declare it as a `static` nested class that implements the generated
