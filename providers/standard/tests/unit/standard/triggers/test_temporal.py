@@ -24,7 +24,7 @@ import pendulum
 import pytest
 
 from airflow.providers.common.compat.sdk import timezone
-from airflow.providers.standard.triggers.temporal import DateTimeTrigger, TimeDeltaTrigger
+from airflow.providers.standard.triggers.temporal import DateTimeTrigger, TimeDeltaTrigger, TimeOfDayTrigger
 from airflow.triggers.base import TriggerEvent
 from airflow.utils.state import TaskInstanceState
 
@@ -187,3 +187,50 @@ async def test_datetime_trigger_mocked(mock_sleep, mock_utcnow):
     result = trigger_task.result()
     assert isinstance(result, TriggerEvent)
     assert result.payload == trigger_moment
+
+
+def test_time_of_day_trigger_resolves_today_in_timezone():
+    """The moment is today at the target time in the given timezone, in UTC."""
+    trigger = TimeOfDayTrigger(target_time="10:00:00", tz="Asia/Singapore")
+    today = pendulum.now("Asia/Singapore").date()
+    expected = pendulum.datetime(today.year, today.month, today.day, 10, 0, tz="Asia/Singapore").in_timezone(
+        "UTC"
+    )
+    assert trigger.moment == expected
+    # Resolved once: a second read returns the same moment.
+    assert trigger.moment == expected
+
+
+def test_time_of_day_trigger_fixed_offset_timezone():
+    trigger = TimeOfDayTrigger(target_time=datetime.time(9, 0), tz=8 * 3600)
+    today = pendulum.now(pendulum.FixedTimezone(8 * 3600)).date()
+    expected = pendulum.datetime(
+        today.year, today.month, today.day, 9, 0, tz=pendulum.FixedTimezone(8 * 3600)
+    ).in_timezone("UTC")
+    assert trigger.moment == expected
+
+
+def test_time_of_day_trigger_serialization():
+    """Before resolution the wall-clock time round-trips; after, the moment does.
+
+    Persisting the resolved moment stops a trigger reconstructed after
+    midnight from moving the wait to the next day.
+    """
+    trigger = TimeOfDayTrigger(target_time="23:30:00", tz="Europe/Paris", end_from_trigger=True)
+    classpath, kwargs = trigger.serialize()
+    assert classpath == "airflow.providers.standard.triggers.temporal.TimeOfDayTrigger"
+    assert kwargs == {"target_time": "23:30:00", "tz": "Europe/Paris", "end_from_trigger": True}
+    assert TimeOfDayTrigger(**kwargs).moment == trigger.moment
+
+    classpath, kwargs = trigger.serialize()
+    assert kwargs == {"moment": trigger.moment, "end_from_trigger": True}
+    assert TimeOfDayTrigger(**kwargs).moment == trigger.moment
+
+
+def test_time_of_day_trigger_validation():
+    with pytest.raises(TypeError, match="exactly one of 'target_time' or 'moment'"):
+        TimeOfDayTrigger()
+    with pytest.raises(TypeError, match="exactly one of 'target_time' or 'moment'"):
+        TimeOfDayTrigger(target_time="10:00:00", moment=pendulum.datetime(2020, 1, 1, tz="UTC"))
+    with pytest.raises(ValueError, match="You cannot pass naive datetimes"):
+        TimeOfDayTrigger(moment=datetime.datetime(2020, 1, 1, 10, 0))
