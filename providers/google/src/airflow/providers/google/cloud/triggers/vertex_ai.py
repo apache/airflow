@@ -37,6 +37,7 @@ from airflow.providers.google.cloud.hooks.vertex_ai.custom_job import CustomJobA
 from airflow.providers.google.cloud.hooks.vertex_ai.hyperparameter_tuning_job import (
     HyperparameterTuningJobAsyncHook,
 )
+from airflow.providers.google.cloud.hooks.vertex_ai.notebook_service import NotebookServiceAsyncHook
 from airflow.providers.google.cloud.hooks.vertex_ai.pipeline_job import PipelineJobAsyncHook
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
@@ -499,3 +500,51 @@ class CustomJobTrigger(BaseTrigger):
                 "custom_job": types.custom_job.CustomJob.to_dict(custom_job),
             }
         )
+
+
+class CreateNotebookExecutionJobTrigger(BaseTrigger):
+    """Monitor a Colab Enterprise notebook execution by its full resource name."""
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        region: str,
+        gcp_conn_id: str,
+        poll_interval: int,
+        impersonation_chain: str | Sequence[str] | None,
+    ) -> None:
+        super().__init__()
+        self.name = name
+        self.region = region
+        self.gcp_conn_id = gcp_conn_id
+        self.poll_interval = poll_interval
+        self.impersonation_chain = impersonation_chain
+
+    def serialize(self) -> tuple[str, dict[str, Any]]:
+        return (
+            "airflow.providers.google.cloud.triggers.vertex_ai.CreateNotebookExecutionJobTrigger",
+            {
+                "name": self.name,
+                "region": self.region,
+                "gcp_conn_id": self.gcp_conn_id,
+                "poll_interval": self.poll_interval,
+                "impersonation_chain": self.impersonation_chain,
+            },
+        )
+
+    async def run(self) -> AsyncIterator[TriggerEvent]:
+        hook = NotebookServiceAsyncHook(
+            gcp_conn_id=self.gcp_conn_id, impersonation_chain=self.impersonation_chain
+        )
+        try:
+            await hook.wait_for_notebook_execution_job(
+                name=self.name, region=self.region, poll_interval=self.poll_interval
+            )
+        except Exception as exc:
+            message = str(exc)
+            if self.name not in message:
+                message = f"Failed to monitor notebook execution {self.name}: {exc}"
+            yield TriggerEvent({"status": "error", "name": self.name, "message": message})
+            return
+        yield TriggerEvent({"status": "success", "name": self.name, "message": None})

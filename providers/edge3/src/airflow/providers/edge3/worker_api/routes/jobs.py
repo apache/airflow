@@ -168,6 +168,10 @@ def state(
     state: Annotated[TaskInstanceState, WorkerApiDocs.state],
     session: SessionDep,
     task_instance_id: Annotated[UUID | None, Body(embed=True)] = None,
+    worker_name: Annotated[
+        str | None,
+        Body(embed=True, description="Worker that holds the claim. Required to return a job to the queue."),
+    ] = None,
 ) -> None:
     """Update the state of a job running on the edge worker."""
     job = session.scalar(
@@ -206,7 +210,24 @@ def state(
                 task_instance_id,
             )
         return
-    if job.state == TaskInstanceState.RUNNING and state in (
+    if job.state in (
+        TaskInstanceState.SUCCESS,
+        TaskInstanceState.FAILED,
+        TaskInstanceState.UP_FOR_RETRY,
+        TaskInstanceState.REMOVED,
+    ):
+        return
+    if state == TaskInstanceState.QUEUED and (
+        job.state != TaskInstanceState.RESTARTING or job.edge_worker != worker_name
+    ):
+        # A worker repeats the request if the response was lost. By then another worker can hold the job.
+        log.info(
+            "Edge worker %s does not hold an unstarted claim on job %s; not returning it to the queue.",
+            worker_name,
+            job.key,
+        )
+        return
+    if job.state in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING) and state in (
         TaskInstanceState.SUCCESS,
         TaskInstanceState.FAILED,
     ):

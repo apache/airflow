@@ -249,6 +249,8 @@ When unit tests run, selective checks narrow *which* test types execute, separat
   changed source file is left over after removing provider files, test files, UI files, etc. — i.e.
   something "core/other" changed — *all* core test types are added, because a core change can affect
   anything. In full mode, or when `uv.lock` changed, all core types run unconditionally.
+  A change to a provider's plugins adds `API` and `Other`, because core tests in those types expect
+  the exact set of plugins that all providers register.
 * **Provider test types** (`_get_providers_test_types_to_run`): empty on non-`main` branches. In full
   mode (or when dependencies were upgraded) → `Providers` (all). Otherwise selective checks compute the
   **affected providers** from the changed files and add their **direct upstream and downstream
@@ -292,6 +294,7 @@ representative examples (file → effect):
 | `README.md` only                                      | (almost) nothing                                                      | `.md`/`.txt` are text-non-doc; on a push this even skips full tests |
 | `airflow-core/docs/...rst`                            | `docs_build` (+ CI image)                                             | matches `DOC_FILES`; docs need the CI image to render |
 | `providers/amazon/.../s3.py`                          | unit tests with `Providers[amazon, …dependents]` + `Always`          | a provider file → only that provider and its direct dependents |
+| `providers/databricks/.../plugins/databricks_workflow.py` | as for any provider file, + the `API` and `Other` core test types | core tests expect the exact set of plugins that all providers register |
 | `airflow-core/src/airflow/jobs/scheduler_job_runner.py` | unit tests with **all** core test types                            | a core/other file → escape hatch runs all core types |
 | `uv.lock`, alone or with a provider or airflow-ctl `pyproject.toml` | unit tests with **all** core test types, Task SDK tests, `mypy-airflow-core` and `mypy-task-sdk`; no provider unit tests | a lock bump can upgrade a library that core or the Task SDK imports; the lock file alone does not make provider unit tests run |
 | `pyproject.toml`                                       | **full matrix, all versions**                                        | dependency surface changed → `_should_run_all_tests_and_versions` |
@@ -476,6 +479,8 @@ We have the following Groups of files for CI that determine which tests are run:
 * `shared/<dist>/**/*.py` - each `shared/<dist>` workspace member has its own `mypy-shared-<dist>`
   hook (selective-checks enumerates them at runtime)
 * `All Provider Yaml files` - all provider yaml files
+* `Provider plugin files` - Python files in the `plugins` package of a provider. All provider plugins
+  must be defined there; a breeze unit test checks it
 
 We have a number of `TEST_TYPES` that can be selectively disabled/enabled based on the
 content of the incoming PR. Usually they are limited to a sub-folder of the "tests" folder but there
@@ -483,8 +488,8 @@ are some exceptions. You can read more about those in `testing.rst <contributing
 are determined by selective checks and are used to run `DB` and `Non-DB` tests.
 
 The `DB` tests inside each `TEST_TYPE` are run sequentially (because they use DB as state) while `TEST_TYPES`
-are run in parallel - each within separate docker-compose project. The `Non-DB` tests are all executed
-together using `pytest-xdist` (pytest-xdist distributes the tests among parallel workers).
+are run in parallel - each within separate docker-compose project. Each `Non-DB` job uses
+`pytest-xdist` to distribute its tests among parallel workers.
 
 ## Selective check decision rules
 
@@ -604,6 +609,8 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
     `IMPORT_GRAPH_NARROWING=true` repository variable. Otherwise it runs in shadow mode: the
     `Selective checks` step of `Build info` prints the providers it would drop, and the selection
     stays the same. Integration test selection is not narrowed.
+* When all providers are selected, public runners split the Non-DB tests into two jobs per Python
+  version. RunsOn and selections of individual providers keep one job per Python version.
 * `Deprecated providers tests` (the redirect tests of the providers in `deprecated-providers/`, exposed as
   the `run-deprecated-providers-tests` output) run when `Deprecated providers files` change: the Python
   files and `pyproject.toml` in `deprecated-providers/`, and those of the providers that the old import
@@ -695,6 +702,7 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
 * The specific unit test type is enabled only if changed files match the expected patterns for each type
   (`API`, `CLI`, `WWW`, `Providers` etc.). The `Always` test type is added always if any unit
   tests are run. `Providers` tests are removed if current branch is different than `main`
+* If any `Provider plugin files` changed, the `API` and `Other` core test types are added
 * If there are no files left in sources after matching the test types and Kubernetes files,
   then apparently some Core/Other files have been changed. This automatically adds all test
   types to execute. This is done because changes in core might impact all the other test types.
@@ -857,7 +865,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | providers-compatibility-tests-matrix                    | Matrix of providers compatibility tests: (python_version, airflow_version, removed_providers). Excludes unbuilt python versions and the entry whose airflow_version equals the current branch version (unreleased on a vX-Y-test branch until GA) | \[{}\]                                   |      |
 | providers-test-types-list-as-strings-in-json            | Which test types should be run for unit tests for providers                                             | Providers Providers\[-google\]           | *    |
 | providers-split-test-types-list-as-strings-in-json      | Provider test types for the jobs running them in parallel in the CI image (one per provider on RunsOn)  | Providers Providers\[-google\]           | *    |
-| providers-xdist-test-types-list-as-strings-in-json      | Which test types the Non-DB (xdist) provider tests run, with no provider split out                      | Providers                                | *    |
+| providers-xdist-test-types-list-as-strings-in-json      | Non-DB provider test groups, one per xdist job                                                        | Providers                                | *    |
 | pyproject-toml-changed                                  | When pyproject.toml changed in the PR.                                                                  | false                                    |      |
 | python-versions                                         | List of python versions to use for that build                                                           | \['3.11'\]                               |      |
 | python-versions-list-as-string                          | Which versions of MySQL to use for tests as space-separated string                                      | 3.11                                     | *    |
@@ -961,8 +969,10 @@ image read, lists each provider as its own test type, in one job, instead of the
 plus one group of all the others, so the job is not left waiting on that group. The provider
 compatibility tests keep the grouped `providers-test-types-list-as-strings-in-json`, because each of their
 test types installs an Airflow version first. The Non-DB xdist jobs read
-`providers-xdist-test-types-list-as-strings-in-json` instead, which never splits the providers: xdist runs
-them all in one pytest anyway.
+`providers-xdist-test-types-list-as-strings-in-json`. Each xdist worker collects every test in its job.
+To limit memory use on public runners, a full provider run puts `LONG_RUNNING_TEST_PROVIDERS`
+(amazon, celery, google and standard) in one job and all remaining providers in another.
+Both jobs respect the platform and Python version exclusions.
 The matrix slices follow it too. On public runners the core test types are split into
 `NUMBER_OF_CORE_SLICES` (2) jobs, to keep the Non-DB xdist collection inside the runner's memory, and
 the individually listed providers into `NUMBER_OF_LOW_DEP_SLICES` (5). On RunsOn the core test types

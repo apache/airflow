@@ -53,7 +53,7 @@ tasks:
 1. **`$import` can be used anywhere in an argument.**
    - An argument is a value the document gives to the Dag, a task, a timetable, or a task handler: a Dag- or task-level key such as `executor_config`, `deadline`, or `retry_policy`, or a key under `with:` or `run:`. `$import` may be the whole value or nested in it, at any depth.
    - Keys that make up the document's structure are not arguments. `$import` stays an error in `dag_id`, a task's `id`, `needs`, `extends`, and `uses`, and in a group's id.
-   - Some arguments have a form of their own, and keep it. Callback keys, `inlets` and `outlets` take `$import` only as a whole value or an item of a list. The Dag's `doc_md` and a group's display arguments do not take it. `$import` as the whole `schedule` is left to the decision on asset schedules ([#80008](https://github.com/apache/airflow/pull/80008)).
+   - Some arguments have a form of their own, and keep it. Callback keys, `inlets` and `outlets` take `$import` only as a whole value or an item of a list. The Dag's `doc_md` and a group's display arguments do not take it. `$import` as the whole `schedule` is left to the decision on asset schedules ([ADR-0008](0008-assets.md)).
    - This amends ADR-0002 Decision 7, and ADR-0007 Decision 8, which recognizes only `$envsub` and `$const` in Dag- and task-level keys and in a timetable's `with:`.
 
 2. **It works there as it does under a `uses:` task's `with:`.**

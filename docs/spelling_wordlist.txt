@@ -305,6 +305,7 @@ codebase
 codec
 codecov
 codepoints
+Colab
 colima
 Colour
 colour
