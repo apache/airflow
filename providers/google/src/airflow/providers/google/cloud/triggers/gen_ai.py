@@ -30,13 +30,17 @@ if TYPE_CHECKING:
 
 class GenAIGeminiCreateBatchJobTrigger(BaseTrigger):
     """
-    Trigger that creates Gemini Batch Job and waiting for execution.
+    Trigger that waits for a Gemini Batch Job to finish.
+
+    Without ``job_name`` the trigger creates the job itself, and creates another one each time a
+    triggerer restarts. This is kept for triggers saved by earlier provider versions.
 
     :param project_id: Required. The ID of the Google Cloud project that the service belongs to.
     :param location: Required. The ID of the Google Cloud location that the service belongs to.
     :param model: Required. The name of the publisher model to use for Batch job.
     :param gemini_api_key: Optional. Key to interact with the Gemini Developer API.
-    :param input_source: Required. Source of requests, could be inline requests or file name.
+    :param input_source: Source of requests, could be inline requests or file name. Only used without
+        ``job_name``.
     :param results_folder: Optional. Path to a folder on local machine where file with results will be saved.
     :param create_batch_job_config: Optional. Config for batch job creation.
     :param retrieve_result: Optional. Push the result to XCom. If the input_source is inline, this pushes
@@ -52,6 +56,7 @@ class GenAIGeminiCreateBatchJobTrigger(BaseTrigger):
         Service Account Token Creator IAM role to the directly preceding identity, with first
         account from the list granting this role to the originating account (templated).
     :param use_vertex_ai: Optional. Whether to use Vertex AI instead of the Gemini Developer API.
+    :param job_name: Optional. Name of an existing batch job to wait for.
     """
 
     def __init__(
@@ -59,7 +64,7 @@ class GenAIGeminiCreateBatchJobTrigger(BaseTrigger):
         project_id: str,
         location: str,
         model: str,
-        input_source: list | str,
+        input_source: list | str | None = None,
         gemini_api_key: str | None = None,
         create_batch_job_config: CreateBatchJobConfig | dict | None = None,
         results_folder: str | None = None,
@@ -68,6 +73,7 @@ class GenAIGeminiCreateBatchJobTrigger(BaseTrigger):
         retrieve_result: bool = False,
         polling_interval: int = 30,
         use_vertex_ai: bool = False,
+        job_name: str | None = None,
     ):
         super().__init__()
 
@@ -83,6 +89,7 @@ class GenAIGeminiCreateBatchJobTrigger(BaseTrigger):
         self.polling_interval = polling_interval
         self.results_folder = results_folder
         self.use_vertex_ai = use_vertex_ai
+        self.job_name = job_name
 
     def _get_async_hook(self) -> GenAIGeminiAPIAsyncHook:
         return GenAIGeminiAPIAsyncHook(
@@ -111,6 +118,7 @@ class GenAIGeminiCreateBatchJobTrigger(BaseTrigger):
                 "polling_interval": self.polling_interval,
                 "results_folder": self.results_folder,
                 "use_vertex_ai": self.use_vertex_ai,
+                "job_name": self.job_name,
             },
         )
 
@@ -128,13 +136,16 @@ class GenAIGeminiCreateBatchJobTrigger(BaseTrigger):
         """
         try:
             hook = self._get_async_hook()
-            job = await hook.create_batch_job(
-                model=self.model,
-                source=self.input_source,
-                create_batch_job_config=self.create_batch_job_config,
-            )
+            job_name = self.job_name
+            if job_name is None:
+                job = await hook.create_batch_job(
+                    model=self.model,
+                    source=self.input_source,
+                    create_batch_job_config=self.create_batch_job_config,
+                )
+                job_name = job.name
             while True:
-                job = await hook.get_batch_job(job_name=job.name)
+                job = await hook.get_batch_job(job_name=job_name)
                 if job.state.name == BatchJobStatus.SUCCEEDED.value:
                     self.log.info("Job execution completed")
                     yield TriggerEvent(
@@ -169,13 +180,17 @@ class GenAIGeminiCreateBatchJobTrigger(BaseTrigger):
 
 class GenAIGeminiCreateEmbeddingsBatchJobTrigger(BaseTrigger):
     """
-    Trigger that creates Gemini Embeddings Batch Job and waiting for execution.
+    Trigger that waits for a Gemini Embeddings Batch Job to finish.
+
+    Without ``job_name`` the trigger creates the job itself, and creates another one each time a
+    triggerer restarts. This is kept for triggers saved by earlier provider versions.
 
     :param project_id: Required. The ID of the Google Cloud project that the service belongs to.
     :param location: Required. The ID of the Google Cloud location that the service belongs to.
     :param model: Required. The name of the publisher model to use for Batch job.
     :param gemini_api_key: Required. Key to interact with Gemini Batch API.
-    :param input_source: Required. Source of requests, could be inline requests or file name.
+    :param input_source: Source of requests, could be inline requests or file name. Only used without
+        ``job_name``, pass None otherwise.
     :param results_folder: Optional. Path to a folder on local machine where file with results will be saved.
     :param create_embeddings_config: Optional. Config for batch job creation.
     :param retrieve_result: Optional. Push the result to XCom. If the input_source is inline, this pushes
@@ -190,6 +205,7 @@ class GenAIGeminiCreateEmbeddingsBatchJobTrigger(BaseTrigger):
         If set as a sequence, the identities from the list must grant
         Service Account Token Creator IAM role to the directly preceding identity, with first
         account from the list granting this role to the originating account (templated).
+    :param job_name: Optional. Name of an existing batch job to wait for.
     """
 
     def __init__(
@@ -197,7 +213,7 @@ class GenAIGeminiCreateEmbeddingsBatchJobTrigger(BaseTrigger):
         project_id: str,
         location: str,
         model: str,
-        input_source: dict | str,
+        input_source: dict | str | None,
         gemini_api_key: str,
         create_embeddings_config: CreateBatchJobConfig | dict | None = None,
         results_folder: str | None = None,
@@ -205,6 +221,7 @@ class GenAIGeminiCreateEmbeddingsBatchJobTrigger(BaseTrigger):
         impersonation_chain: str | Sequence[str] | None = None,
         retrieve_result: bool = False,
         polling_interval: int = 30,
+        job_name: str | None = None,
     ):
         super().__init__()
 
@@ -219,6 +236,7 @@ class GenAIGeminiCreateEmbeddingsBatchJobTrigger(BaseTrigger):
         self.retrieve_result = retrieve_result
         self.polling_interval = polling_interval
         self.results_folder = results_folder
+        self.job_name = job_name
 
     def _get_async_hook(self) -> GenAIGeminiAPIAsyncHook:
         return GenAIGeminiAPIAsyncHook(gemini_api_key=self.gemini_api_key)
@@ -239,6 +257,7 @@ class GenAIGeminiCreateEmbeddingsBatchJobTrigger(BaseTrigger):
                 "retrieve_result": self.retrieve_result,
                 "polling_interval": self.polling_interval,
                 "results_folder": self.results_folder,
+                "job_name": self.job_name,
             },
         )
 
@@ -256,13 +275,16 @@ class GenAIGeminiCreateEmbeddingsBatchJobTrigger(BaseTrigger):
         """
         try:
             hook = self._get_async_hook()
-            job = await hook.create_embeddings_batch_job(
-                model=self.model,
-                source=self.input_source,
-                create_embeddings_config=self.create_embeddings_config,
-            )
+            job_name = self.job_name
+            if job_name is None:
+                job = await hook.create_embeddings_batch_job(
+                    model=self.model,
+                    source=self.input_source,
+                    create_embeddings_config=self.create_embeddings_config,
+                )
+                job_name = job.name
             while True:
-                job = await hook.get_batch_job(job_name=job.name)
+                job = await hook.get_batch_job(job_name=job_name)
                 if job.state.name == BatchJobStatus.SUCCEEDED.value:
                     self.log.info("Job execution completed")
                     yield TriggerEvent(

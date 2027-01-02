@@ -623,25 +623,6 @@ class GenAIGeminiCreateBatchJobOperator(GoogleCloudBaseOperator):
 
         self._validate_results_folder()
 
-        if self.deferrable:
-            self.defer(
-                trigger=GenAIGeminiCreateBatchJobTrigger(
-                    project_id=self.project_id,
-                    location=self.location,
-                    gcp_conn_id=self.gcp_conn_id,
-                    impersonation_chain=self.impersonation_chain,
-                    model=self.model,
-                    input_source=self.input_source,
-                    create_batch_job_config=self.create_batch_job_config,
-                    gemini_api_key=self.gemini_api_key,
-                    retrieve_result=self.retrieve_result,
-                    polling_interval=self.polling_interval,
-                    results_folder=self.results_folder,
-                    use_vertex_ai=self.use_vertex_ai,
-                ),
-                method_name="execute_complete",
-            )
-
         try:
             job = self.hook.create_batch_job(
                 model=self.model,
@@ -653,6 +634,26 @@ class GenAIGeminiCreateBatchJobOperator(GoogleCloudBaseOperator):
 
         self.log.info("Job with name %s was successfully created!", job.name)
         context["ti"].xcom_push(key="job_name", value=job.name)
+
+        if self.deferrable:
+            # Leave out input_source and config: a triggerer cannot load google-genai types in them,
+            # and failing there would abandon the job just created.
+            self.defer(
+                trigger=GenAIGeminiCreateBatchJobTrigger(
+                    project_id=self.project_id,
+                    location=self.location,
+                    gcp_conn_id=self.gcp_conn_id,
+                    impersonation_chain=self.impersonation_chain,
+                    model=self.model,
+                    gemini_api_key=self.gemini_api_key,
+                    retrieve_result=self.retrieve_result,
+                    polling_interval=self.polling_interval,
+                    results_folder=self.results_folder,
+                    use_vertex_ai=self.use_vertex_ai,
+                    job_name=job.name,
+                ),
+                method_name="execute_complete",
+            )
 
         if self.wait_until_complete:
             job = self._wait_until_complete(job, self.polling_interval)
@@ -1135,23 +1136,6 @@ class GenAIGeminiCreateEmbeddingsBatchJobOperator(GoogleCloudBaseOperator):
             raise AirflowException("results_folder works only when input_source is file name")
 
         self._validate_results_folder()
-        if self.deferrable:
-            self.defer(
-                trigger=GenAIGeminiCreateEmbeddingsBatchJobTrigger(
-                    project_id=self.project_id,
-                    location=self.location,
-                    gcp_conn_id=self.gcp_conn_id,
-                    impersonation_chain=self.impersonation_chain,
-                    model=self.model,
-                    input_source=self.input_source,
-                    create_embeddings_config=self.create_embeddings_config,
-                    gemini_api_key=self.gemini_api_key,
-                    retrieve_result=self.retrieve_result,
-                    polling_interval=self.polling_interval,
-                    results_folder=self.results_folder,
-                ),
-                method_name="execute_complete",
-            )
 
         try:
             embeddings_job = self.hook.create_embeddings(
@@ -1164,6 +1148,25 @@ class GenAIGeminiCreateEmbeddingsBatchJobOperator(GoogleCloudBaseOperator):
 
         self.log.info("Embeddings Job with name %s was successfully created!", embeddings_job.name)
         context["ti"].xcom_push(key="job_name", value=embeddings_job.name)
+
+        if self.deferrable:
+            # input_source and config are left out as in GenAIGeminiCreateBatchJobOperator.
+            self.defer(
+                trigger=GenAIGeminiCreateEmbeddingsBatchJobTrigger(
+                    project_id=self.project_id,
+                    location=self.location,
+                    gcp_conn_id=self.gcp_conn_id,
+                    impersonation_chain=self.impersonation_chain,
+                    model=self.model,
+                    input_source=None,
+                    gemini_api_key=self.gemini_api_key,
+                    retrieve_result=self.retrieve_result,
+                    polling_interval=self.polling_interval,
+                    results_folder=self.results_folder,
+                    job_name=embeddings_job.name,
+                ),
+                method_name="execute_complete",
+            )
 
         if self.wait_until_complete:
             embeddings_job = self._wait_until_complete(embeddings_job, self.polling_interval)
