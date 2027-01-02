@@ -17,13 +17,49 @@
 # under the License.
 from __future__ import annotations
 
-from ftplib import FTP_TLS, error_perm
+import posixpath
+from contextlib import nullcontext
+from ftplib import FTP, FTP_TLS, error_perm
 from io import StringIO
 from unittest import mock
 
 import pytest
 
 from airflow.providers.ftp.hooks import ftp as fh
+
+
+def _build_ftp_conn(
+    directories: set[str], working_directory: str, read_only: frozenset[str] = frozenset()
+) -> mock.MagicMock:
+    """Return an FTP connection mock whose MKD, CWD and PWD act on ``directories`` as a server would."""
+    conn = mock.create_autospec(FTP, instance=True)
+    state = {"cwd": working_directory}
+
+    def resolve(path: str) -> str:
+        return posixpath.normpath(posixpath.join(state["cwd"], path))
+
+    def make_directory(path: str) -> str:
+        target = resolve(path)
+        if target in directories:
+            raise error_perm("550 File exists")
+        if posixpath.dirname(target) in read_only:
+            raise error_perm("550 Permission denied")
+        if posixpath.dirname(target) not in directories:
+            raise error_perm("550 No such file or directory")
+        directories.add(target)
+        return target
+
+    def change_directory(path: str) -> str:
+        target = resolve(path)
+        if target not in directories:
+            raise error_perm("550 Failed to change directory")
+        state["cwd"] = target
+        return "250 Directory successfully changed"
+
+    conn.mkd.side_effect = make_directory
+    conn.cwd.side_effect = change_directory
+    conn.pwd.side_effect = lambda: state["cwd"]
+    return conn
 
 
 class TestFTPHook:
@@ -71,6 +107,112 @@ class TestFTPHook:
             ftp_hook.create_directory(self.path)
 
         self.conn_mock.mkd.assert_called_once_with(self.path)
+
+    @pytest.mark.parametrize(
+        ("existing", "working_directory", "path", "kwargs", "created"),
+        [
+            pytest.param(
+                {"/", "/a"}, "/", "/a/b/c", {"parents": True}, {"/a/b", "/a/b/c"}, id="missing-parents"
+            ),
+            pytest.param(
+                {"/", "/a"}, "/", "/a/b/c/", {"parents": True}, {"/a/b", "/a/b/c"}, id="trailing-slash"
+            ),
+            pytest.param(
+                {"/", "/home", "/home/user"},
+                "/home/user",
+                "out/day",
+                {"parents": True},
+                {"/home/user/out", "/home/user/out/day"},
+                id="relative-path",
+            ),
+            pytest.param({"/", "/a"}, "/", "/a", {"exist_ok": True}, set(), id="already-exists"),
+            pytest.param(
+                {"/", "/a", "/a/b"},
+                "/",
+                "/a/b",
+                {"parents": True, "exist_ok": True},
+                set(),
+                id="already-exists-with-parents",
+            ),
+        ],
+    )
+    def test_create_directory_with_options(self, existing, working_directory, path, kwargs, created):
+        directories = set(existing)
+        self.conn_mock = _build_ftp_conn(directories, working_directory)
+
+        with fh.FTPHook() as ftp_hook:
+            ftp_hook.create_directory(path, **kwargs)
+
+        assert directories == existing | created
+        assert self.conn_mock.pwd() == working_directory
+
+    @pytest.mark.parametrize(
+        ("existing", "read_only", "path", "kwargs"),
+        [
+            pytest.param({"/"}, frozenset(), "/a/b", {"exist_ok": True}, id="exist-ok-creates-no-parents"),
+            pytest.param({"/", "/a"}, frozenset(), "/a", {"parents": True}, id="exists-without-exist-ok"),
+            pytest.param(
+                {"/", "/ro"},
+                frozenset({"/ro"}),
+                "/ro/a/b",
+                {"parents": True, "exist_ok": True},
+                id="parent-cannot-be-created",
+            ),
+        ],
+    )
+    def test_create_directory_with_options_fails(self, existing, read_only, path, kwargs):
+        directories = set(existing)
+        self.conn_mock = _build_ftp_conn(directories, "/", read_only)
+
+        with fh.FTPHook() as ftp_hook, pytest.raises(error_perm):
+            ftp_hook.create_directory(path, **kwargs)
+
+        assert directories == existing
+        assert self.conn_mock.pwd() == "/"
+
+    def test_create_directory_by_default_only_sends_mkd(self):
+        self.conn_mock = _build_ftp_conn({"/", "/a"}, "/")
+
+        with fh.FTPHook() as ftp_hook, pytest.raises(error_perm, match="File exists"):
+            ftp_hook.create_directory("/a")
+
+        self.conn_mock.mkd.assert_called_once_with("/a")
+        self.conn_mock.pwd.assert_not_called()
+        self.conn_mock.cwd.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("exist_ok", "expectation"),
+        [
+            pytest.param(True, nullcontext(), id="exist-ok"),
+            pytest.param(False, pytest.raises(error_perm, match="File exists"), id="no-exist-ok"),
+        ],
+    )
+    def test_create_directory_when_another_task_creates_it_meanwhile(self, exist_ok, expectation):
+        directories = {"/"}
+        self.conn_mock = _build_ftp_conn(directories, "/")
+        change_directory = self.conn_mock.cwd.side_effect
+
+        def change_directory_then_create_all(path: str) -> str:
+            try:
+                return change_directory(path)
+            finally:
+                directories.update({"/a", "/a/b"})
+
+        self.conn_mock.cwd.side_effect = change_directory_then_create_all
+
+        with fh.FTPHook() as ftp_hook, expectation:
+            ftp_hook.create_directory("/a/b", parents=True, exist_ok=exist_ok)
+
+        assert self.conn_mock.pwd() == "/"
+
+    def test_create_directory_with_unparsable_pwd_keeps_working_directory(self):
+        self.conn_mock = _build_ftp_conn({"/", "/home", "/home/user", "/home/user/reports"}, "/home/user")
+        self.conn_mock.pwd.side_effect = lambda: ""
+
+        with fh.FTPHook() as ftp_hook, pytest.raises(error_perm, match="File exists"):
+            ftp_hook.create_directory("reports", exist_ok=True)
+
+        self.conn_mock.cwd.assert_not_called()
 
     def test_delete_directory(self):
         with fh.FTPHook() as ftp_hook:
