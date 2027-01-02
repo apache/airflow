@@ -684,7 +684,7 @@ def ti_update_state(
         .with_for_update(of=TI)
         .execution_options(include_all_attempts=True)
     )
-    # A 13-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
+    # SQLAlchemy types at most 10 ``select()`` columns (2.0 leaves longer rows untyped), so annotate them.
     previous_state: str | None
     try_number: int
     max_tries: int
@@ -713,7 +713,7 @@ def ti_update_state(
             owners,
             working_set,
             ti_queue,
-        ) = tuple(session.execute(old).one())
+        ) = session.execute(old).one()
         log.debug(
             "Retrieved current task instance state",
             previous_state=previous_state,

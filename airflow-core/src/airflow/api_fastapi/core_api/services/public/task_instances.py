@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, TypeVar
+from typing import Literal, TypeVar
 from uuid import UUID
 
 import structlog
@@ -650,7 +650,7 @@ def _get_reported_targets(ti_ids: Collection[UUID], *, session: Session) -> list
         key=EXTERNAL_CLEAR_TARGET_XCOM_KEY,
     )
     entity = xcom_entity(read)
-    latest: dict[UUID, Row[Any]] = {}
+    latest: dict[UUID, Row] = {}
     for row in session.execute(
         read.with_only_columns(
             current.id.label("current_id"),

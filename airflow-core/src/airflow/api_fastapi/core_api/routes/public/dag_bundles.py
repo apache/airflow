@@ -227,7 +227,7 @@ def get_dag_bundle_files(
     # The duration is aggregated over live rows only. A Dag removed from a file keeps its row,
     # frozen at an older parse, so an unrestricted ``MAX`` would pair that stale duration with the
     # newer timestamp and report a parse that never happened.
-    files: dict[str, dict] = {
+    files: dict[str | None, dict] = {
         fileloc: {
             "relative_fileloc": fileloc,
             "dag_count": live_dag_count,
