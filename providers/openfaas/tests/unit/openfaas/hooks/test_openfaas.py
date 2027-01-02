@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from unittest import mock
 
 import pytest
@@ -31,6 +32,7 @@ except ImportError:
     from airflow.hooks.base import BaseHook  # type: ignore[attr-defined,no-redef]
 
 FUNCTION_NAME = "function_name"
+FUNCTION_SPEC = {"service": FUNCTION_NAME, "image": "image:1", "labels": {"team": "a"}}
 
 
 class TestOpenFaasHook:
@@ -157,6 +159,21 @@ class TestOpenFaasHook:
         mock_connection = Connection(host="http://open-faas.io")
         mock_get_connection.return_value = mock_connection
         assert self.hook.deploy_function(False, {}) is None
+
+    @pytest.mark.parametrize("overwrite", [False, True], ids=["deploy", "update"])
+    @pytest.mark.parametrize(
+        "body", [FUNCTION_SPEC, json.dumps(FUNCTION_SPEC)], ids=["dict", "serialized-string"]
+    )
+    @mock.patch.object(BaseHook, "get_connection", autospec=True)
+    def test_deploy_function_sends_json(self, mock_get_connection, requests_mock, body, overwrite):
+        requests_mock.register_uri(
+            "PUT" if overwrite else "POST", "http://open-faas.io" + self.DEPLOY_FUNCTION, status_code=202
+        )
+        mock_get_connection.return_value = Connection(host="http://open-faas.io")
+
+        self.hook.deploy_function(overwrite, body)
+
+        assert requests_mock.last_request.json() == FUNCTION_SPEC
 
     def test_get_ui_field_behaviour(self):
         expected = {

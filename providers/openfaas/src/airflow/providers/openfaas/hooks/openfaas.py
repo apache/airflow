@@ -26,6 +26,11 @@ from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 OK_STATUS_CODE = 202
 
 
+def _build_body_kwargs(body: dict[str, Any] | str) -> dict[str, Any]:
+    # These endpoints only read JSON. Callers may already pass a serialized body, which json= would encode twice.
+    return {"json": body} if isinstance(body, dict) else {"data": body}
+
+
 class OpenFaasHook(BaseHook):
     """
     Interact with OpenFaaS to query, deploy, invoke and update function.
@@ -63,15 +68,20 @@ class OpenFaasHook(BaseHook):
         conn = self.get_connection(self.conn_id)
         return conn
 
-    def deploy_function(self, overwrite_function_if_exist: bool, body: dict[str, Any]) -> None:
-        """Deploy OpenFaaS function."""
+    def deploy_function(self, overwrite_function_if_exist: bool, body: dict[str, Any] | str) -> None:
+        """
+        Deploy OpenFaaS function.
+
+        :param overwrite_function_if_exist: Whether to update the function instead of creating it.
+        :param body: The function's specification, as a dict or an already serialized JSON string.
+        """
         if overwrite_function_if_exist:
             self.log.info("Function already exist %s going to update", self.function_name)
             self.update_function(body)
         else:
             url = self.get_conn().host + self.DEPLOY_FUNCTION
             self.log.info("Deploying function %s", url)
-            response = requests.post(url, body)
+            response = requests.post(url, **_build_body_kwargs(body))
             if response.status_code != OK_STATUS_CODE:
                 self.log.error("Response status %d", response.status_code)
                 self.log.error("Failed to deploy")
@@ -102,11 +112,15 @@ class OpenFaasHook(BaseHook):
             self.log.error("Response status %d", response.status_code)
             raise AirflowException("failed to invoke function")
 
-    def update_function(self, body: dict[str, Any]) -> None:
-        """Update OpenFaaS function."""
+    def update_function(self, body: dict[str, Any] | str) -> None:
+        """
+        Update OpenFaaS function.
+
+        :param body: The function's specification, as a dict or an already serialized JSON string.
+        """
         url = self.get_conn().host + self.UPDATE_FUNCTION
         self.log.info("Updating function %s", url)
-        response = requests.put(url, body)
+        response = requests.put(url, **_build_body_kwargs(body))
         if response.status_code != OK_STATUS_CODE:
             self.log.error("Response status %d", response.status_code)
             self.log.error("Failed to update response %s", response.content.decode("utf-8"))
