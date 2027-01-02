@@ -22,6 +22,7 @@ import io
 import json
 import logging
 import os
+import shutil
 from argparse import ArgumentParser
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -31,9 +32,10 @@ from unittest import mock
 import pytest
 from sqlalchemy import delete, select
 
+from airflow import example_dags
 from airflow._shared.timezones import timezone
 from airflow.cli import cli_parser
-from airflow.cli.commands import task_command
+from airflow.cli.commands import dag_command, task_command
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.dag_processing.dagbag import DagBag
@@ -407,12 +409,23 @@ class TestCliTasks:
     def teardown_class(cls) -> None:
         clear_db_runs()
 
-    @conf_vars({("core", "load_examples"): "true"})
-    @pytest.mark.execution_timeout(120)
-    def test_cli_list_tasks(self, session):
-        for dag in self.dagbag.iter_all_latest_version_dags(session=session):
-            args = self.parser.parse_args(["tasks", "list", dag.dag_id])
+    @pytest.mark.parametrize(
+        ("dag_id", "expected_tasks"),
+        [
+            ("latest_only", ["latest_only", "task1"]),
+            ("example_task_mapping_second_order", ["add_10", "get_nums", "times_2"]),
+            ("example_task_group_mapping", ["op.add_1", "op.mul_2"]),
+            ("test_dag_parsing_context", ["conditional_task", "visible_task"]),
+        ],
+    )
+    # An inherited Dag ID could hide a missing parsing context.
+    @mock.patch.dict(os.environ, _AIRFLOW_PARSING_CONTEXT_DAG_ID="another_dag")
+    def test_cli_list_tasks(self, dag_id, expected_tasks, stdout_capture):
+        args = self.parser.parse_args(["tasks", "list", dag_id])
+        with stdout_capture as stdout:
             task_command.task_list(args)
+
+        assert stdout.getvalue().splitlines() == expected_tasks
 
     def test_test(self):
         """Test the `airflow test` command"""
@@ -902,6 +915,34 @@ class TestCliTasks:
         output = stdout.getvalue()
         # no indentation before property name
         assert "# property: bash_command" in output.split("\n")
+
+
+@pytest.mark.usefixtures("clean_dags_dagruns_and_dagbundles")
+@conf_vars({("core", "load_examples"): "false"})
+@mock.patch.dict(os.environ)
+@mock.patch("airflow.utils.dot_renderer.render_dag", autospec=True)
+def test_cli_list_tasks_makes_dag_available_to_dags_show(
+    render_dag, parser, configure_testing_dag_bundle, tmp_path, monkeypatch, stdout_capture
+):
+    """The tutorial runs tasks list followed by dags show without a Dag processor."""
+    monkeypatch.syspath_prepend(tmp_path)
+    for filename in ("tutorial.py", "example_simplest_dag.py"):
+        shutil.copy(Path(example_dags.__file__).with_name(filename), tmp_path)
+
+    assert not SerializedDagModel.has_dag("tutorial")
+    with configure_testing_dag_bundle(tmp_path), stdout_capture as stdout:
+        task_command.task_list(parser.parse_args(["tasks", "list", "tutorial"]))
+    assert stdout.getvalue().splitlines() == ["print_date", "sleep", "templated"]
+
+    dag_command.dag_show(parser.parse_args(["dags", "show", "tutorial"]))
+    render_dag.assert_called_once()
+    stored_dag = render_dag.call_args.args[0]
+    assert stored_dag.dag_id == "tutorial"
+    assert {task.task_id: task.downstream_task_ids for task in stored_dag.tasks} == {
+        "print_date": {"sleep", "templated"},
+        "sleep": set(),
+        "templated": set(),
+    }
 
 
 @mock.patch.object(LangSDKDagFileProcessorProcess, "run", autospec=True)
