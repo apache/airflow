@@ -23,35 +23,83 @@ Alibaba Cloud Connection
 Authenticating to Alibaba Cloud
 -------------------------------
 
-Authentication may be performed using `Security Token Service (STS) or a signed URL <https://www.alibabacloud.com/help/doc-detail/32033.htm>`_ .
+MaxCompute and OSS support access keys and RAM roles. Select the authentication
+method in the connection's **Extra** field. The default connection IDs are
+``maxcompute_default`` and ``oss_default``. AnalyticDB uses ``adb_spark_default``.
 
-Default Connection IDs
-----------------------
+RAM roles for service accounts (RRSA)
+-------------------------------------
 
-The default connection IDs are ``oss_default`` and ``adb_spark_default``.
+On Alibaba Cloud Container Service for Kubernetes (ACK), enable RRSA and bind
+the pod's service account to a RAM role. Configure the role's trust policy to
+allow the service account to call ``AssumeRoleWithOIDC``. Grant the role only
+the permissions required by the tasks running in that pod.
 
-Configuring the Connection
---------------------------
+Check that each pod using the hook has the following environment variables
+before Airflow starts:
 
-Schema (optional)
-    Specify the default bucket name used for OSS hook.
+* ``ALIBABA_CLOUD_ROLE_ARN`` identifies the service account's RAM role.
+* ``ALIBABA_CLOUD_OIDC_PROVIDER_ARN`` identifies the cluster's OIDC provider.
+* ``ALIBABA_CLOUD_OIDC_TOKEN_FILE`` points to the projected service account token.
 
-Extra (optional)
-    Specify the extra parameters (as json dictionary) that can be used in Alibaba Cloud
-    connection. The following parameters are all optional:
+Use ``RRSA`` to access resources directly as that role. An optional ``role_arn``
+in the connection overrides the role for the OIDC exchange. The role must
+trust the same service account. The token file and OIDC provider are configured
+on the worker only. Do not copy tokens into the connection.
 
-    * ``auth_type``: Auth type used to access Alibaba Cloud resource. Only support 'AK' now.
+For example, use this **Extra** for a MaxCompute connection:
 
-    * ``access_key_id``: Access key ID for Alibaba Cloud user.
-    * ``access_key_secret``: Access key secret for Alibaba Cloud user.
+.. code-block:: json
 
-Examples for the **Extra** field
---------------------------------
+    {
+      "auth_type": "RRSA",
+      "project": "example_project",
+      "endpoint": "https://service.cn-hangzhou.maxcompute.aliyun.com/api"
+    }
+
+For OSS, set **Schema** to the default bucket if needed and use:
+
+.. code-block:: json
+
+    {
+      "auth_type": "RRSA",
+      "region": "cn-hangzhou"
+    }
+
+Assume a second RAM role
+------------------------
+
+To access resources through a second role, use ``RAM_ROLE_ARN`` and set
+``role_arn`` to the target role. The hook obtains the source role from the
+worker's RRSA environment, then calls ``AssumeRole``. Grant the source role
+``sts:AssumeRole`` on the target and configure the target to trust the source.
+For example, to access OSS in another account:
+
+.. code-block:: json
+
+    {
+      "auth_type": "RAM_ROLE_ARN",
+      "role_arn": "acs:ram::1234567890123456:role/oss-reader",
+      "region": "cn-hangzhou"
+    }
+
+Both modes use the Alibaba Cloud credentials SDK to refresh temporary credentials.
+If the exchange fails, the hooks do not fall back to access keys. To migrate,
+keep the connection ID and service settings, remove ``access_key_id`` and
+``access_key_secret``, and set the authentication method. Existing tasks can
+continue to use the same connection ID.
+
+Access keys
+-----------
+
+OSS requires an explicit ``auth_type``. MaxCompute defaults to ``AK`` when the
+field is omitted. For example, the following **Extra** configures OSS:
 
 .. code-block:: json
 
     {
       "auth_type": "AK",
-      "access_key_id": "",
-      "access_key_secret": ""
+      "region": "cn-hangzhou",
+      "access_key_id": "<access key ID>",
+      "access_key_secret": "<access key secret>"
     }
