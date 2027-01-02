@@ -27,6 +27,7 @@ from sqlalchemy import delete, func, insert, select, update
 
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
+from airflow.listeners import hookimpl
 from airflow.models.asset import AssetModel, DagScheduleAssetReference
 from airflow.models.dag import DagModel, DagTag
 from airflow.models.dag_favorite import DagFavorite
@@ -38,6 +39,7 @@ from airflow.models.team import Team
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
+from airflow.utils.session import create_session
 from airflow.utils.state import DagRunState, DagSchedulingState, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -2246,6 +2248,27 @@ class TestDeleteDAG(TestDagEndpoint):
         details_response = test_client.get(f"{API_PREFIX}/{deadline_dag_id}/details")
         assert details_response.status_code == 404
         assert _count_deadline_alerts(session, deadline_dag_id) == 0
+
+    def test_delete_dag_notifies_listener_after_commit(
+        self, dag_maker, test_client, session, listener_manager
+    ):
+        calls = []
+
+        class Listener:
+            @hookimpl
+            def on_dag_deleted(self, dag_id, bundle_name):
+                with create_session(scoped=False) as listener_session:
+                    calls.append((dag_id, bundle_name, listener_session.get(DagModel, dag_id)))
+                raise RuntimeError("listener failed")
+
+        self._create_dag_for_deletion(dag_maker=dag_maker, dag_id=DAG4_ID, dag_display_name=DAG4_DISPLAY_NAME)
+        bundle_name = session.scalar(select(DagModel.bundle_name).where(DagModel.dag_id == DAG4_ID))
+        session.commit()
+        listener_manager(Listener())
+
+        assert test_client.delete(f"{API_PREFIX}/{DAG4_ID}").status_code == 204
+
+        assert calls == [(DAG4_ID, bundle_name, None)]
 
     def test_delete_dag_should_response_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.delete(f"{API_PREFIX}/{DAG1_ID}")

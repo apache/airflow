@@ -19,12 +19,17 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import httpx2
 
 from airflow.api.common import delete_dag, trigger_dag
 from airflow.exceptions import AirflowBadRequest, PoolNotFound
 from airflow.models.pool import Pool
 from airflow.utils.types import DagRunTriggeredByType
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 class Client:
@@ -71,7 +76,10 @@ class Client:
         return dag_run
 
     def delete_dag(self, dag_id):
-        count = delete_dag.delete_dag(dag_id)
+        callbacks: list[Callable[[], None]] = []
+        count = delete_dag.delete_dag(dag_id, callback_sink=callbacks)
+        for callback in callbacks:
+            callback()
         return f"Removed {count} record(s)"
 
     def get_pool(self, name):

@@ -36,6 +36,25 @@ Lifecycle Events
 
 Lifecycle events allow you to react to start and stop events for an Airflow ``Job``, like ``SchedulerJob``.
 
+Dag Events
+----------
+
+- ``on_dag_deleted``
+
+This event occurs after a Dag is deleted through the UI, the REST API or ``airflow dags delete``, once the deletion is
+committed. It does not occur when a Dag goes stale because its file was removed, or when ``airflow db clean`` later
+removes Dags that have not been parsed recently.
+
+If a file in the bundle still defines the Dag, the Dag re-appears the next time the Dag processor parses that file. Any
+data your listener deleted for that Dag does not come back with it.
+
+Listeners run in the API server or in the ``airflow dags delete`` process, and the request or command waits for them to
+finish.
+
+If a listener raises an exception, Airflow logs it and the Dag stays deleted. Listeners that have not run yet are
+skipped, including those from other plugins, and the event is not sent again. The event is also lost if the process
+stops before the listeners run, so a listener that cleans up data for deleted Dags can miss some.
+
 DagRun State Change Events
 --------------------------
 
@@ -250,4 +269,6 @@ List of changes in the listener interfaces since 2.8.0 when they were introduced
 | 3.2.0           | ``on_task_instance_skipped``               | New listener method added to the interface                                                                                    |
 +-----------------+--------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------+
 | 3.5.0           | ``on_task_instance_awaiting_input``        | New listener method added to the interface                                                                                    |
++-----------------+--------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------+
+| 3.5.0           | ``on_dag_deleted``                         | New listener method added to the interface                                                                                    |
 +-----------------+--------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------+
