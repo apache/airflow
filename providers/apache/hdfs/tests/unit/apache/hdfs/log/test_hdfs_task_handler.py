@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -286,6 +287,211 @@ class TestHdfsTaskHandler:
 
         assert messages == ["No logs found on hdfs for ti=dummy_ti"]
         assert logs == []
+
+    @staticmethod
+    def _chunk_reader(content: bytes, chunk_size: int | None = None):
+        reader = mock.MagicMock(spec=["__enter__", "__exit__"])
+        if chunk_size is None:
+            chunks = [content] if content else []
+        else:
+            chunks = [content[i : i + chunk_size] for i in range(0, len(content), chunk_size)]
+        reader.__enter__.return_value = chunks
+        reader.__exit__.return_value = False
+        return reader
+
+    @staticmethod
+    def _text_from_stream(lines: list[str], original: str) -> str:
+        text = "\n".join(lines)
+        if original.endswith("\n"):
+            return f"{text}\n"
+        return text
+
+    def test_hdfs_stream_reads_each_file_only_when_its_lines_are_read(self, hdfs_hook):
+        stored = {"1.log": b"task\nline 2\n", "1.log.trigger.4.log": b"trigger on job 4\n"}
+        hdfs_hook.get_conn.return_value.list.return_value = [
+            (name, {"type": "FILE"}) for name in reversed(stored)
+        ]
+        hdfs_hook.get_conn.return_value.read.side_effect = lambda path, chunk_size: self._chunk_reader(
+            stored[os.path.basename(path)]
+        )
+        hdfs_hook.read_file.side_effect = lambda path: stored[os.path.basename(path)]
+
+        messages, streams = self.hdfs_task_handler.io.stream("1.log", "dummy_ti")
+        read_messages, logs = self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+        remote_base = self.hdfs_task_handler.io.remote_base
+        assert messages == [
+            os.path.join(remote_base, "1.log"),
+            os.path.join(remote_base, "1.log.trigger.4.log"),
+        ]
+        assert messages == read_messages
+        hdfs_hook.get_conn.return_value.read.assert_not_called()
+        streamed = [list(stream) for stream in streams]
+        assert streamed == [["task", "line 2"], ["trigger on job 4"]]
+        assert hdfs_hook.get_conn.return_value.read.call_count == 2
+        assert [self._text_from_stream(lines, log) for lines, log in zip(streamed, logs, strict=True)] == logs
+
+    def test_hdfs_stream_does_not_fetch_later_files_when_the_first_is_consumed(self, hdfs_hook):
+        stored = {"1.log": b"task\n", "1.log.trigger.4.log": b"trigger\n"}
+        hdfs_hook.get_conn.return_value.list.return_value = [(name, {"type": "FILE"}) for name in stored]
+        hdfs_hook.get_conn.return_value.read.side_effect = lambda path, chunk_size: self._chunk_reader(
+            stored[os.path.basename(path)]
+        )
+
+        _, streams = self.hdfs_task_handler.io.stream("1.log", "dummy_ti")
+
+        assert list(streams[0]) == ["task"]
+        hdfs_hook.get_conn.return_value.read.assert_called_once()
+
+    def test_hdfs_stream_of_a_directory_reads_the_files_in_sorted_order(self, hdfs_hook):
+        job_dir = os.path.join(self.hdfs_task_handler.io.remote_base, "triggers", "w")
+        listing = {
+            job_dir: [("trigger.log", {"type": "FILE"}), ("rotated", {"type": "DIRECTORY"})],
+            os.path.join(job_dir, "rotated"): [
+                ("trigger.000001.log", {"type": "FILE"}),
+                ("trigger.000002.log", {"type": "FILE"}),
+            ],
+        }
+        stored = {
+            "trigger.000001.log": b"part 1\n",
+            "trigger.000002.log": b"part 2a\npart 2b\n",
+            "trigger.log": b"live\n",
+        }
+        hdfs_hook.check_for_path.side_effect = lambda path: path in listing
+        hdfs_hook.get_conn.return_value.list.side_effect = lambda path, status: listing[path]
+        hdfs_hook.get_conn.return_value.read.side_effect = lambda path, chunk_size: self._chunk_reader(
+            stored[os.path.basename(path)]
+        )
+        hdfs_hook.read_file.side_effect = lambda path: stored[os.path.basename(path)]
+
+        messages, streams = self.hdfs_task_handler.io.stream("triggers/w/", "dummy_ti")
+        _, logs = self.hdfs_task_handler.io.read("triggers/w/", "dummy_ti")
+
+        assert messages == [
+            os.path.join(job_dir, "rotated", "trigger.000001.log"),
+            os.path.join(job_dir, "rotated", "trigger.000002.log"),
+            os.path.join(job_dir, "trigger.log"),
+        ]
+        hdfs_hook.get_conn.return_value.read.assert_not_called()
+        streamed = [list(stream) for stream in streams]
+        assert streamed == [["part 1"], ["part 2a", "part 2b"], ["live"]]
+        assert [self._text_from_stream(lines, log) for lines, log in zip(streamed, logs, strict=True)] == logs
+
+    def test_hdfs_stream_skips_a_temp_file_left_by_an_interrupted_overwrite(self, hdfs_hook):
+        stored = {"1.log": b"task\n", "1.log.temp-1796501141636844": b"partial copy of task\n"}
+        hdfs_hook.get_conn.return_value.list.return_value = [(name, {"type": "FILE"}) for name in stored]
+        hdfs_hook.get_conn.return_value.read.side_effect = lambda path, chunk_size: self._chunk_reader(
+            stored[os.path.basename(path)]
+        )
+
+        messages, streams = self.hdfs_task_handler.io.stream("1.log", "dummy_ti")
+
+        assert messages == [os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")]
+        assert [list(stream) for stream in streams] == [["task"]]
+
+    def test_hdfs_stream_yields_an_error_line_when_a_file_cannot_be_opened(self, hdfs_hook, caplog):
+        file_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")
+        hdfs_hook.get_conn.return_value.list.return_value = [("1.log", {"type": "FILE"})]
+        hdfs_hook.get_conn.return_value.read.side_effect = HdfsError("Permission denied")
+        hdfs_hook.read_file.side_effect = HdfsError("Permission denied")
+
+        _, streams = self.hdfs_task_handler.io.stream("1.log", "dummy_ti")
+
+        with caplog.at_level(logging.ERROR):
+            lines = list(streams[0])
+
+        assert len(lines) == 1
+        assert lines[0].startswith("Could not read logs from ")
+        assert file_path in lines[0]
+        assert "Permission denied" in lines[0]
+        errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert errors[0].getMessage() == f"Could not read logs from {file_path}"
+        with pytest.raises(HdfsError, match="Permission denied"):
+            self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+    def test_hdfs_stream_yields_earlier_lines_and_an_error_when_a_read_fails_partway(self, hdfs_hook):
+        first_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")
+        error = HdfsError("connection reset")
+
+        def failing_chunks():
+            yield b"task\nline 2\n"
+            raise error
+
+        def read(path, chunk_size):
+            if os.path.basename(path) == "1.log":
+                reader = mock.MagicMock(spec=["__enter__", "__exit__"])
+                reader.__enter__.return_value = failing_chunks()
+                reader.__exit__.return_value = False
+                return reader
+            return self._chunk_reader(b"trigger\n")
+
+        hdfs_hook.get_conn.return_value.list.return_value = [
+            ("1.log", {"type": "FILE"}),
+            ("1.log.trigger.4.log", {"type": "FILE"}),
+        ]
+        hdfs_hook.get_conn.return_value.read.side_effect = read
+
+        _, streams = self.hdfs_task_handler.io.stream("1.log", "dummy_ti")
+
+        assert list(streams[0]) == [
+            "task",
+            "line 2",
+            f"Could not read logs from {first_path}: {error}",
+        ]
+        assert list(streams[1]) == ["trigger"]
+
+    def test_hdfs_stream_keeps_multibyte_characters_intact_across_chunks(self, hdfs_hook):
+        log = "첫 번째 줄\n두 번째 줄\n".encode()
+        hdfs_hook.get_conn.return_value.list.return_value = [("1.log", {"type": "FILE"})]
+        hdfs_hook.get_conn.return_value.read.side_effect = lambda path, chunk_size: self._chunk_reader(
+            log, chunk_size=3
+        )
+
+        _, streams = self.hdfs_task_handler.io.stream("1.log", "dummy_ti")
+
+        assert list(streams[0]) == ["첫 번째 줄", "두 번째 줄"]
+
+    def test_hdfs_stream_of_nothing_stored(self, hdfs_hook):
+        hdfs_hook.check_for_path.return_value = False
+
+        messages, streams = self.hdfs_task_handler.io.stream("triggers/w/", "dummy_ti")
+        read_messages, logs = self.hdfs_task_handler.io.read("triggers/w/", "dummy_ti")
+
+        assert messages == ["No logs found on hdfs for ti=dummy_ti"]
+        assert messages == read_messages
+        assert streams == []
+        assert logs == []
+        hdfs_hook.get_conn.return_value.read.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("file_exists", "expected_paths"),
+        [(True, ["1.log"]), (False, [])],
+    )
+    def test_hdfs_stream_when_an_existing_directory_cannot_be_listed(
+        self, hdfs_hook, file_exists, expected_paths
+    ):
+        file_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")
+        hdfs_hook.get_conn.return_value.list.side_effect = HdfsError(
+            "Permission denied", exception="AccessControlException"
+        )
+        hdfs_hook.check_for_path.return_value = file_exists
+        hdfs_hook.get_conn.return_value.read.side_effect = lambda path, chunk_size: self._chunk_reader(
+            b"task\n"
+        )
+        hdfs_hook.read_file.return_value = b"task\n"
+
+        messages, streams = self.hdfs_task_handler.io.stream("1.log", "dummy_ti")
+        read_messages, logs = self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+        directory = os.path.dirname(file_path)
+        found = [file_path] if file_exists else []
+        no_logs = [] if file_exists else ["No logs found on hdfs for ti=dummy_ti"]
+        assert messages == [f"Could not list HDFS directory {directory}: Permission denied", *found, *no_logs]
+        assert messages == read_messages
+        assert [list(stream) for stream in streams] == ([["task"]] if file_exists else [])
+        assert logs == (["task\n"] if file_exists else [])
+        assert expected_paths == (["1.log"] if file_exists else [])
 
     def test_upload_absolute_path(self, ti):
         base_path = Path(self.local_log_location)

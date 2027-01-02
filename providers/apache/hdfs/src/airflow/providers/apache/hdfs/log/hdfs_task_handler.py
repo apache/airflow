@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import codecs
 import contextlib
 import inspect
 import logging
@@ -36,12 +37,24 @@ from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.logging_mixin import LoggingMixin
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from airflow.models.taskinstance import TaskInstance
     from airflow.sdk.types import RuntimeTaskInstanceProtocol as RuntimeTI
-    from airflow.utils.log.file_task_handler import LogMessages, LogSourceInfo
+    from airflow.utils.log.file_task_handler import (
+        LogMessages,
+        LogSourceInfo,
+        RawLogStream,
+        StreamingLogResponse,
+    )
 
 # The hdfs client overwrites a file by uploading ``<name>.temp-<microseconds>`` and renaming it.
 _UPLOAD_TEMP_FILE = re.compile(r".+\.temp-\d+")
+
+# Mirrors ``airflow.utils.log.file_task_handler.CHUNK_SIZE`` so that remote reads are chunked the
+# same way local log reads are. Not imported from core to avoid coupling the provider to a private
+# constant that older Airflow versions may not expose.
+CHUNK_SIZE = 1024 * 1024 * 5  # 5MB
 
 
 @attrs.define(kw_only=True)
@@ -128,6 +141,49 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
             messages.append(f"No logs found on hdfs for ti={ti}")
         return messages, logs
 
+    def stream(self, relative_path: str, ti: RuntimeTI | None) -> StreamingLogResponse:
+        messages: list[str] = []
+        file_path = os.path.join(self.remote_base, relative_path)
+        if relative_path.endswith("/"):
+            # Every file under the directory, such as the rotated/ parts of an asset watcher's log.
+            directory = file_path.rstrip("/")
+            paths = sorted(self._list_files(directory)) if self.hook.check_for_path(directory) else []
+        else:
+            # Every file the path is a prefix of, such as ``<task log>.trigger.<triggerer job id>.log``.
+            directory, name = os.path.split(file_path)
+            try:
+                paths = sorted(
+                    os.path.join(directory, child)
+                    for child, status in self.hook.get_conn().list(directory, status=True)
+                    if child.startswith(name)
+                    and status.get("type") != "DIRECTORY"
+                    and not _UPLOAD_TEMP_FILE.fullmatch(child)
+                )
+            except HdfsError as e:
+                if e.exception != "FileNotFoundException":
+                    messages.append(f"Could not list HDFS directory {directory}: {e}")
+                paths = [file_path] if self.hook.check_for_path(file_path) else []
+        messages.extend(paths)
+        if not paths:
+            messages.append(f"No logs found on hdfs for ti={ti}")
+            return messages, []
+        # The files are not read here: each generator reads its file on first use.
+        return messages, [self._get_log_stream(path) for path in paths]
+
+    def _get_log_stream(self, path: str) -> RawLogStream:
+        r"""
+        Yield the lines of a remote file without holding the whole file in memory.
+
+        Lines are split exactly like :func:`~airflow.utils.log.file_task_handler._stream_lines_by_chunk`
+        does for local logs: on ``"\n"`` only, with the trailing newline stripped.
+        """
+        try:
+            with self.hook.get_conn().read(path, chunk_size=CHUNK_SIZE) as reader:
+                yield from _iter_log_lines(reader)
+        except Exception as e:
+            self.log.exception("Could not read logs from %s", path)
+            yield f"Could not read logs from {path}: {e}"
+
     def _list_files(self, directory: str) -> list[str]:
         """Return the files in ``directory``, recursing into subdirectories."""
         files = []
@@ -138,6 +194,19 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
             else:
                 files.append(path)
         return files
+
+
+def _iter_log_lines(chunks: Iterable[bytes]) -> RawLogStream:
+    """Yield lines from byte chunks, keeping multibyte characters intact across chunk boundaries."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    buffer = ""
+    for chunk in chunks:
+        buffer += decoder.decode(chunk)
+        *lines, buffer = buffer.split("\n")
+        yield from lines
+    buffer += decoder.decode(b"", final=True)
+    if buffer:
+        yield from buffer.split("\n")
 
 
 class HdfsTaskHandler(FileTaskHandler, LoggingMixin):

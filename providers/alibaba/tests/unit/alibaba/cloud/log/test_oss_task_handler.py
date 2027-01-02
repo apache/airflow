@@ -482,3 +482,170 @@ class TestOSSRemoteLogIOReadFolder:
             subject.upload(root_log)
             assert not root_log.exists()
             assert tmp_path.exists()
+
+
+def _lines_of(text: str) -> list[str]:
+    if not text:
+        return []
+    lines = text.split("\n")
+    if text.endswith("\n"):
+        lines.pop()
+    return lines
+
+
+def _text_from_stream(lines: list[str], original: str) -> str:
+    text = "\n".join(lines)
+    if original.endswith("\n"):
+        return f"{text}\n"
+    return text
+
+
+def _object_body(content: str | bytes, chunk_size: int | None = None):
+    data = content.encode() if isinstance(content, str) else content
+    body = mock.Mock(spec=["iter_bytes", "close"])
+    if chunk_size is None:
+        chunks = [data] if data else []
+    else:
+        chunks = [data[i : i + chunk_size] for i in range(0, len(data), chunk_size)]
+    body.iter_bytes.return_value = chunks
+    return body
+
+
+class TestOSSRemoteLogIOStream:
+    STORED = {
+        "airflow/logs/triggers/trigger_id=7/triggerer_job_id=3/rotated/trigger.000001.log": "part 1\n",
+        "airflow/logs/triggers/trigger_id=7/triggerer_job_id=3/rotated/trigger.000002.log": "part 2a\npart 2b\n",
+        "airflow/logs/triggers/trigger_id=7/triggerer_job_id=3/trigger.log": "live\n",
+    }
+
+    def _io_with_store(self, tmp_path, stored, list_error=None, chunk_size=None):
+        io = OSSRemoteLogIO(
+            base_log_folder=tmp_path,
+            remote_base=f"oss://{MOCK_BUCKET_NAME}/airflow/logs",
+            delete_local_copy=False,
+        )
+        hook = mock.create_autospec(OSSHook, instance=True)
+        hook.key_exist.side_effect = lambda bucket, key: key in stored
+        hook.list_keys.side_effect = list_error or (
+            lambda bucket, prefix: [k for k in reversed(stored) if k.startswith(prefix)]
+        )
+        hook.read_key.side_effect = lambda bucket, key: stored[key]
+        client = mock.Mock(spec=["get_object"])
+
+        def get_object(request):
+            result = mock.Mock(spec=["body"])
+            result.body = _object_body(stored[request.key], chunk_size=chunk_size)
+            return result
+
+        client.get_object.side_effect = get_object
+        hook._get_client.return_value = client
+        return io, hook, client
+
+    def test_stream_reads_each_object_only_when_its_lines_are_read(self, tmp_path):
+        io, hook, client = self._io_with_store(tmp_path, self.STORED)
+        with mock.patch.object(OSSRemoteLogIO, "hook", new=hook):
+            sources, streams = io.stream("triggers/trigger_id=7/triggerer_job_id=3/", None)
+            read_sources, logs = io.read("triggers/trigger_id=7/triggerer_job_id=3/", None)
+
+            assert sources == [
+                "triggers/trigger_id=7/triggerer_job_id=3/rotated/trigger.000001.log",
+                "triggers/trigger_id=7/triggerer_job_id=3/rotated/trigger.000002.log",
+                "triggers/trigger_id=7/triggerer_job_id=3/trigger.log",
+            ]
+            assert sources == read_sources
+            client.get_object.assert_not_called()
+            streamed = [list(stream) for stream in streams]
+            assert streamed == [["part 1"], ["part 2a", "part 2b"], ["live"]]
+            assert client.get_object.call_count == 3
+            assert [_text_from_stream(lines, log) for lines, log in zip(streamed, logs, strict=True)] == logs
+
+    def test_stream_does_not_fetch_later_objects_when_the_first_is_consumed(self, tmp_path):
+        io, hook, client = self._io_with_store(tmp_path, self.STORED)
+        with mock.patch.object(OSSRemoteLogIO, "hook", new=hook):
+            _, streams = io.stream("triggers/trigger_id=7/triggerer_job_id=3/", None)
+            assert list(streams[0]) == ["part 1"]
+            assert client.get_object.call_count == 1
+
+    def test_stream_of_nothing_stored(self, tmp_path):
+        io, hook, client = self._io_with_store(tmp_path, {})
+        with mock.patch.object(OSSRemoteLogIO, "hook", new=hook):
+            sources, streams = io.stream("triggers/trigger_id=8/", None)
+            read_sources, logs = io.read("triggers/trigger_id=8/", None)
+
+        assert sources == ["triggers/trigger_id=8/"]
+        assert sources == read_sources
+        assert streams == []
+        assert logs is None
+        client.get_object.assert_not_called()
+
+    def test_stream_names_a_failed_listing(self, tmp_path):
+        stored = {"airflow/logs/dag/1.log": "task\n"}
+        io, hook, client = self._io_with_store(tmp_path, stored, list_error=_AccessDenied())
+        with mock.patch.object(OSSRemoteLogIO, "hook", new=hook):
+            sources, streams = io.stream("dag/1.log", None)
+            read_sources, logs = io.read("dag/1.log", None)
+
+            assert sources == ["Could not list OSS objects under dag/1.log: AccessDenied", "dag/1.log"]
+            assert sources == read_sources
+            assert [list(stream) for stream in streams] == [["task"]]
+            assert [_text_from_stream(["task"], logs[0])] == logs
+
+    def test_a_refused_folder_listing_raises_the_same_error_on_every_stream(self, tmp_path):
+        errors = []
+        for request_id, timestamp in (("1", "2026-12-02 00:00:01"), ("2", "2026-12-02 00:00:06")):
+            io, hook, _ = self._io_with_store(
+                tmp_path, self.STORED, list_error=_refused(request_id, timestamp)
+            )
+            with mock.patch.object(OSSRemoteLogIO, "hook", new=hook):
+                with pytest.raises(RuntimeError) as error:
+                    io.stream("triggers/trigger_id=7/", None)
+                errors.append(str(error.value))
+
+        assert (
+            errors[0]
+            == errors[1]
+            == "Could not list OSS objects under triggers/trigger_id=7/: Http Status Code: 403, "
+            "Error Code: AccessDenied, EC: 0026-00000001, You have no right to access this object."
+        )
+
+    def test_stream_yields_an_error_line_when_the_object_cannot_be_read(self, tmp_path):
+        stored = {
+            "airflow/logs/dag/1.log": "task\n",
+            "airflow/logs/dag/1.log.trigger.4.log": "trigger\n",
+        }
+        io, hook, client = self._io_with_store(tmp_path, stored)
+
+        def get_object(request):
+            if request.key.endswith("1.log"):
+                raise RuntimeError("gone")
+            result = mock.Mock(spec=["body"])
+            result.body = _object_body(stored[request.key])
+            return result
+
+        client.get_object.side_effect = get_object
+
+        def read_key(bucket, key):
+            if key.endswith("1.log"):
+                raise RuntimeError("gone")
+            return stored[key]
+
+        hook.read_key.side_effect = read_key
+
+        with mock.patch.object(OSSRemoteLogIO, "hook", new=hook):
+            _, streams = io.stream("dag/1.log", None)
+            _, logs = io.read("dag/1.log", None)
+            streamed = [list(stream) for stream in streams]
+
+        assert streamed == [
+            ["Could not read logs from airflow/logs/dag/1.log"],
+            ["trigger"],
+        ]
+        assert logs[0] == "Could not read logs from airflow/logs/dag/1.log"
+        assert _lines_of(logs[1]) == ["trigger"]
+
+    def test_stream_keeps_multibyte_characters_intact_across_chunks(self, tmp_path):
+        stored = {"airflow/logs/dag/1.log": "첫 번째 줄\n두 번째 줄\n"}
+        io, hook, _ = self._io_with_store(tmp_path, stored, chunk_size=3)
+        with mock.patch.object(OSSRemoteLogIO, "hook", new=hook):
+            _, streams = io.stream("dag/1.log", None)
+            assert list(streams[0]) == ["첫 번째 줄", "두 번째 줄"]

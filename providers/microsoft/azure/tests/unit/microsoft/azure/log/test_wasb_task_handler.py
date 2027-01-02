@@ -260,6 +260,184 @@ class TestWasbTaskHandler:
         assert logs == ["read trigger.000001.log", "read trigger.log"]
         assert not any(message.startswith("Unable to read remote blob") for message in messages)
 
+    @staticmethod
+    def _blob_downloader(content: str | bytes, chunk_size: int | None = None):
+        data = content.encode() if isinstance(content, str) else content
+        downloader = mock.Mock(spec=["chunks"])
+        if chunk_size is None:
+            downloader.chunks.return_value = [data] if data else []
+        else:
+            downloader.chunks.return_value = [
+                data[i : i + chunk_size] for i in range(0, len(data), chunk_size)
+            ]
+        return downloader
+
+    @staticmethod
+    def _lines_of(text: str) -> list[str]:
+        if not text:
+            return []
+        lines = text.split("\n")
+        if text.endswith("\n"):
+            lines.pop()
+        return lines
+
+    @staticmethod
+    def _text_from_stream(lines: list[str], original: str) -> str:
+        text = "\n".join(lines)
+        if original.endswith("\n"):
+            return f"{text}\n"
+        return text
+
+    def _expected_stream_messages(self, *blob_names: str) -> list[str]:
+        uris = [self.wasb_task_handler.io._build_log_source_url(name) for name in blob_names]
+        if AIRFLOW_V_3_0_PLUS:
+            return uris
+        return ["Found remote logs:", *[f"  * {uri}" for uri in uris]]
+
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
+    def test_stream_downloads_each_blob_only_when_its_lines_are_read(self, mock_hook_cls):
+        mock_hook = mock_hook_cls.return_value
+        mock_hook.blob_service_client.primary_endpoint = "https://storage-account.blob.core.windows.net/"
+        mock_hook.blob_service_client.account_name = "storage-account"
+        mock_hook.get_blobs_list.return_value = ["abc/2.log", "abc/1.log"]
+        stored = {"abc/1.log": "abc/1.log a\nabc/1.log b\n", "abc/2.log": "abc/2.log a\nabc/2.log b\n"}
+        mock_hook.download.side_effect = lambda container_name, blob_name: self._blob_downloader(
+            stored[blob_name]
+        )
+
+        sources, streams = self.wasb_task_handler.io.stream("abc", None)
+
+        assert sources == self._expected_stream_messages("abc/1.log", "abc/2.log")
+        mock_hook.download.assert_not_called()
+        mock_hook.read_file.assert_not_called()
+        assert list(streams[0]) == ["abc/1.log a", "abc/1.log b"]
+        mock_hook.download.assert_called_once_with(self.container_name, "abc/1.log")
+        assert list(streams[1]) == ["abc/2.log a", "abc/2.log b"]
+        assert mock_hook.download.call_count == 2
+
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
+    def test_stream_does_not_fetch_later_blobs_when_the_first_is_consumed(self, mock_hook_cls):
+        mock_hook = mock_hook_cls.return_value
+        mock_hook.get_blobs_list.return_value = ["abc/1.log", "abc/2.log"]
+        stored = {"abc/1.log": "first\n", "abc/2.log": "second\n"}
+        mock_hook.download.side_effect = lambda container_name, blob_name: self._blob_downloader(
+            stored[blob_name]
+        )
+
+        _, streams = self.wasb_task_handler.io.stream("abc", None)
+
+        assert list(streams[0]) == ["first"]
+        mock_hook.download.assert_called_once_with(self.container_name, "abc/1.log")
+
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
+    def test_stream_yields_the_same_text_read_returns(self, mock_hook_cls):
+        mock_hook = mock_hook_cls.return_value
+        log = 'first\n{"event": "second"}\n\nlast'
+        mock_hook.get_blobs_list.return_value = ["abc/1.log"]
+        mock_hook.read_file.return_value = log
+        mock_hook.download.side_effect = lambda container_name, blob_name: self._blob_downloader(log)
+
+        _, logs = self.wasb_task_handler.io.read("abc/1.log", None)
+        _, streams = self.wasb_task_handler.io.stream("abc/1.log", None)
+        streamed = list(streams[0])
+
+        assert streamed == self._lines_of(logs[0]) == ["first", '{"event": "second"}', "", "last"]
+        assert self._text_from_stream(streamed, logs[0]) == logs[0]
+
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
+    def test_stream_keeps_multibyte_characters_intact_across_chunks(self, mock_hook_cls):
+        mock_hook = mock_hook_cls.return_value
+        log = "첫 번째 줄\n두 번째 줄\n"
+        mock_hook.get_blobs_list.return_value = ["abc/1.log"]
+        mock_hook.download.side_effect = lambda container_name, blob_name: self._blob_downloader(
+            log, chunk_size=3
+        )
+
+        _, streams = self.wasb_task_handler.io.stream("abc/1.log", None)
+
+        assert list(streams[0]) == ["첫 번째 줄", "두 번째 줄"]
+
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
+    def test_stream_yields_an_error_line_when_a_blob_cannot_be_read(self, mock_hook_cls, caplog):
+        mock_hook = mock_hook_cls.return_value
+        mock_hook.get_blobs_list.return_value = ["abc/1.log", "abc/2.log"]
+
+        def download(container_name, blob_name):
+            if blob_name == "abc/1.log":
+                raise ResourceNotFoundError("gone")
+            return self._blob_downloader("line\n")
+
+        mock_hook.download.side_effect = download
+
+        _, streams = self.wasb_task_handler.io.stream("abc", None)
+
+        with caplog.at_level(logging.ERROR):
+            assert [list(stream) for stream in streams] == [
+                ["Unable to read remote blob 'abc/1.log' in container 'wasb-container'\ngone"],
+                ["line"],
+            ]
+        errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert errors[0].getMessage() == "Could not read blob"
+        assert errors[0].exc_info is not None
+
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
+    def test_stream_of_a_directory_lists_its_blobs_recursively(self, mock_hook_cls):
+        mock_hook = mock_hook_cls.return_value
+        mock_hook.blob_service_client.primary_endpoint = "https://storage-account.blob.core.windows.net/"
+        mock_hook.blob_service_client.account_name = "storage-account"
+        base = f"{self.wasb_task_handler.io.remote_base}/triggers/7/3"
+        mock_hook.get_blobs_list_recursive.return_value = [
+            f"{base}/trigger.log",
+            f"{base}/rotated/trigger.000001.log",
+        ]
+        stored = {
+            f"{base}/rotated/trigger.000001.log": "read trigger.000001.log",
+            f"{base}/trigger.log": "read trigger.log",
+        }
+        mock_hook.download.side_effect = lambda container_name, blob_name: self._blob_downloader(
+            stored[blob_name]
+        )
+        mock_hook.read_file.side_effect = lambda container_name, blob_name: stored[blob_name]
+
+        messages, logs = self.wasb_task_handler.io.read("triggers/7/3/", None)
+        sources, streams = self.wasb_task_handler.io.stream("triggers/7/3/", None)
+        streamed = [list(stream) for stream in streams]
+
+        assert streamed == [["read trigger.000001.log"], ["read trigger.log"]]
+        assert [self._text_from_stream(lines, log) for lines, log in zip(streamed, logs, strict=True)] == logs
+        mock_hook.get_blobs_list.assert_not_called()
+        if AIRFLOW_V_3_0_PLUS:
+            assert sources == [
+                self.wasb_task_handler.io._build_log_source_url(f"{base}/rotated/trigger.000001.log"),
+                self.wasb_task_handler.io._build_log_source_url(f"{base}/trigger.log"),
+            ]
+
+    @pytest.mark.parametrize("listing_fails", [True, False])
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook", autospec=True)
+    def test_stream_without_blobs(self, mock_hook_cls, listing_fails):
+        mock_hook = mock_hook_cls.return_value
+        prefix = os.path.join(self.wasb_task_handler.io.remote_base, "abc/1.log")
+        if listing_fails:
+            mock_hook.get_blobs_list.side_effect = HttpResponseError("forbidden")
+        else:
+            mock_hook.get_blobs_list.return_value = []
+
+        sources, streams = self.wasb_task_handler.io.stream("abc/1.log", None)
+        messages, logs = self.wasb_task_handler.io.read("abc/1.log", None)
+
+        assert streams == []
+        assert logs is None
+        assert sources == messages
+        mock_hook.download.assert_not_called()
+        if listing_fails:
+            assert sources == [
+                f"tried listing blobs with prefix={prefix} and container={self.container_name}",
+                "could not list blobs forbidden",
+            ]
+        else:
+            assert sources == []
+
     def test_log_source_url_keeps_endpoint_path_and_removes_query_string(self):
         mock_hook = mock.MagicMock(spec=WasbHook)
         mock_hook.blob_service_client.primary_endpoint = "http://127.0.0.1:10000/devstoreaccount1?sastoken"
