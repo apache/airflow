@@ -363,6 +363,25 @@ def test_json_unicode_surrogate_in_value(structlog_config):
     assert "before" in written["text"]
 
 
+def test_json_unicode_surrogate_in_exception(structlog_config):
+    """Surrogate characters in a logged exception don't crash JSON serialization."""
+    with structlog_config(json_output=True) as bio:
+        try:
+            raise ValueError("before \udce2 after")
+        except ValueError:
+            structlog.get_logger("my.logger").exception("Hello")
+
+    assert json.load(bio)["exception"][0]["exc_value"] == "before ? after"
+
+
+def test_json_unicode_surrogate_in_nested_key_and_tuple(structlog_config):
+    """Surrogate characters in nested dict keys and tuples don't crash JSON serialization."""
+    with structlog_config(json_output=True) as bio:
+        structlog.get_logger("my.logger").info("Hello", data={"key \udce2": ("value \udce2",)})
+
+    assert json.load(bio)["data"] == {"key ?": ["value ?"]}
+
+
 @pytest.mark.parametrize(
     ("get_logger"),
     [
