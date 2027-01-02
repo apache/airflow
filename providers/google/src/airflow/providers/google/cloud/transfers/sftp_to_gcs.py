@@ -154,18 +154,12 @@ class SFTPToGCSOperator(BaseOperator):
             files, _, _ = self.sftp_hook.get_tree_map(base_path, prefix=prefix, delimiter=delimiter)
 
             for file in files:
-                destination_path = file.replace(base_path, self.destination_path, 1)
-                # See issue: https://github.com/apache/airflow/issues/41763
-                # If the destination_path is not specified, it defaults to an empty string. As a result,
-                # replacing base_path with an empty string is ineffective, causing the destination_path to
-                # retain the "/" prefix, if it has.
-                if not self.destination_path:
-                    destination_path = destination_path.lstrip("/")
+                destination_path = os.path.join(self.destination_path, os.path.relpath(file, base_path))
                 self._copy_single_object(gcs_hook, self.sftp_hook, file, destination_path)
 
         else:
             destination_object = (
-                self.destination_path if self.destination_path else self.source_path.rsplit("/", 1)[1]
+                self.destination_path if self.destination_path else os.path.basename(self.source_path)
             )
             try:
                 self._copy_single_object(gcs_hook, self.sftp_hook, self.source_path, destination_object)
@@ -239,7 +233,7 @@ class SFTPToGCSOperator(BaseOperator):
             source_name = "/" + source_name
 
         if WILDCARD not in self.source_path and not self.destination_path:
-            dest_name = self.source_path.rsplit("/", 1)[1]
+            dest_name = os.path.basename(self.source_path)
         else:
             dest_name = extract_ds_name_from_gcs_path(f"{self.destination_path}")
 
