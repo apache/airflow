@@ -23,8 +23,18 @@ from unittest.mock import PropertyMock
 import pytest
 import time_machine
 
+from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred, timezone
-from airflow.providers.google.cloud.hooks.cloud_storage_transfer_service import CloudDataTransferServiceHook
+from airflow.providers.google.cloud.hooks.cloud_storage_transfer_service import (
+    AWS_S3_DATA_SOURCE,
+    BUCKET_NAME,
+    GCS_DATA_SINK,
+    INCLUDE_PREFIXES,
+    OBJECT_CONDITIONS,
+    PATH,
+    TRANSFER_SPEC,
+    CloudDataTransferServiceHook,
+)
 from airflow.providers.google.cloud.hooks.gcs import _parse_gcs_url
 from airflow.providers.google.cloud.transfers.s3_to_gcs import (
     _RETURN_GCS_URIS_FALSE_DEPRECATION_MSG,
@@ -420,6 +430,117 @@ class TestS3ToGoogleCloudStorageOperatorDeferrable:
 
         assert hasattr(exception_info.value, "method_name")
         assert exception_info.value.method_name == "execute_complete"
+
+    @pytest.mark.parametrize(
+        ("apply_gcs_prefix", "s3_prefix", "expected_source_path", "expected_include_prefixes"),
+        [
+            pytest.param(True, "in/", "in/", ["a.csv", "in/b.csv"], id="prefix-omitted"),
+            pytest.param(True, "", "", ["in/a.csv", "in/in/b.csv"], id="no-prefix-to-omit"),
+            pytest.param(False, "in/", "", ["in/a.csv", "in/in/b.csv"], id="prefix-kept"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.google.cloud.transfers.s3_to_gcs.CloudDataTransferServiceHook", autospec=True
+    )
+    @mock.patch("airflow.providers.google.cloud.transfers.s3_to_gcs.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.transfers.s3_to_gcs.GCSHook", autospec=True)
+    def test_execute_deferrable_transfers_to_reported_uris(
+        self,
+        mock_gcs_hook,
+        mock_s3_hook,
+        mock_transfer_hook,
+        apply_gcs_prefix,
+        s3_prefix,
+        expected_source_path,
+        expected_include_prefixes,
+    ):
+        mock_gcs_hook.return_value.project_id = PROJECT_ID
+        mock_s3_hook.return_value.conn_config = mock.MagicMock(
+            spec=["aws_access_key_id", "aws_secret_access_key"]
+        )
+        create_transfer_job = mock_transfer_hook.return_value.create_transfer_job
+        create_transfer_job.return_value = {"name": TRANSFER_JOB_ID_0}
+        operator = S3ToGCSOperator(
+            task_id=TASK_ID,
+            bucket=S3_BUCKET,
+            prefix=s3_prefix,
+            dest_gcs=GCS_PATH_PREFIX,
+            apply_gcs_prefix=apply_gcs_prefix,
+            replace=True,
+            deferrable=True,
+            return_gcs_uris=True,
+        )
+        operator.hook = mock.create_autospec(S3Hook, instance=True)
+        operator.hook.list_keys.return_value = ["in/a.csv", "in/in/b.csv"]
+
+        with pytest.raises(TaskDeferred) as deferred:
+            operator.execute({})
+
+        transfer_spec = create_transfer_job.call_args.kwargs["body"][TRANSFER_SPEC]
+        assert transfer_spec[AWS_S3_DATA_SOURCE].get(PATH, "") == expected_source_path
+        assert transfer_spec[OBJECT_CONDITIONS][INCLUDE_PREFIXES] == expected_include_prefixes
+
+        reported_uris = operator.execute_complete(
+            context={},
+            event={"status": "success", "message": "done", "files": deferred.value.trigger.files},
+        )
+        # Storage Transfer Service writes each object to the sink path plus its path relative to the source.
+        sink = transfer_spec[GCS_DATA_SINK]
+        assert reported_uris == [
+            f"gs://{sink[BUCKET_NAME]}/{sink[PATH]}{path}" for path in expected_include_prefixes
+        ]
+
+    @pytest.mark.parametrize(
+        ("s3_prefix", "apply_wildcard"),
+        [
+            pytest.param("in/part", False, id="partial-name"),
+            pytest.param("in/*/", True, id="wildcard"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.google.cloud.transfers.s3_to_gcs.CloudDataTransferServiceHook", autospec=True
+    )
+    def test_execute_deferrable_rejects_prefix_that_cannot_be_omitted(
+        self, mock_transfer_hook, s3_prefix, apply_wildcard
+    ):
+        operator = S3ToGCSOperator(
+            task_id=TASK_ID,
+            bucket=S3_BUCKET,
+            prefix=s3_prefix,
+            dest_gcs=GCS_PATH_PREFIX,
+            apply_gcs_prefix=True,
+            apply_wildcard=apply_wildcard,
+            deferrable=True,
+        )
+
+        with pytest.raises(ValueError, match="prefix must be empty or end with a slash"):
+            operator.execute({})
+
+        mock_transfer_hook.assert_not_called()
+
+    @mock.patch(
+        "airflow.providers.google.cloud.transfers.s3_to_gcs.CloudDataTransferServiceHook", autospec=True
+    )
+    @mock.patch("airflow.providers.google.cloud.transfers.s3_to_gcs.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.transfers.s3_to_gcs.GCSHook", autospec=True)
+    def test_execute_deferrable_skips_marker_of_empty_source_folder(
+        self, mock_gcs_hook, mock_s3_hook, mock_transfer_hook
+    ):
+        operator = S3ToGCSOperator(
+            task_id=TASK_ID,
+            bucket=S3_BUCKET,
+            prefix="in/",
+            dest_gcs=GCS_PATH_PREFIX,
+            apply_gcs_prefix=True,
+            replace=True,
+            deferrable=True,
+        )
+        operator.hook = mock.create_autospec(S3Hook, instance=True)
+        operator.hook.list_keys.return_value = ["in/"]
+
+        assert operator.execute({}) == []
+
+        mock_transfer_hook.assert_not_called()
 
     @mock.patch("airflow.providers.google.cloud.transfers.s3_to_gcs.S3Hook")
     @mock.patch("airflow.providers.google.cloud.transfers.s3_to_gcs.GCSHook")

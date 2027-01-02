@@ -87,6 +87,9 @@ class S3ToGCSOperator(S3ListOperator):
         GCS path and the source path will be omitted. For example:
         <s3_bucket><s3_prefix><content> => <gcs_prefix><content>
 
+        In deferrable mode, ``prefix`` must then be empty or end with a slash "/" and contain no wildcard,
+        because Storage Transfer Service can only omit whole folders from the source path.
+
     :param delimiter: the delimiter marks key hierarchy. (templated)
     :param aws_conn_id: The source S3 connection
     :param verify: Whether or not to verify SSL certificates for S3 connection.
@@ -202,6 +205,16 @@ class S3ToGCSOperator(S3ListOperator):
             raise AirflowException(
                 'The destination Google Cloud Storage path must end with a slash "/" or be empty.'
             )
+        if (
+            self.deferrable
+            and self.apply_gcs_prefix
+            and self.prefix
+            and (self.apply_wildcard or not self.prefix.endswith("/"))
+        ):
+            raise ValueError(
+                "With apply_gcs_prefix=True in deferrable mode, prefix must be empty or end with a slash "
+                f'"/" and must not use wildcards, got {self.prefix!r}.'
+            )
 
     def _destination_uris_for_s3_keys(self, s3_keys: list[str]) -> list[str]:
         """Build ``gs://`` URIs for each transferred S3 object key."""
@@ -258,6 +271,9 @@ class S3ToGCSOperator(S3ListOperator):
         s3_hook = S3Hook(aws_conn_id=self.aws_conn_id, verify=self.verify)
 
         s3_objects = self._get_files(context, gcs_hook)
+        if self.deferrable and self.apply_gcs_prefix:
+            # The marker of an otherwise empty source folder has no path left once the prefix is omitted.
+            s3_objects = [s3_object for s3_object in s3_objects if s3_object != self.prefix]
         if not s3_objects:
             self.log.info("In sync, no files needed to be uploaded to Google Cloud Storage")
 
@@ -351,6 +367,7 @@ class S3ToGCSOperator(S3ListOperator):
 
         gcs_bucket, gcs_prefix = _parse_gcs_url(self.dest_gcs)
         config = s3_hook.conn_config
+        source_path = self.prefix if self.apply_gcs_prefix else ""
 
         body: dict[str, Any] = {
             PROJECT_ID: gcs_hook.project_id,
@@ -362,6 +379,7 @@ class S3ToGCSOperator(S3ListOperator):
             TRANSFER_SPEC: {
                 AWS_S3_DATA_SOURCE: {
                     BUCKET_NAME: self.bucket,
+                    PATH: source_path,
                     AWS_ACCESS_KEY: {
                         ACCESS_KEY_ID: config.aws_access_key_id,
                         AWS_SECRET_ACCESS_KEY: config.aws_secret_access_key,
@@ -386,7 +404,10 @@ class S3ToGCSOperator(S3ListOperator):
         transfer_hook = self.get_transfer_hook()
         for i in range(0, len(files), chunk_size):
             files_chunk = files[i : i + chunk_size]
-            body[TRANSFER_SPEC][OBJECT_CONDITIONS][INCLUDE_PREFIXES] = files_chunk
+            # Include prefixes are relative to the source path.
+            body[TRANSFER_SPEC][OBJECT_CONDITIONS][INCLUDE_PREFIXES] = [
+                file.removeprefix(source_path) for file in files_chunk
+            ]
             job = transfer_hook.create_transfer_job(body=body)
 
             self.log.info("Submitted job %s to transfer %s file(s).", job["name"], len(files_chunk))

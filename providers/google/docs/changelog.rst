@@ -27,6 +27,13 @@
 Changelog
 ---------
 
+.. warning::
+    ``S3ToGCSOperator`` with ``deferrable=True`` and ``apply_gcs_prefix=True`` now omits ``prefix`` from the
+    destination path, as non-deferrable runs do. Objects that used to land in ``<gcs_prefix><s3_prefix>``
+    now land in ``<gcs_prefix>``, so update anything that reads them from the old location. This combination
+    also raises ``ValueError`` when ``prefix`` contains a wildcard or does not end with a slash. Use a prefix
+    that is a whole folder, such as ``in/`` instead of ``in``, or set ``deferrable=False``.
+
 23.3.0
 ......
 
