@@ -27,13 +27,19 @@ import pytest
 from sqlalchemy import delete, func, select, update
 
 from airflow._shared.timezones import timezone
-from airflow.exceptions import DagVersionNotFound
+from airflow.dag_processing.bundles.manager import DagBundlesManager
+from airflow.exceptions import AirflowConfigException, DagVersionNotFound
 from airflow.models.dag import DagModel
-from airflow.models.dag_version import DagVersion
+from airflow.models.dag_version import (
+    DagVersion,
+    _resolve_ti_callback_bundle_info,
+    get_run_file_location,
+)
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.serialized_dag import SerializedDagModel
+from airflow.models.taskinstance import TaskInstance
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG
 from airflow.sdk.definitions.callback import AsyncCallback
@@ -299,6 +305,87 @@ class TestResolveVersionData:
         from airflow.models.dag_version import _resolve_version_data
 
         assert _resolve_version_data(dag_version, bundle_version) == expected
+
+
+def _make_dag_version(bundle_name: str | None, *, has_serialized_dag: bool = True) -> DagVersion:
+    return mock.create_autospec(
+        DagVersion,
+        instance=True,
+        bundle_name=bundle_name,
+        bundle_version="v1",
+        version_data={"ref": "v1"},
+        serialized_dag=mock.create_autospec(
+            SerializedDagModel, instance=True, data={"dag": {"relative_fileloc": "old/dag.py"}}
+        )
+        if has_serialized_dag
+        else None,
+    )
+
+
+def _make_moved_dag_model() -> DagModel:
+    return mock.create_autospec(DagModel, instance=True, bundle_name="current", relative_fileloc="new/dag.py")
+
+
+def _make_dag_run(bundle_version: str | None, created_dag_version: DagVersion | None) -> DagRun:
+    return mock.create_autospec(
+        DagRun, instance=True, bundle_version=bundle_version, created_dag_version=created_dag_version
+    )
+
+
+@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True)
+class TestGetRunFileLocation:
+    @pytest.mark.parametrize(
+        ("bundle_version", "created_dag_version"),
+        [
+            pytest.param(None, _make_dag_version("old"), id="unpinned"),
+            pytest.param("v1", None, id="pinned-without-created-version"),
+            pytest.param("v1", _make_dag_version(None), id="pinned-to-version-without-bundle"),
+            pytest.param("v1", _make_dag_version("current"), id="pinned-in-current-bundle"),
+            pytest.param("v1", _make_dag_version("removed"), id="pinned-to-bundle-removed-from-config"),
+        ],
+    )
+    def test_falls_back_to_the_dags_current_bundle(
+        self, is_bundle_configured, bundle_version, created_dag_version
+    ):
+        is_bundle_configured.side_effect = lambda name: name != "removed"
+        dag_run = _make_dag_run(bundle_version, created_dag_version)
+
+        assert get_run_file_location(dag_run, _make_moved_dag_model()) == ("current", "new/dag.py")
+
+    def test_falls_back_to_the_current_path_when_the_serialized_dag_is_gone(self, is_bundle_configured):
+        dag_run = _make_dag_run("v1", _make_dag_version("old", has_serialized_dag=False))
+
+        assert get_run_file_location(dag_run, _make_moved_dag_model()) == ("old", "new/dag.py")
+
+    def test_keeps_the_runs_bundle_when_the_config_cannot_be_read(self, is_bundle_configured):
+        is_bundle_configured.side_effect = AirflowConfigException("secrets backend unavailable")
+        dag_run = _make_dag_run("v1", _make_dag_version("old"))
+
+        assert get_run_file_location(dag_run, _make_moved_dag_model()) == ("old", "old/dag.py")
+
+
+class TestResolveTiCallbackBundleInfo:
+    @pytest.mark.parametrize(
+        ("bundle_version", "ti_bundle", "expected"),
+        [
+            pytest.param(
+                None, "old", ("current", None, None, "new/dag.py"), id="unpinned-run-on-old-version"
+            ),
+            pytest.param(
+                "v1", "current", ("old", "v1", {"ref": "v1"}, "old/dag.py"), id="pinned-run-on-latest-version"
+            ),
+        ],
+    )
+    @mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=True)
+    def test_takes_the_bundle_the_run_executes_from(
+        self, is_bundle_configured, bundle_version, ti_bundle, expected
+    ):
+        ti = mock.create_autospec(TaskInstance, instance=True)
+        ti.dag_version = _make_dag_version(ti_bundle)
+        ti.dag_run = _make_dag_run(bundle_version, _make_dag_version("old"))
+        ti.dag_model = _make_moved_dag_model()
+
+        assert _resolve_ti_callback_bundle_info(ti) == expected
 
 
 class TestDagVersionGetDiff:

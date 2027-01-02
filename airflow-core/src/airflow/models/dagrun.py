@@ -1775,7 +1775,7 @@ class DagRun(Base, LoggingMixin):
     ) -> DagCallbackRequest | None:
         """Create a callback request for the DAG, or execute the callbacks directly if instructed, and return None."""
         if not execute:
-            from airflow.models.dag_version import _resolve_version_data
+            from airflow.models.dag_version import _resolve_version_data, get_run_file_location
 
             last_ti = (
                 self._build_callback_last_ti(relevant_ti, session=session)
@@ -1785,11 +1785,12 @@ class DagRun(Base, LoggingMixin):
             # Only carry version_data for pinned runs so the callback initializes the bundle
             # against the same version the run used.
             version_data = _resolve_version_data(self.created_dag_version, self.bundle_version)
+            bundle_name, relative_fileloc = get_run_file_location(self, self.dag_model)
             return DagCallbackRequest(
-                filepath=self.dag_model.relative_fileloc,
+                filepath=relative_fileloc or "",
                 dag_id=self.dag_id,
                 run_id=self.run_id,
-                bundle_name=self.dag_model.bundle_name,
+                bundle_name=bundle_name,
                 bundle_version=self.bundle_version,
                 version_data=version_data,
                 context_from_server=DagRunContext(

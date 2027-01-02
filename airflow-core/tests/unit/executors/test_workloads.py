@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 from pathlib import PurePosixPath
 from typing import get_args
+from unittest import mock
 from uuid import UUID, uuid4
 
 import jwt
@@ -28,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import object_session
 
 from airflow.api_fastapi.auth.tokens import JWTGenerator
+from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.executors import workloads
 from airflow.executors.workloads import TaskInstance, TaskInstanceDTO, WorkloadType, base as workloads_base
 from airflow.executors.workloads.base import WORKLOAD_TYPE_PRIORITY, BaseWorkloadSchema, BundleInfo
@@ -43,6 +45,7 @@ from airflow.executors.workloads.types import (
 )
 from airflow.models.callback import CallbackKey, ExecutorCallback
 from airflow.models.connection_test import ConnectionTestKey, ConnectionTestRequest, ConnectionTestState
+from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.taskinstance import TaskInstance as TaskInstanceModel
 from airflow.models.taskinstancekey import TaskInstanceKey
@@ -113,6 +116,55 @@ def test_execute_task_make_preserves_owner_for_lazy_bundle_loading(dag_maker, se
 
     assert workload.bundle_info.name == ti.dag_model.bundle_name
     assert object_session(ti) is session
+
+
+def _move_dag_to_another_bundle(dag_maker, session, bundle_version="v1"):
+    with dag_maker(session=session, relative_fileloc="old/dag.py"):
+        EmptyOperator(task_id="task")
+    dag_run = dag_maker.create_dagrun()
+    dag_run.bundle_version = bundle_version
+    session.add(DagBundleModel(name="moved"))
+    session.flush()
+    dag_run.dag_model.bundle_name = "moved"
+    dag_run.dag_model.relative_fileloc = "new/dag.py"
+    session.flush()
+    return dag_run
+
+
+@pytest.mark.db_test
+@pytest.mark.parametrize(
+    ("bundle_version", "expected"),
+    [
+        pytest.param("v1", ("dag_maker", PurePosixPath("old/dag.py")), id="pinned"),
+        pytest.param(None, ("moved", PurePosixPath("new/dag.py")), id="unpinned"),
+    ],
+)
+@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=True)
+def test_execute_task_uses_the_file_of_the_runs_dag_version(
+    is_bundle_configured, dag_maker, session, bundle_version, expected
+):
+    dag_run = _move_dag_to_another_bundle(dag_maker, session, bundle_version)
+
+    workload = ExecuteTask.make(dag_run.task_instances[0])
+
+    assert (workload.bundle_info.name, workload.dag_rel_path) == expected
+
+
+@pytest.mark.db_test
+@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=True)
+def test_execute_callback_uses_the_file_of_the_runs_dag_version(is_bundle_configured, dag_maker, session):
+    dag_run = _move_dag_to_another_bundle(dag_maker, session)
+    callback = mock.create_autospec(
+        ExecutorCallback,
+        instance=True,
+        id=uuid4(),
+        fetch_method=CallbackFetchMethod.IMPORT_PATH,
+        data={"path": "a.b"},
+    )
+
+    workload = ExecuteCallback.make(callback=callback, dag_run=dag_run)
+
+    assert (workload.bundle_info.name, workload.dag_rel_path) == ("dag_maker", PurePosixPath("old/dag.py"))
 
 
 @pytest.mark.db_test
@@ -458,6 +510,7 @@ class TestExecuteTaskMakeVersionData:
         ti.dag_version.version_data = ti_dag_version_data
 
         if has_created_dag_version:
+            ti.dag_run.created_dag_version.bundle_name = "test-bundle"
             ti.dag_run.created_dag_version.bundle_version = bundle_version
             ti.dag_run.created_dag_version.version_data = version_data
         else:
@@ -534,6 +587,7 @@ class TestExecuteCallbackMakeVersionData:
         dag_run.dag_model.bundle_name = "test-bundle"
         dag_run.dag_model.relative_fileloc = "dags/test_dag.py"
         if has_created_dag_version:
+            dag_run.created_dag_version.bundle_name = "test-bundle"
             dag_run.created_dag_version.bundle_version = bundle_version
             dag_run.created_dag_version.version_data = version_data
         else:

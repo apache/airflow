@@ -1929,13 +1929,15 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # transient (via make_transient) before ExecuteTask.make() reads
             # ti.dag_run.created_dag_version.version_data to ship the bundle manifest matching
             # the run's pinned bundle_version. Lazy loads on transient objects silently return
-            # None instead of raising DetachedInstanceError. Scope the SELECT to version_data and
-            # bundle_version, the columns ExecuteTask.make() reads (the PK is auto-included), to
-            # avoid a lazy load after the commit, which fails once the Dag is deleted.
+            # None instead of raising DetachedInstanceError. Scope the SELECT to version_data,
+            # bundle_version and bundle_name, the columns ExecuteTask.make() reads (the PK is
+            # auto-included), to avoid a lazy load after the commit, which fails once the Dag is deleted.
+            # The version's serialized Dag is large and only needed once its Dag moved to another bundle, so
+            # it is left to a lazy load, which reads None for a deleted Dag.
             .options(
                 joinedload(TI.dag_run)
                 .selectinload(DagRun.created_dag_version)
-                .load_only(DagVersion.version_data, DagVersion.bundle_version)
+                .load_only(DagVersion.version_data, DagVersion.bundle_version, DagVersion.bundle_name)
             )
             .limit(max_tis)
         )
@@ -2767,12 +2769,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     # Only log the error/extra info here, since the `ti.handle_failure()` path will log it
                     # too, which would lead to double logging
                     cls.logger().error(msg)
-                    _bundle_name, _bundle_version, _version_data = _resolve_ti_callback_bundle_info(ti)
+                    _bundle_name, _bundle_version, _version_data, _filepath = (
+                        _resolve_ti_callback_bundle_info(ti)
+                    )
                     # Backfill dag_version_id for legacy tasks (Pydantic requires uuid.UUID).
                     if not _ensure_ti_has_dag_version_id(ti, session, cls.logger()):
                         continue
                     request = TaskCallbackRequest(
-                        filepath=ti.dag_model.relative_fileloc or "",
+                        filepath=_filepath or "",
                         bundle_name=_bundle_name,
                         bundle_version=_bundle_version,
                         version_data=_version_data,
@@ -2801,14 +2805,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         "Sending email request for task %s to DAG Processor",
                         ti,
                     )
-                    _email_bundle_name, _email_bundle_version, _email_version_data = (
+                    _email_bundle_name, _email_bundle_version, _email_version_data, _email_filepath = (
                         _resolve_ti_callback_bundle_info(ti)
                     )
                     # Backfill dag_version_id for legacy tasks (Pydantic requires uuid.UUID).
                     if not _ensure_ti_has_dag_version_id(ti, session, cls.logger()):
                         continue
                     email_request = EmailRequest(
-                        filepath=ti.dag_model.relative_fileloc or "",
+                        filepath=_email_filepath or "",
                         bundle_name=_email_bundle_name,
                         bundle_version=_email_bundle_version,
                         version_data=_email_version_data,
@@ -5161,7 +5165,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 if task.has_on_failure_callback:
                     if inspect(ti).detached:
                         ti = session.merge(ti)
-                    _stuck_bundle_name, _stuck_bundle_version, _stuck_version_data = (
+                    _stuck_bundle_name, _stuck_bundle_version, _stuck_version_data, _stuck_filepath = (
                         _resolve_ti_callback_bundle_info(ti)
                     )
                     # Backfill dag_version_id for legacy tasks (Pydantic requires uuid.UUID).
@@ -5169,7 +5173,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     # inside a loop.  If backfilling fails we simply skip the callback.
                     if _ensure_ti_has_dag_version_id(ti, session, self.log):
                         request = TaskCallbackRequest(
-                            filepath=ti.dag_model.relative_fileloc or "",
+                            filepath=_stuck_filepath or "",
                             bundle_name=_stuck_bundle_name,
                             bundle_version=_stuck_bundle_version,
                             version_data=_stuck_version_data,
@@ -5840,7 +5844,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 TaskInstanceState.UP_FOR_RETRY if ti.is_eligible_to_retry() else TaskInstanceState.FAILED
             )
 
-            bundle_name, bundle_version, version_data = _resolve_ti_callback_bundle_info(ti)
+            bundle_name, bundle_version, version_data, filepath = _resolve_ti_callback_bundle_info(ti)
             # Missing callback metadata must not prevent a cleared attempt from being released.
             has_callback_version = _ensure_ti_has_dag_version_id(ti, session, self.log)
             if not has_callback_version and ti.state != TaskInstanceState.RESTARTING:
@@ -5866,7 +5870,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     xcom_keys_to_clear=[],
                 )
                 request = TaskCallbackRequest(
-                    filepath=ti.dag_model.relative_fileloc or "",
+                    filepath=filepath or "",
                     bundle_name=bundle_name,
                     bundle_version=bundle_version,
                     version_data=version_data,
@@ -5883,7 +5887,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 if task is not None and task.email and (task.email_on_failure or task.email_on_retry):
                     self.executor.send_callback(
                         EmailRequest(
-                            filepath=ti.dag_model.relative_fileloc or "",
+                            filepath=filepath or "",
                             bundle_name=bundle_name,
                             bundle_version=bundle_version,
                             version_data=version_data,

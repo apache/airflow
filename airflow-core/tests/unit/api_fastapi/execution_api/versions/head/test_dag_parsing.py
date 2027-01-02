@@ -28,7 +28,7 @@ from uuid import UUID
 
 import pytest
 from fastapi import APIRouter, FastAPI, Request
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, event, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from uuid6 import uuid7
@@ -51,8 +51,10 @@ from airflow.callbacks.callback_requests import (
     EmailRequest,
     TaskCallbackRequest,
 )
+from airflow.dag_processing.bundles.manager import DagBundlesManager, _get_bundle_config_source
 from airflow.dag_processing.collection import (
     DagModelOperation,
+    reject_dags_owned_by_other_bundles,
     reject_unpublishable_dags,
     update_dag_parsing_results_in_db,
 )
@@ -295,18 +297,103 @@ def test_newer_result_supersedes_old_attempt(client, session, job, body):
     assert len(session.scalars(select(DagProcessorPublicationReceipt)).all()) == 1
 
 
-@pytest.mark.parametrize("same_bundle", [True, False])
-def test_allows_file_relocation_but_not_cross_bundle_takeover(client, session, job, body, same_bundle):
-    session.add(
-        DagModel(
-            dag_id="published", bundle_name="bundle" if same_bundle else "other", relative_fileloc="old.py"
+def _get_import_error(session) -> str | None:
+    return session.scalar(
+        select(ParseImportError.stacktrace).where(
+            ParseImportError.bundle_name == "bundle", ParseImportError.filename == "a.py"
         )
     )
+
+
+def _add_dag(dag_id, relative_fileloc="a.py"):
+    dag = DAG(dag_id, schedule=None)
+    dag.fileloc = f"/worker-only/dags/{relative_fileloc}"
+    dag.relative_fileloc = relative_fileloc
+    return LazyDeserializedDAG.from_dag(dag).data
+
+
+def test_allows_file_relocation_within_a_bundle(client, session, job, body):
+    session.add(DagModel(dag_id="published", bundle_name="bundle", relative_fileloc="old.py", is_stale=False))
     session.commit()
     response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
-    assert response.status_code == (200 if same_bundle else 409), response.json()
+    assert response.status_code == 200, response.json()
     session.expire_all()
-    assert session.get(DagModel, "published").relative_fileloc == ("a.py" if same_bundle else "old.py")
+    assert session.get(DagModel, "published").relative_fileloc == "a.py"
+    assert _get_import_error(session) is None
+
+
+@pytest.mark.parametrize(
+    ("is_stale", "old_bundle_active", "broken_source", "moves"),
+    [
+        pytest.param(False, True, None, False, id="live"),
+        pytest.param(True, True, "old.zip/old.py", False, id="stale_but_broken"),
+        pytest.param(True, True, "old.zip", False, id="stale_but_archive_broken"),
+        pytest.param(True, True, None, True, id="stale"),
+        pytest.param(True, False, "old.zip/old.py", True, id="stale_in_removed_bundle"),
+    ],
+)
+def test_dag_moves_to_another_bundle_only_once_the_old_one_drops_it(
+    client, session, job, body, is_stale, old_bundle_active, broken_source, moves
+):
+    session.get(DagBundleModel, "other").active = old_bundle_active
+    session.add(
+        DagModel(
+            dag_id="published", bundle_name="other", relative_fileloc="old.zip/old.py", is_stale=is_stale
+        )
+    )
+    session.flush()
+    session.add(DagVersion(dag_id="published", bundle_name="other"))
+    if broken_source:
+        session.add(
+            ParseImportError(
+                filename=broken_source, bundle_name="other", timestamp=timezone.utcnow(), stacktrace="broken"
+            )
+        )
+    body["serialized_dags"].append(_add_dag("neighbour"))
+    body["dag_source_indexes"]["neighbour"] = 0
+    session.commit()
+
+    response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
+
+    assert response.status_code == 200, response.json()
+    session.expire_all()
+    assert session.get(DagModel, "published").bundle_name == ("bundle" if moves else "other")
+    neighbour = session.get(DagModel, "neighbour")
+    assert neighbour.bundle_name == "bundle"
+    # Unlike an invalid Dag, a refused one does not make the Dags defined beside it stale.
+    assert neighbour.is_stale is False
+    assert neighbour.has_import_errors is False
+    import_error = _get_import_error(session)
+    if moves:
+        assert import_error is None
+    else:
+        assert "Dag 'published' belongs to bundle 'other'" in import_error
+
+
+def test_refused_dags_are_all_reported_beside_an_invalid_one(client, session, job, body):
+    session.add_all(
+        DagModel(dag_id=dag_id, bundle_name="other", relative_fileloc="old.py", is_stale=False)
+        for dag_id in ("published", "also_refused")
+    )
+    session.commit()
+    invalid = _add_dag("invalid")
+    invalid["dag"]["tasks"] = "invalid"
+    for dag in (_add_dag("also_refused"), invalid, _add_dag("neighbour")):
+        body["serialized_dags"].append(dag)
+        body["dag_source_indexes"][dag["dag"]["dag_id"]] = 0
+
+    response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
+
+    assert response.status_code == 200, response.json()
+    import_error = _get_import_error(session)
+    for expected in (
+        "does not match the schema",
+        "Dag 'published' belongs to",
+        "Dag 'also_refused' belongs to",
+    ):
+        assert expected in import_error
+    # The invalid Dag puts the file in error, whatever was refused beside it.
+    assert session.get(DagModel, "neighbour").is_stale is True
 
 
 @pytest.mark.parametrize(
@@ -1005,7 +1092,7 @@ def test_transient_permission_failure_remains_server_error(client, session, job,
     assert session.scalar(select(ParseImportError)) is None
 
 
-@pytest.mark.parametrize("ineligible", [None, "active_bundle", "active_dag", "file_location", "version"])
+@pytest.mark.parametrize("ineligible", [None, "active_bundle", "active_dag", "version"])
 def test_recovers_only_orphaned_legacy_dags(client, session, job, body, ineligible):
     previous_bundle = session.get(DagBundleModel, "other")
     previous_bundle.active = ineligible == "active_bundle"
@@ -1013,7 +1100,7 @@ def test_recovers_only_orphaned_legacy_dags(client, session, job, body, ineligib
         DagModel(
             dag_id="published",
             bundle_name="other",
-            relative_fileloc="old.py" if ineligible == "file_location" else None,
+            relative_fileloc=None,
             fileloc="/old-host/dags/a.py",
             is_stale=ineligible != "active_dag",
         )
@@ -1023,42 +1110,118 @@ def test_recovers_only_orphaned_legacy_dags(client, session, job, body, ineligib
         session.add(DagVersion(dag_id="published", bundle_name="other"))
     session.commit()
     response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
-    assert response.status_code == (409 if ineligible else 200), response.json()
+    assert response.status_code == 200, response.json()
     session.expire_all()
     dag = session.get(DagModel, "published")
     assert dag.bundle_name == ("other" if ineligible else "bundle")
+    assert (_get_import_error(session) is not None) == bool(ineligible)
     if ineligible is None:
         assert dag.relative_fileloc == "a.py"
         assert not dag.is_stale
 
 
+def _delete_teams(teams, *, session) -> None:
+    session.rollback()
+    names = [team.name for team in teams]
+    for bundle_name in ("bundle", "other"):
+        session.get(DagBundleModel, bundle_name).teams = []
+    session.flush()
+    session.execute(delete(Team).where(Team.name.in_(names)))
+    session.commit()
+
+
+def _remove_other_bundle_from_config(publishing_team: str | None, *, session) -> None:
+    config = {
+        "name": "bundle",
+        "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+        "kwargs": {"path": "/dags"},
+        "team_name": publishing_team,
+    }
+    with conf_vars(
+        {
+            ("core", "load_examples"): "False",
+            ("dag_processor", "dag_bundle_config_list"): json.dumps([config]),
+        }
+    ):
+        _get_bundle_config_source.cache_clear()
+        DagBundlesManager().sync_bundles_to_db(session=session)
+    _get_bundle_config_source.cache_clear()
+    session.commit()
+
+
 @conf_vars({("core", "multi_team"): "True"})
-@pytest.mark.parametrize("same_team", [True, False])
-def test_legacy_dag_recovery_stays_within_a_team(client, session, job, body, same_team):
-    publishing_team, other_team = Team(name=f"team_{uuid7().hex}"), Team(name=f"team_{uuid7().hex}")
-    session.get(DagBundleModel, "bundle").teams = [publishing_team]
-    previous_bundle = session.get(DagBundleModel, "other")
-    previous_bundle.active = False
-    previous_bundle.teams = [publishing_team if same_team else other_team]
+@pytest.mark.parametrize("publishing_team", ["same", "other", None])
+@pytest.mark.parametrize("relative_fileloc", [None, "old.py"], ids=["legacy", "versioned"])
+def test_dag_move_from_a_removed_bundle_stays_within_a_team(
+    client, session, job, body, publishing_team, relative_fileloc
+):
+    teams = {key: Team(name=f"team_{uuid7().hex}") for key in ("same", "other")}
+    session.get(DagBundleModel, "other").teams = [teams["same"]]
+    session.add_all(teams.values())
+    session.commit()
+    _remove_other_bundle_from_config(
+        teams[publishing_team].name if publishing_team else None, session=session
+    )
     session.add(
         DagModel(
-            dag_id="published", bundle_name="other", relative_fileloc=None, fileloc="/old/a.py", is_stale=True
+            dag_id="published",
+            bundle_name="other",
+            relative_fileloc=relative_fileloc,
+            fileloc="/old/a.py",
+            is_stale=True,
         )
     )
+    session.flush()
+    if relative_fileloc is not None:
+        session.add(DagVersion(dag_id="published", bundle_name="other"))
     session.commit()
     try:
         response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
 
-        assert response.status_code == (200 if same_team else 409), response.json()
+        assert response.status_code == 200, response.json()
         session.expire_all()
-        assert session.get(DagModel, "published").bundle_name == ("bundle" if same_team else "other")
+        moves = publishing_team == "same"
+        assert session.get(DagModel, "published").bundle_name == ("bundle" if moves else "other")
+        if not moves:
+            assert "does not share a team with bundle 'bundle'" in _get_import_error(session)
     finally:
-        session.rollback()
-        for name in ("bundle", "other"):
-            session.get(DagBundleModel, name).teams = []
-        session.flush()
-        session.execute(delete(Team).where(Team.name.in_([publishing_team.name, other_team.name])))
-        session.commit()
+        _delete_teams(teams.values(), session=session)
+
+
+@conf_vars({("core", "multi_team"): "True"})
+@pytest.mark.parametrize("state", ["live", "broken", "stale"])
+def test_refusal_does_not_describe_another_teams_dag(client, session, job, body, state):
+    owner, publisher = Team(name=f"owner_{uuid7().hex}"), Team(name=f"publisher_{uuid7().hex}")
+    session.get(DagBundleModel, "other").teams = [owner]
+    session.get(DagBundleModel, "bundle").teams = [publisher]
+    owner_name = owner.name
+    session.add(
+        DagModel(
+            dag_id="published",
+            bundle_name="other",
+            relative_fileloc="payroll/old.py",
+            is_stale=state != "live",
+        )
+    )
+    if state == "broken":
+        session.add(
+            ParseImportError(
+                filename="payroll", bundle_name="other", timestamp=timezone.utcnow(), stacktrace="broken"
+            )
+        )
+    session.commit()
+    try:
+        response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
+
+        assert response.status_code == 200, response.json()
+        import_error = session.scalar(
+            select(ParseImportError.stacktrace).where(ParseImportError.bundle_name == "bundle")
+        )
+        assert "Dag 'published' belongs to a bundle that does not share a team" in import_error
+        for private in ("'other'", "payroll", owner_name):
+            assert private not in import_error
+    finally:
+        _delete_teams([owner, publisher], session=session)
 
 
 @conf_vars({("core", "auth_manager"): "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager"})
@@ -1157,6 +1320,89 @@ def test_concurrent_creation_cannot_overwrite_another_bundle(
     session.expire_all()
     assert session.get(DagModel, "published").bundle_name == "other"
     assert [row.job_id for row in session.scalars(select(DagProcessorPublicationReceipt))] == [other.id]
+
+
+def _is_waiting_for_a_lock() -> bool:
+    with create_session() as probe:
+        return probe.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted")) > 0
+
+
+@pytest.mark.backend("postgres")
+def test_moves_between_two_bundles_in_opposite_directions_wait_for_each_other(
+    client, session, exec_app, job, body, mocker
+):
+    other = Job(job_type="DagProcessorJob", state=JobState.RUNNING)
+    other.session_id = uuid7()
+    other.registration_id = uuid7()
+    other.bundle_names = ["other"]
+    session.add_all(
+        [
+            other,
+            DagModel(dag_id="to_bundle", bundle_name="other", relative_fileloc="x.py", is_stale=True),
+            DagModel(dag_id="to_other", bundle_name="bundle", relative_fileloc="y.py", is_stale=True),
+        ]
+    )
+    session.commit()
+    identities = {job.id: (job.session_id, "bundle"), other.id: (other.session_id, "other")}
+
+    async def authenticate(request: Request):
+        job_id = int(request.path_params["job_id"])
+        session_id, bundle = identities[job_id]
+        return DagProcessorToken(
+            id=session_id,
+            claims=DagProcessorClaims(exp=1, job_id=job_id, dag_bundles=frozenset({bundle})),
+        )
+
+    exec_app.dependency_overrides[require_auth] = authenticate
+    reached_check = {"bundle": Event(), "other": Event()}
+    release = Event()
+
+    def check_ownership(bundle_name, *args, **kwargs):
+        reached_check[bundle_name].set()
+        assert release.wait(timeout=30)
+        return reject_dags_owned_by_other_bundles(bundle_name, *args, **kwargs)
+
+    mocker.patch(
+        "airflow.api_fastapi.execution_api.routes.dag_parsing.reject_dags_owned_by_other_bundles",
+        autospec=True,
+        side_effect=check_ownership,
+    )
+    take_from_other = {
+        **body,
+        "relative_fileloc": "x.py",
+        "serialized_dags": [_add_dag("to_bundle", "x.py")],
+        "dag_source_indexes": {"to_bundle": 0},
+    }
+    take_from_bundle = {
+        **body,
+        "attempt_id": str(uuid7()),
+        "bundle_name": "other",
+        "relative_fileloc": "y.py",
+        "serialized_dags": [_add_dag("to_other", "y.py")],
+        "dag_source_indexes": {"to_other": 0},
+    }
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(client.post, f"/execution/jobs/{job.id}/parse-results", json=take_from_other)
+        assert reached_check["bundle"].wait(timeout=30)
+        second = executor.submit(
+            client.post, f"/execution/jobs/{other.id}/parse-results", json=take_from_bundle
+        )
+        try:
+            # Locking its own bundle alone, the second would reach the check holding the row the first needs.
+            for _ in range(300):
+                if reached_check["other"].wait(timeout=0.1) or _is_waiting_for_a_lock():
+                    break
+            else:
+                pytest.fail("The second publication neither reached the check nor waited for a lock")
+            assert not reached_check["other"].is_set()
+        finally:
+            release.set()
+        responses = [first.result(timeout=30), second.result(timeout=30)]
+    assert [response.status_code for response in responses] == [200, 200]
+    session.expire_all()
+    assert session.get(DagModel, "to_bundle").bundle_name == "bundle"
+    assert session.get(DagModel, "to_other").bundle_name == "other"
 
 
 def test_complete_inventory_reconciles_only_its_bundle_and_replays(client, session, job, body):

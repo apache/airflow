@@ -33,12 +33,14 @@ from sqlalchemy.dialects import mysql, postgresql
 from sqlalchemy.exc import OperationalError
 
 from airflow._shared.timezones import timezone
+from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.jobs.job import Job
 from airflow.jobs.triggerer_job_runner import TriggererJobRunner
 from airflow.models import TaskInstance, Trigger
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
+from airflow.models.dagbundle import DagBundleModel
 from airflow.models.db_callback_request import DbCallbackRequest
 from airflow.models.trigger import RecordedFailure, TriggerStatus, handle_event_submit
 from airflow.models.xcom import XComModel, XComModelV2
@@ -1243,11 +1245,12 @@ def test_submit_event_task_end_callback_uses_run_bundle_after_code_only_update(
     assert mock_send.call_args.kwargs["callback"].bundle_version == "v1-sha"
 
 
+@patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=True)
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
 def test_submit_event_task_end_callback_uses_run_manifest_when_ti_on_newer_version(
-    mock_send, session, create_task_instance
+    mock_send, is_bundle_configured, session, create_task_instance
 ):
-    """The callback ships the run's pinned bundle and manifest after the TI moved to a newer Dag version."""
+    """The callback ships the run's pinned bundle, path and manifest after the Dag moved to another bundle."""
     trigger = Trigger(classpath="does.not.matter", kwargs={})
     session.add(trigger)
     task_instance = create_task_instance(
@@ -1257,6 +1260,8 @@ def test_submit_event_task_end_callback_uses_run_manifest_when_ti_on_newer_versi
         on_success_callback=_noop_callback,
     )
     task_instance.trigger_id = trigger.id
+    old_bundle_name, old_path = task_instance.dag_model.bundle_name, task_instance.dag_model.relative_fileloc
+    session.merge(DagBundleModel(name="moved"))
     run_manifest = {"files": {"dags/my_dag.py": "v1-object-id"}}
     run_dag_version = task_instance.dag_run.created_dag_version
     run_dag_version.bundle_version = "v1-sha"
@@ -1264,12 +1269,14 @@ def test_submit_event_task_end_callback_uses_run_manifest_when_ti_on_newer_versi
     newer_dag_version = DagVersion(
         dag_id=task_instance.dag_id,
         version_number=run_dag_version.version_number + 1,
-        bundle_name=run_dag_version.bundle_name,
+        bundle_name="moved",
         bundle_version="v2-sha",
         version_data={"files": {"dags/my_dag.py": "v2-object-id"}},
     )
     session.add(newer_dag_version)
     session.flush()
+    task_instance.dag_model.bundle_name = "moved"
+    task_instance.dag_model.relative_fileloc = "new/dag.py"
     task_instance.dag_run.bundle_version = "v1-sha"
     task_instance.dag_version_id = newer_dag_version.id
     session.commit()
@@ -1279,6 +1286,7 @@ def test_submit_event_task_end_callback_uses_run_manifest_when_ti_on_newer_versi
 
     mock_send.assert_called_once()
     request = mock_send.call_args.kwargs["callback"]
+    assert (request.bundle_name, request.filepath) == (old_bundle_name, old_path)
     assert request.bundle_version == "v1-sha"
     assert request.version_data == run_manifest
 

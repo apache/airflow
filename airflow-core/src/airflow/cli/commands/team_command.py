@@ -29,6 +29,7 @@ from airflow.cli.simple_table import AirflowConsole
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.models.connection import Connection
+from airflow.models.dagbundle import DagBundleModel
 from airflow.models.pool import Pool
 from airflow.models.team import (
     TEAM_NAME_PATTERN,
@@ -132,11 +133,15 @@ def team_delete(args, *, session=NEW_SESSION):
     # Check for associations
     associations = []
 
-    # Check DAG bundle associations
+    # Bundles removed from the config keep their team, and nothing else could remove that association.
     dag_bundle_count = session.scalar(
         select(func.count())
         .select_from(dag_bundle_team_association_table)
-        .where(dag_bundle_team_association_table.c.team_name == team.name)
+        .join(DagBundleModel, DagBundleModel.name == dag_bundle_team_association_table.c.dag_bundle_name)
+        .where(
+            dag_bundle_team_association_table.c.team_name == team.name,
+            DagBundleModel.active.is_not(False),
+        )
     )
     if dag_bundle_count:
         associations.append(f"{dag_bundle_count} DAG bundle(s)")

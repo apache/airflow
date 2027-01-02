@@ -955,7 +955,8 @@ def test_sync_bundles_to_db_disables_bundle_left_out_of_config_when_another_read
     session.expire_all()
     bundle = session.get(DagBundleModel, "removed-bundle")
     assert bundle.active is False
-    assert bundle.teams == []
+    # Its Dags still belong to the team, which decides who may take them over.
+    assert bundle.team_name == "team-a"
     assert session.scalar(select(func.count(ParseImportError.id))) == 0
 
 
