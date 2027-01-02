@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
-from google.api_core.exceptions import NotFound, PreconditionFailed
+from google.api_core.exceptions import NotFound
 from google.cloud import storage
 
 import airflow.version
@@ -72,7 +72,7 @@ class _FakeBlob:
             raise NotFound(self.name)
         data, etag = self._store[self.name]
         if if_generation_match is not None and if_generation_match != 1:
-            raise PreconditionFailed("generation mismatch")
+            raise NotFound("No such object")
         self.etag = etag
         self.size = len(data)
         self.generation = 1
@@ -561,7 +561,7 @@ class TestGCSArchiveDagBundle:
         mock_gcs_hook_cls.return_value.sync_to_local_dir.assert_not_called()
 
     @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
-    def test_generation_mismatch_keeps_previous_tree(self, mock_gcs_hook_cls):
+    def test_overwrite_during_refresh_keeps_previous_tree(self, mock_gcs_hook_cls):
         store = {GCS_ARCHIVE_OBJECT: (_make_archive({"dag_01.py": b"print(1)\n"}), "etag-1")}
         _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
 
@@ -579,9 +579,9 @@ class TestGCSArchiveDagBundle:
                 _FakeBlob,
                 "download_to_filename",
                 autospec=True,
-                side_effect=PreconditionFailed("generation mismatch"),
+                side_effect=NotFound("No such object"),
             ),
-            pytest.raises(PreconditionFailed, match="generation mismatch"),
+            pytest.raises(NotFound, match="No such object"),
         ):
             bundle.refresh()
 
