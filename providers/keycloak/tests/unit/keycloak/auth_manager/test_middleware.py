@@ -66,6 +66,7 @@ if TYPE_CHECKING:
 
 MODULE = "airflow.providers.keycloak.auth_manager.middleware"
 REFRESH_TOKEN = keycloak_token("user_id")
+LOGOUT_PATHS = ["/api/v2/auth/logout", "/auth/logout", "/auth/logout_callback"]
 
 _default_cookies = [
     "_token=issued_token; HttpOnly; Path=/; SameSite=lax",
@@ -136,6 +137,11 @@ def _build_app(static_dir: str | None = None) -> tuple[FastAPI, dict]:
             samesite="lax",
         )
         return response
+
+    @app.get("/auth/logout")
+    @app.get("/auth/logout_callback")
+    def keycloak_logout():
+        return PlainTextResponse("logged out")
 
     @app.get("/api/v2/stream")
     def stream():
@@ -383,7 +389,8 @@ class TestKeycloakJWTMiddleware:
             (COOKIE_NAME_REFRESH_TOKEN, "/"): "issued_refresh_token",
         }
 
-    def test_refreshed_token_does_not_override_logout(self, mock_auth_manager):
+    @pytest.mark.parametrize("logout_path", LOGOUT_PATHS)
+    def test_refreshed_token_does_not_override_logout(self, mock_auth_manager, logout_path):
         access_token = keycloak_token("user_id")
         refreshed_user = KeycloakAuthManagerUser(
             user_id="user_id",
@@ -403,7 +410,7 @@ class TestKeycloakJWTMiddleware:
                 COOKIE_NAME_ACCESS_TOKEN: access_token,
                 COOKIE_NAME_REFRESH_TOKEN: REFRESH_TOKEN,
             },
-        ).get("/api/v2/auth/logout", follow_redirects=False)
+        ).get(logout_path, follow_redirects=False)
 
         assert _get_browser_cookies(response) == {
             (COOKIE_NAME_JWT_TOKEN, "/"): None,
@@ -423,9 +430,15 @@ class TestKeycloakJWTMiddleware:
             pytest.param(None, [], id="without_refresh_token"),
         ],
     )
+    @pytest.mark.parametrize("logout_path", LOGOUT_PATHS)
     @patch(f"{MODULE}.KeycloakAuthManager.get_keycloak_client", autospec=True)
     def test_logout_ends_keycloak_session(
-        self, mock_get_keycloak_client, mock_auth_manager, refresh_token, expected_calls
+        self,
+        mock_get_keycloak_client,
+        mock_auth_manager,
+        logout_path,
+        refresh_token,
+        expected_calls,
     ):
         cookies = {COOKIE_NAME_JWT_TOKEN: "valid_token", COOKIE_NAME_ACCESS_TOKEN: keycloak_token("user_id")}
         if refresh_token:
@@ -433,7 +446,7 @@ class TestKeycloakJWTMiddleware:
         app, _ = _build_app()
         app.state.auth_manager = mock_auth_manager
 
-        TestClient(app, cookies=cookies).get("/api/v2/auth/logout", follow_redirects=False)
+        TestClient(app, cookies=cookies).get(logout_path, follow_redirects=False)
 
         assert mock_get_keycloak_client.return_value.logout.call_args_list == expected_calls
         if expected_calls:

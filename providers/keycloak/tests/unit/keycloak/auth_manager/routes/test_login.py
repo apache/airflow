@@ -19,17 +19,27 @@ from __future__ import annotations
 import logging
 import re
 from http.cookies import SimpleCookie
-from unittest.mock import ANY, Mock, patch
+from unittest.mock import ANY, Mock, call, create_autospec, patch
 
 import pytest
+from fastapi.security import HTTPAuthorizationCredentials
 from keycloak import KeycloakConnectionError, KeycloakGetError, KeycloakOpenID, KeycloakPostError
+from starlette.requests import Request
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX
 from airflow.providers.keycloak.auth_manager.keycloak_auth_manager import KeycloakAuthManager
-from airflow.providers.keycloak.auth_manager.routes.login import _build_code_challenge
+from airflow.providers.keycloak.auth_manager.routes.login import (
+    MAX_TOKENS_REVOKED_PER_LOGOUT,
+    _build_code_challenge,
+    collect_request_tokens_compat,
+    revoke_api_tokens,
+)
 
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS
+from unit.keycloak.utils import keycloak_token
+
+MODULE = "airflow.providers.keycloak.auth_manager.routes.login"
 
 CLI_LOGIN_PARAMS = {
     "redirect_uri": "http://127.0.0.1:53682/callback",
@@ -37,6 +47,11 @@ CLI_LOGIN_PARAMS = {
     "code_challenge": "c" * 43,
     "code_challenge_method": "S256",
 }
+
+
+def is_token_cookie_cleared(response) -> bool:
+    token_cookies = [c for c in response.headers.get_list("set-cookie") if c.startswith("_token=")]
+    return bool(token_cookies) and all(SimpleCookie(c)["_token"]["max-age"] == "0" for c in token_cookies)
 
 
 def test_build_code_challenge_matches_rfc_7636_example():
@@ -48,6 +63,15 @@ def test_build_code_challenge_matches_rfc_7636_example():
 
 
 class TestLoginRouter:
+    @pytest.fixture(autouse=True)
+    def revoke_token(self):
+        """The logout routes revoke the test client's bearer token: keep that out of the database."""
+        if not AIRFLOW_V_3_2_PLUS:
+            yield None
+            return
+        with patch.object(KeycloakAuthManager, "revoke_token", autospec=True) as revoke_token:
+            yield revoke_token
+
     @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
     @patch(
         "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
@@ -652,6 +676,7 @@ class TestLoginRouter:
         assert "location" in response.headers
         assert response.headers["location"] == logout_callback_url
         assert mock_keycloak_client.well_known.called is calls_keycloak
+        assert is_token_cookie_cleared(response)
 
     @pytest.mark.parametrize(
         "error",
@@ -677,3 +702,98 @@ class TestLoginRouter:
 
         assert response.status_code == 503
         assert response.text == "Keycloak is unavailable"
+        assert is_token_cookie_cleared(response)
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Token revocation was added in Airflow 3.2.0")
+    @pytest.mark.parametrize("route", ["/logout", "/logout_callback"])
+    @pytest.mark.parametrize(
+        ("send_bearer", "cookie", "expected_tokens"),
+        [
+            pytest.param(True, None, ["{token}"], id="bearer-token"),
+            # A browser sends one token cookie per path when an older one is left at another path.
+            pytest.param(
+                True,
+                "_token=subpath; _token=root",
+                ["{token}", "subpath", "root"],
+                id="bearer-and-token-cookies",
+            ),
+            pytest.param(False, "_token=api_token", ["api_token"], id="lone-token-cookie"),
+            pytest.param(
+                False,
+                "_token={token}; _access_token={keycloak_token}; _refresh_token={keycloak_token}",
+                ["{token}"],
+                id="browser-session",
+                marks=[
+                    pytest.mark.skipif(
+                        not AIRFLOW_V_3_3_PLUS,
+                        reason="The Keycloak JWTs travel in their own cookies since 3.3",
+                    ),
+                    # The middleware checks the session token against the revoked-token table.
+                    pytest.mark.db_test,
+                ],
+            ),
+        ],
+    )
+    @patch(f"{MODULE}.KeycloakAuthManager.get_keycloak_client", autospec=True)
+    def test_logout_revokes_every_token_sent(
+        self, mock_get_keycloak_client, revoke_token, client, route, send_bearer, cookie, expected_tokens
+    ):
+        token = client.headers["Authorization"].removeprefix("Bearer ")
+        if not send_bearer:
+            del client.headers["Authorization"]
+        headers = (
+            {"Cookie": cookie.format(token=token, keycloak_token=keycloak_token("user_id"))} if cookie else {}
+        )
+
+        client.get(AUTH_MANAGER_FASTAPI_APP_PREFIX + route, headers=headers, follow_redirects=False)
+
+        assert revoke_token.call_args_list == [call(ANY, t.format(token=token)) for t in expected_tokens]
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Token revocation was added in Airflow 3.2.0")
+    @patch(f"{MODULE}.KeycloakAuthManager.get_keycloak_client", autospec=True)
+    def test_logout_revokes_before_contacting_keycloak(self, mock_get_keycloak_client, revoke_token, client):
+        steps = []
+        revoke_token.side_effect = lambda auth_manager, token: steps.append("revoke")
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
+        mock_keycloak_client.well_known.side_effect = lambda: (
+            steps.append("keycloak") or {"end_session_endpoint": "logout_url"}
+        )
+        mock_get_keycloak_client.return_value = mock_keycloak_client
+
+        client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/logout",
+            cookies={"_id_token": "id_token.real.value"},
+            follow_redirects=False,
+        )
+
+        assert steps == ["revoke", "keycloak"]
+
+
+class TestRevokeApiTokens:
+    @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Token revocation was added in Airflow 3.2.0")
+    @patch(f"{MODULE}.get_auth_manager", autospec=True)
+    def test_revokes_each_token_once_up_to_the_limit(self, mock_get_auth_manager):
+        auth_manager = create_autospec(KeycloakAuthManager, instance=True)
+        mock_get_auth_manager.return_value = auth_manager
+        tokens = [f"token-{i}" for i in range(MAX_TOKENS_REVOKED_PER_LOGOUT + 2)]
+
+        revoke_api_tokens(["token-0", "", *tokens])
+
+        assert auth_manager.revoke_token.call_args_list == [
+            call(token) for token in tokens[:MAX_TOKENS_REVOKED_PER_LOGOUT]
+        ]
+
+    @patch(f"{MODULE}.AIRFLOW_V_3_2_PLUS", False)
+    @patch(f"{MODULE}.get_auth_manager", autospec=True)
+    def test_does_nothing_on_airflow_without_token_revocation(self, mock_get_auth_manager):
+        revoke_api_tokens(["token"])
+
+        mock_get_auth_manager.assert_not_called()
+
+
+class TestCollectRequestTokensCompat:
+    def test_returns_the_bearer_token_and_every_token_cookie(self):
+        request = Request({"type": "http", "headers": [(b"cookie", b"_token=subpath; other=x; _token=root")]})
+        bearer_credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="bearer")
+
+        assert collect_request_tokens_compat(request, bearer_credentials) == ["bearer", "subpath", "root"]

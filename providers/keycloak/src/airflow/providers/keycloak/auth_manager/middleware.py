@@ -59,8 +59,11 @@ else:
 
 log = logging.getLogger(__name__)
 
-# The core route that revokes the Airflow JWT sent with the request, relative to the root path.
-LOGOUT_PATH = "/api/v2/auth/logout"
+# The logout routes, core's and the provider's own, relative to the root path: core mounts the auth
+# manager's app at ``/auth`` (``AUTH_MANAGER_FASTAPI_APP_PREFIX`` includes the root path). On these the
+# session is not refreshed and its token is not dropped from the request, so that the route revokes the
+# Airflow JWT it was sent and no new one is issued.
+LOGOUT_PATHS = frozenset({"/api/v2/auth/logout", "/auth/logout", "/auth/logout_callback"})
 if AIRFLOW_V_3_4_PLUS:
     from airflow.api_fastapi.auth.middlewares.refresh_token import UNAUTHENTICATED_PATHS
 else:
@@ -317,9 +320,9 @@ class KeycloakJWTMiddleware(JWTRefreshMiddleware):
 
     @staticmethod
     def _is_logout(request: Request) -> bool:
-        """Determine whether the request is for the core logout route."""
+        """Determine whether the request is for a logout route."""
         scope = request.scope
-        return scope["path"].removeprefix(scope.get("root_path", "")) == LOGOUT_PATH
+        return scope["path"].removeprefix(scope.get("root_path", "")) in LOGOUT_PATHS
 
     @staticmethod
     def _drop_cookie(request: Request, name: str) -> None:
