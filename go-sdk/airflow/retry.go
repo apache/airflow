@@ -32,9 +32,10 @@ type (
 	// A policy is asked about an error or a panic of the task's function, of reading its arguments,
 	// of a task from [TriggerDagRun], and of the Until function of a loop's gate, about a task that
 	// ran past its ExecutionTimeout, or found it had already elapsed, and about the error a task
-	// returns after Airflow stops it, as in Python. It is not asked when Airflow cannot start the
-	// task, such as for a malformed argument binding: that takes the task's Retries. Nor is it
-	// asked when the gate of a loop fails on its own, which is never retried. A policy that panics,
+	// returns after Airflow stops it, as in Python, and when the supervisor rejects its
+	// ExecutionTimeout. It is not asked when the runtime cannot read what Airflow sent to start the
+	// task, such as a malformed argument binding or execution_timeout: that takes the task's
+	// Retries. Nor is it asked when the gate of a loop fails on its own, which is never retried. A policy that panics,
 	// or returns a decision that the builders would reject, counts as [DecideDefault], and a
 	// [RetryChain] asks its next policy.
 	//

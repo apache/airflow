@@ -1469,3 +1469,69 @@ func TestAnErrorReturnedAfterTheTimeoutIsLogged(t *testing.T) {
 	require.True(t, ok, "expected RetryTask, got %#v", result)
 	assert.Contains(t, loggedText(t), "could not cancel remote job 42")
 }
+
+// slowFinalStateLog is a log handler whose write of the record with message hold takes until the
+// runtime logs that the task reached its timeout, or at most 300 ms, well past the test's deadline.
+type slowFinalStateLog struct{ timeoutSignal }
+
+func (h slowFinalStateLog) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.hold {
+		select {
+		case <-h.reached:
+		case <-time.After(300 * time.Millisecond):
+		}
+		return nil
+	}
+	return h.timeoutSignal.Handle(ctx, r)
+}
+
+func (h slowFinalStateLog) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h slowFinalStateLog) WithGroup(string) slog.Handler { return h }
+
+func TestATriggerTaskKeepsTheFinalStateItReadInTime(t *testing.T) {
+	tests := map[string]struct {
+		state   string
+		logged  string
+		succeed bool
+	}{
+		"a run that succeeded": {
+			state: "success", logged: "DagRun finished with allowed state.", succeed: true,
+		},
+		"a run that failed": {state: "failed", logged: "DagRun finished with failed state."},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			triggerTestEnv(t, nil)
+			var seen []error
+			supervisor := &triggerSupervisor{states: []string{tt.state}}
+			b := policyBundle{
+				testBundle: testBundle{"test_dag": testDag{"trigger": &bundle.TriggerTask{
+					Spec: bundle.TriggerSpec{DagID: "downstream", WaitForCompletion: true},
+				}}},
+				settings: map[string]retry.Settings{"trigger": {Policy: recordingPolicy(&seen)}},
+			}
+			details := newStartupDetails("trigger")
+			details.TIContext.ShouldRetry = true
+			details.TIContext.ExecutionTimeout = 0.05
+			// Logging the final state takes past the deadline.
+			logger := slog.New(slowFinalStateLog{newTimeoutSignal(tt.logged)})
+
+			result := RunTask(context.Background(), b, details, supervisor.comm(t), logger)
+
+			if tt.succeed {
+				assert.IsType(
+					t,
+					genmodels.SucceedTask{},
+					result,
+					"a retry would trigger a second run",
+				)
+				assert.Empty(t, seen)
+				return
+			}
+			require.Len(t, seen, 1)
+			assert.NotErrorIs(t, seen[0], sdk.TaskTimeout)
+			assert.ErrorContains(t, seen[0], "failed with failed state failed")
+		})
+	}
+}

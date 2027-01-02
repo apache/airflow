@@ -161,13 +161,12 @@ func runTask(
 	if trigger, ok := task.(*bundle.TriggerTask); ok {
 		var result any
 		err := timeout.Run(func() (bool, error) {
-			var timed bool
-			result, timed = runTriggerDagRun(
-				ctx, details, trigger.Spec, handler.client, logger, defaultTriggerEnv,
-				timeout,
+			// The runner stops the timing where Python's timer would not cover it, and logs the
+			// error it fails with itself.
+			result = runTriggerDagRun(
+				ctx, details, trigger.Spec, handler.client, logger, defaultTriggerEnv, timeout,
 			)
-			// runTriggerDagRun logs the error it fails with itself.
-			return !timed, nil
+			return false, nil
 		})
 		// The policy is asked once: about the timeout when it ended the task, and otherwise about the
 		// error the task failed with.

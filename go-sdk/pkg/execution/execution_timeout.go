@@ -262,20 +262,32 @@ func (c *timeoutClock) fire(gen int) {
 		c.mu.Unlock()
 		return
 	}
-	c.expired = true
-	close(c.expiredC)
-	onExpire := c.onExpire
+	c.expireLocked()
 	c.mu.Unlock()
-	onExpire()
+	c.onExpire()
 }
 
-// stop stops timing. It reports false when the timeout has already passed.
+func (c *timeoutClock) expireLocked() {
+	c.expired = true
+	close(c.expiredC)
+}
+
+// stop stops timing. It reports false when the timeout has already passed: the deadline is read
+// from the clock too, since the timer's func runs on another goroutine and can come late, as after
+// the process was frozen.
 func (c *timeoutClock) stop() bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.expired {
+		c.mu.Unlock()
 		return false
 	}
+	if c.started && !c.untimed && !time.Now().Before(c.deadline) {
+		c.expireLocked()
+		c.mu.Unlock()
+		c.onExpire()
+		return false
+	}
+	defer c.mu.Unlock()
 	c.untimed = true
 	if c.timer != nil {
 		c.timer.Stop()

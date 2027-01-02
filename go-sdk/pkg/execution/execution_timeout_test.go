@@ -540,3 +540,23 @@ func TestSecondsToDuration(t *testing.T) {
 		})
 	}
 }
+
+// TestTimeoutClockStopReadsTheDeadlineWhenTheTimerIsLate pins that stop reports a deadline that has
+// passed even though the timer's func has not run, as after the process was frozen.
+func TestTimeoutClockStopReadsTheDeadlineWhenTheTimerIsLate(t *testing.T) {
+	expired := false
+	clock := &timeoutClock{expiredC: make(chan struct{})}
+	clock.start(time.Hour, func() { expired = true })
+	clock.mu.Lock()
+	clock.deadline = time.Now().Add(-time.Second)
+	clock.mu.Unlock()
+
+	assert.False(t, clock.stop(), "the deadline has passed")
+	assert.True(t, expired, "the timeout is applied, as the timer would have")
+	select {
+	case <-clock.expiredC:
+	default:
+		t.Fatal("the clock does not say it expired")
+	}
+	assert.False(t, clock.stop())
+}

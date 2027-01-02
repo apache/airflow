@@ -107,9 +107,6 @@ type triggerTiming interface {
 
 // runTriggerDagRun runs a trigger task and returns the terminal body for the supervisor, or a
 // triggerFailure. It returns a genmodels.DeferTask for a task that waits and is deferrable.
-//
-// timed is whether the task's execution_timeout applies to the result. It does not from the trigger
-// until the wait for the run starts, since Python's timer stops before it sends the trigger.
 func runTriggerDagRun(
 	ctx context.Context,
 	details *genmodels.StartupDetails,
@@ -118,8 +115,7 @@ func runTriggerDagRun(
 	logger *slog.Logger,
 	env triggerEnv,
 	timing triggerTiming,
-) (result any, timed bool) {
-	timed = true
+) (result any) {
 	fail := func(err error) any {
 		logger.ErrorContext(ctx, "Task failed", "error", err)
 		return triggerFailure{err: err}
@@ -144,7 +140,7 @@ func runTriggerDagRun(
 	if nextMethod := ifaceString(details.TIContext.NextMethod); nextMethod != "" {
 		return resumeTriggerDagRun(
 			nextMethod, details.TIContext.NextKwargs, spec.DagID, allowed, failed, logger, fail,
-		), timed
+		)
 	}
 
 	logicalDate := triggerLogicalDate(spec, env.now().UTC())
@@ -164,17 +160,17 @@ func runTriggerDagRun(
 	if spec.FailWhenDagIsPaused {
 		paused, err := client.isDagPaused(ctx, spec.DagID)
 		if err != nil {
-			return fail(err), timed
+			return fail(err)
 		}
 		if paused {
-			return fail(fmt.Errorf("Dag %s is paused", spec.DagID)), timed
+			return fail(fmt.Errorf("Dag %s is paused", spec.DagID))
 		}
 	}
 
 	ti := taskInstanceOf(details)
 	link := dagRunURL(env.getenv(apiBaseURLEnv), spec.DagID, runID)
 	if err := client.PushXCom(ctx, ti, triggerDagRunLinkXComKey, link); err != nil {
-		return fail(err), timed
+		return fail(err)
 	}
 
 	logger.InfoContext(ctx, "Triggering Dag Run.", "trigger_dag_id", spec.DagID)
@@ -200,13 +196,12 @@ func runTriggerDagRun(
 	// not send one, and once it is sent, the timeout cuts short neither the call nor the push of the
 	// run id: timing stops here, and resumes against the same deadline only for a wait that polls.
 	if !timing.StopTiming() {
-		return fail(fmt.Errorf("%w before the trigger was sent", sdk.TaskTimeout)), timed
+		return fail(fmt.Errorf("%w before the trigger was sent", sdk.TaskTimeout))
 	}
-	timed = false
 	triggerCtx := context.WithoutCancel(ctx)
 	alreadyExists, err := client.triggerDagRun(triggerCtx, msg)
 	if err != nil {
-		return fail(err), timed
+		return fail(err)
 	}
 	if alreadyExists {
 		if spec.SkipWhenAlreadyExists {
@@ -217,7 +212,7 @@ func runTriggerDagRun(
 			return genmodels.TaskState{
 				State:   genmodels.TaskStateStateSkipped,
 				EndDate: genmodels.TimePtr(time.Now().UTC()),
-			}, timed
+			}
 		}
 		logger.ErrorContext(ctx, "Dag Run already exists, marking task as failed.",
 			"dag_id", spec.DagID,
@@ -225,16 +220,16 @@ func runTriggerDagRun(
 		return genmodels.TaskState{
 			State:   genmodels.TaskStateStateFailed,
 			EndDate: genmodels.TimePtr(time.Now().UTC()),
-		}, timed
+		}
 	}
 	logger.InfoContext(ctx, "Dag Run triggered successfully.", "trigger_dag_id", spec.DagID)
 	if err := client.PushXCom(triggerCtx, ti, triggerRunIDXComKey, runID); err != nil {
-		return fail(err), timed
+		return fail(err)
 	}
 
 	deferrable, err := triggerIsDeferrable(spec, env)
 	if err != nil {
-		return fail(err), timed
+		return fail(err)
 	}
 	if !spec.WaitForCompletion {
 		if deferrable {
@@ -244,7 +239,7 @@ func runTriggerDagRun(
 				"trigger_dag_id", spec.DagID,
 			)
 		}
-		return succeedTask(), timed
+		return succeedTask()
 	}
 
 	pokeInterval := defaultTriggerPokeInterval
@@ -257,7 +252,7 @@ func runTriggerDagRun(
 		)
 		queuesEnabled, err := envBool(env.getenv, triggererQueuesEnabledEnv)
 		if err != nil {
-			return fail(err), timed
+			return fail(err)
 		}
 		deferred := genmodels.DeferTask{
 			State:     "deferred",
@@ -278,33 +273,38 @@ func runTriggerDagRun(
 		if queuesEnabled && details.TI.Queue != "" {
 			deferred.Queue = details.TI.Queue
 		}
-		return deferred, timed
+		return deferred
 	}
 
-	timed = true
 	timing.ResumeTiming()
 	for {
 		logger.InfoContext(ctx, "Waiting for dag run to complete execution in allowed state.",
 			"dag_id", spec.DagID, "run_id", runID, "allowed_state", allowed,
 		)
 		if err := env.sleep(ctx, pokeInterval); err != nil {
-			return fail(err), timed
+			return fail(err)
 		}
 		state, err := client.getDagRunState(ctx, spec.DagID, runID)
 		if err != nil {
-			return fail(err), timed
+			return fail(err)
+		}
+		// A final state read in time ends the timing, so that logging it cannot turn it into a
+		// timeout: a retry would trigger a second run.
+		final := slices.Contains(failed, state) || slices.Contains(allowed, state)
+		if final && !timing.StopTiming() {
+			return fail(fmt.Errorf("%w while waiting for the Dag run", sdk.TaskTimeout))
 		}
 		if slices.Contains(failed, state) {
 			logger.ErrorContext(ctx, "DagRun finished with failed state.",
 				"dag_id", spec.DagID, "state", state,
 			)
-			return fail(fmt.Errorf("%s failed with failed state %s", spec.DagID, state)), timed
+			return fail(fmt.Errorf("%s failed with failed state %s", spec.DagID, state))
 		}
 		if slices.Contains(allowed, state) {
 			logger.InfoContext(ctx, "DagRun finished with allowed state.",
 				"dag_id", spec.DagID, "state", state,
 			)
-			return succeedTask(), timed
+			return succeedTask()
 		}
 		logger.DebugContext(ctx, "DagRun not yet in allowed or failed state.",
 			"dag_id", spec.DagID, "state", state,
