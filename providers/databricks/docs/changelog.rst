@@ -27,6 +27,22 @@ Changelog
 ---------
 
 .. note::
+    Templating behavior in ``DatabricksTaskOperator``, ``DatabricksNotebookOperator``, and
+    ``DatabricksWorkflowTaskGroup`` has been updated:
+
+    - Databricks dynamic value references (e.g. ``{{ job.parameters.x }}``, ``{{ tasks.y.values.z }}``,
+      ``{{ task.name }}``, ``{{ job.run_id }}``) in ``DatabricksTaskOperator.task_config`` and
+      ``DatabricksNotebookOperator.notebook_params`` work as-is without manual escaping.
+    - Explicit ``{% raw %}...{% endraw %}`` blocks continue to work as before.
+    - Legacy ``{{run_id}}`` (without spaces) means the Databricks task run ID inside a
+      ``DatabricksWorkflowTaskGroup`` (auto-escaped with a deprecation warning pointing to
+      ``{{ task.run_id }}`` or ``{{ dag_run.run_id }}``), while ``{{ run_id }}`` with spaces
+      renders as the Airflow Dag run ID (Databricks only resolves ``{{run_id}}`` without spaces).
+      On standalone tasks, both forms render as the Airflow Dag run ID.
+    - Member ``template_fields`` in a ``DatabricksWorkflowTaskGroup`` are rendered against the launch
+      task's execution context (``ti``, ``task``, and task-level ``params`` belong to ``<group_id>.launch``).
+
+.. note::
 
     ``DatabricksSqlHook.run`` now cancels a statement that exceeds ``execution_timeout`` and raises
     ``DatabricksSqlExecutionTimeout``. Previously the statement ran to completion. The timeout now

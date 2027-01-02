@@ -69,6 +69,23 @@ To minimize update conflicts, we recommend that you keep parameters in the ``not
 This is because, tasks in the ``DatabricksWorkflowTaskGroup`` are passed in on the job trigger time and
 do not modify the job definition.
 
+Templating in workflow tasks
+----------------------------
+
+When a workflow job is created or updated in Databricks by the launch task, member tasks have their declared ``template_fields`` rendered against the **launch task's** execution context (e.g. ``{{ ds }}``, ``{{ dag_run }}``, ``{{ params }}``).
+
+Because the render context belongs to the ``<group_id>.launch`` task rather than individual member tasks:
+
+- ``{{ ti }}``, ``{{ task }}``, and task-level ``params`` all refer to the launch task. ``ti.xcom_pull(...)`` only resolves XComs from tasks that finished before launch, and ``{{ params.x }}`` defined only on a member task raises ``UndefinedError``.
+- ``XComArg`` references in member ``template_fields`` (other than ``workflow_run_metadata``) make the launch task wait for external producers, while ``XComArg`` references to other tasks in the same workflow are rejected.
+
+Databricks dynamic value references (such as ``{{ job.parameters.x }}``, ``{{ tasks.y.values.z }}``, ``{{ task.name }}``, and ``{{ job.run_id }}``) in ``DatabricksTaskOperator.task_config`` and ``DatabricksNotebookOperator.notebook_params`` are auto-escaped and work as-is. Explicit ``{% raw %}...{% endraw %}`` blocks continue to work as before.
+
+Legacy ``{{run_id}}`` (without spaces) inside a ``DatabricksWorkflowTaskGroup`` member is auto-escaped as a Databricks reference with a deprecation warning (prefer ``{{ task.run_id }}`` for the Databricks task run ID or ``{{ dag_run.run_id }}`` for the Airflow Dag run ID). ``{{ run_id }}`` with spaces renders as the Airflow Dag run ID because Databricks only resolves ``{{run_id}}`` without spaces. On standalone operators outside a workflow group, both ``{{run_id}}`` and ``{{ run_id }}`` render as the Airflow Dag run ID.
+
+.. warning::
+    There is one shared Databricks job definition per Dag (``<dag_id>.<group_id>``) that the launch task resets via ``reset_job`` on every run. Rendered member ``template_fields`` (as well as ``extra_job_params``) are written into that shared job definition. During backfills or when clearing an older run concurrently, a second launch task can call ``reset_job`` before the first run reaches ``run_now``, causing the first run to execute with the other run's rendered values. Prefer group-level ``notebook_params``, ``python_params``, ``jar_params``, or ``spark_submit_params`` on ``DatabricksWorkflowTaskGroup`` when possible, as those are passed per run in ``run_now`` without modifying the shared job definition.
+
 Repairing a failed workflow run
 -------------------------------
 
