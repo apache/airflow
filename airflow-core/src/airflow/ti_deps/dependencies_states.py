@@ -21,6 +21,7 @@ from airflow.utils.state import TaskInstanceState
 EXECUTION_STATES = {
     TaskInstanceState.RUNNING,
     TaskInstanceState.QUEUED,
+    TaskInstanceState.RESTARTING,
 }
 
 # States counted for task-level concurrency limits (max_active_tis_per_dag /

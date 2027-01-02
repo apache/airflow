@@ -362,8 +362,9 @@ class TestGetPools(TestPoolsEndpoint):
             "concurrent_update_pool": {
                 "total": 20,
                 "running": 2,
+                "restarting": 1,
                 "queued": 0,
-                "open": 18,
+                "open": 17,
                 "deferred": 0,
                 "scheduled": 0,
             }
@@ -373,8 +374,8 @@ class TestGetPools(TestPoolsEndpoint):
 
         assert response.status_code == 200
         assert response.json()["pools"][0]["slots"] == 10
-        assert response.json()["pools"][0]["occupied_slots"] == 2
-        assert response.json()["pools"][0]["open_slots"] == 8
+        assert response.json()["pools"][0]["occupied_slots"] == 3
+        assert response.json()["pools"][0]["open_slots"] == 7
 
     @pytest.mark.backend("mysql")
     def test_list_counts_slots_after_pool_is_recreated_with_different_case(

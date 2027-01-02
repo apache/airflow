@@ -52,7 +52,7 @@ pools_router = AirflowRouter(tags=["Pool"], prefix="/pools")
 
 
 def _build_pool_response(pool: Pool, stats: PoolStats) -> PoolResponse:
-    occupied_slots = stats["running"] + stats["queued"]
+    occupied_slots = stats["running"] + stats["queued"] + stats["restarting"]
     if pool.include_deferred:
         occupied_slots += stats["deferred"]
     open_slots = -1 if pool.slots == -1 else pool.slots - occupied_slots
