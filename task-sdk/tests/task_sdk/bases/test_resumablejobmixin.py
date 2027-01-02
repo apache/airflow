@@ -354,6 +354,34 @@ class TestDurableRecord:
 
         assert result == "result-of-job-001"
 
+    @pytest.mark.parametrize(
+        ("stored", "status_after_raise", "expected_status"),
+        [
+            pytest.param({}, "FAILED", "failed", id="submit-job-failed"),
+            pytest.param({}, "RUNNING", None, id="submit-wait-timed-out"),
+            pytest.param({"test_job_id": "job-000"}, "FAILED", "failed", id="resubmit-job-failed"),
+        ],
+    )
+    def test_submit_records_failed_only_when_the_job_ended(self, stored, status_after_raise, expected_status):
+        op = ConcreteResumableOperator(task_id="t")
+        op._status_map = {"job-000": "FAILED"}
+        task_state = FakeTaskState(stored)
+
+        def poll(external_id, context):
+            traveller.shift(600)
+            op._status_map["job-001"] = status_after_raise
+            raise RuntimeError("poll stopped")
+
+        op.poll_until_complete = poll
+
+        with time_machine.travel("2026-11-10 10:00:00+00:00", tick=False) as traveller:
+            with pytest.raises(RuntimeError, match="poll stopped"):
+                op.execute_resumable(make_context(task_state))
+
+        last_try = task_state.get(DURABLE_RECORD_KEY)["tries"][-1]
+        assert last_try["status"] == expected_status
+        assert last_try["submitted_at"] == "2026-11-10T10:00:00+00:00"
+
 
 class TestRetryWithDifferentJobStatuses:
     def test_skips_submission_when_job_active(self):

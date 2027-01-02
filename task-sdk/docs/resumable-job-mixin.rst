@@ -66,8 +66,9 @@ implement six methods that describe how to interact with your external system:
 
 ``get_job_status(external_id, context)``
     Query the external system for the current job status. Return a raw string from
-    the external system. This method is called on retry to determine whether the job
-    is still running, succeeded, or failed.
+    the external system. It is called on retry to decide whether the job is still
+    running, succeeded, or failed, and again after polling raises or returns, to record
+    how the try ended for the logs banner.
 
 ``is_job_active(status)``
     Return ``True`` if the job is still running and can be reconnected to. ``status`` is the
