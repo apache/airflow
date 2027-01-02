@@ -152,6 +152,7 @@ class SerializedDAG:
     start_date: datetime.datetime | None = None
     tags: set[str] = attrs.field(factory=set)
     template_searchpath: tuple[str, ...] | None = None
+    user_defined_macros: dict[str, Any] | None = None
 
     # These are set dynamically during deserialization.
     task_dict: dict[str, SerializedOperator] = attrs.field(init=False)
@@ -225,6 +226,7 @@ class SerializedDAG:
                 "task_group",
                 "timetable",
                 "timezone",
+                "user_defined_macros",
                 "bundle_name",
             }
         )
@@ -320,10 +322,18 @@ class SerializedDAG:
         raise TaskNotFound(f"Task {task_id} not found")
 
     def get_template_env(self, *, force_sandboxed: bool = False) -> jinja2.Environment:
-        """Build a Jinja2 environment; user macros, filters and Jinja settings aren't serialized."""
+        """
+        Build a Jinja2 environment with the serialized user macros.
+
+        Only JSON-safe macros are serialized; callable macros, user filters and Jinja
+        settings aren't.
+        """
         from airflow.sdk.definitions._internal.templater import create_template_env  # noqa: SDK001
 
-        return create_template_env(native=self.render_template_as_native_obj and not force_sandboxed)
+        return create_template_env(
+            native=self.render_template_as_native_obj and not force_sandboxed,
+            user_defined_macros=self.user_defined_macros,
+        )
 
     def __getitem__(self, node_id: str) -> SerializedOperator | SerializedTaskGroup:
         """Return a task or task group by its fully-qualified ID."""
