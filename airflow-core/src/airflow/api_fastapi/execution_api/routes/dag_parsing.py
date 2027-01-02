@@ -162,10 +162,21 @@ def _validate_job(
     if job_id != token.claims.job_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail={"reason": "not_found"})
     query = select(Job).where(Job.id == job_id)
-    # Publications lock the Job to serialize receipt creation and fence completion or replacement.
-    job = session.scalar(query.with_for_update() if for_update else query)
+    if for_update:
+        # Publications lock the Job to serialize receipt creation and fence completion or replacement.
+        # A Job already loaded in the session would otherwise keep the values it had before the lock.
+        query = query.with_for_update().execution_options(populate_existing=True)
+    job = session.scalar(query)
     if job is None or job.session_id != token.id or job.end_date is not None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "job_closed"})
+
+
+def _build_replay_response(
+    receipt: DagProcessorPublicationReceipt, payload_hash: str
+) -> DagParseResultResponse:
+    if receipt.payload_hash != payload_hash:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "publication_conflict"})
+    return DagParseResultResponse(attempt_id=receipt.attempt_id, accepted_at=receipt.accepted_at)
 
 
 @router.post(
@@ -198,6 +209,12 @@ def publish_parse_result(
     source_key = hashlib.sha256(
         json.dumps(["parse", body.bundle_name, body.relative_fileloc]).encode()
     ).hexdigest()
+    # Attempt IDs are unique, so a matching receipt is final even without the Job lock.
+    _validate_job(job_id, token, session=session, for_update=False)
+    receipt = session.get(DagProcessorPublicationReceipt, (job_id, source_key))
+    if receipt is not None and receipt.attempt_id == body.attempt_id:
+        return _build_replay_response(receipt, payload_hash)
+
     dags = [LazyDeserializedDAG(data=document) for document in body.serialized_dags]
     dag_ids = [dag.dag_id for dag in dags]
     import_errors = {(body.bundle_name, path): error for path, error in body.import_errors.items()}
@@ -205,12 +222,10 @@ def publish_parse_result(
     dags = reject_unpublishable_dags(body.bundle_name, dags, import_errors, session=session)
 
     _validate_job(job_id, token, session=session)
-    receipt = session.get(DagProcessorPublicationReceipt, (job_id, source_key))
+    receipt = session.get(DagProcessorPublicationReceipt, (job_id, source_key), populate_existing=True)
     if receipt is not None:
         if receipt.attempt_id == body.attempt_id:
-            if receipt.payload_hash != payload_hash:
-                raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "publication_conflict"})
-            return DagParseResultResponse(attempt_id=receipt.attempt_id, accepted_at=receipt.accepted_at)
+            return _build_replay_response(receipt, payload_hash)
         if body.dispatch_sequence <= receipt.dispatch_sequence:
             raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "publication_superseded"})
 
