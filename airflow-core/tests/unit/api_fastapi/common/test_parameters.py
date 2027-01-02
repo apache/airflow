@@ -23,8 +23,10 @@ from types import SimpleNamespace
 from typing import Annotated
 from unittest import mock
 
+import pendulum
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import Column, MetaData, String, Table, create_engine, select
 from sqlalchemy.orm import aliased
 
@@ -664,6 +666,35 @@ class TestDatetimeRangeFilterFactory:
         rf = _make_datetime_filter("start_date", upper_bound_lte=bound)
         sql = _compile(rf.to_orm(select(TaskInstance)))
         assert "coalesce" not in sql
+
+    @mock.patch(
+        "airflow._shared.timezones.timezone._Timezone.initialized_timezone",
+        pendulum.timezone("Europe/Berlin"),
+    )
+    @pytest.mark.parametrize(
+        ("query_param", "bound_name"),
+        [
+            ("run_after_gte", "lower_bound_gte"),
+            ("run_after_gt", "lower_bound_gt"),
+            ("run_after_lte", "upper_bound_lte"),
+            ("run_after_lt", "upper_bound_lt"),
+        ],
+    )
+    def test_bound_without_timezone_uses_default_timezone(self, query_param, bound_name):
+        app = FastAPI()
+        bounds = {}
+
+        @app.get("/")
+        def route(
+            run_after: Annotated[RangeFilter, Depends(datetime_range_filter_factory("run_after", DagRun))],
+        ):
+            bounds.update(run_after.value)
+
+        response = TestClient(app).get("/", params={query_param: "2024-01-15T00:00:00"})
+
+        assert response.status_code == 200
+        assert bounds.pop(bound_name) == datetime(2024, 1, 14, 23, tzinfo=UTC)
+        assert set(bounds.values()) == {None}
 
 
 class TestNumericRangeFilterFactory:

@@ -79,6 +79,10 @@ def _safe_parse_datetime_optional(date_to_check: str | None) -> datetime | None:
         )
 
 
+# The database rejects naive datetimes, so read them in the default timezone, as ``DateTimeQuery`` does.
+LocalizedDateTimeQuery = Annotated[datetime, AfterValidator(timezone.coerce_datetime)]
+
+
 class Range(BaseModel, Generic[T]):
     """Range with a lower and upper bound."""
 
@@ -188,10 +192,10 @@ def datetime_range_filter_factory(
     null_lower_bound_clause: ColumnElement[bool] | None = None,
 ) -> Callable[[datetime | None, datetime | None, datetime | None, datetime | None], RangeFilter]:
     def depends_datetime(
-        lower_bound_gte: datetime | None = Query(alias=f"{filter_name}_gte", default=None),
-        lower_bound_gt: datetime | None = Query(alias=f"{filter_name}_gt", default=None),
-        upper_bound_lte: datetime | None = Query(alias=f"{filter_name}_lte", default=None),
-        upper_bound_lt: datetime | None = Query(alias=f"{filter_name}_lt", default=None),
+        lower_bound_gte: LocalizedDateTimeQuery | None = Query(alias=f"{filter_name}_gte", default=None),
+        lower_bound_gt: LocalizedDateTimeQuery | None = Query(alias=f"{filter_name}_gt", default=None),
+        upper_bound_lte: LocalizedDateTimeQuery | None = Query(alias=f"{filter_name}_lte", default=None),
+        upper_bound_lt: LocalizedDateTimeQuery | None = Query(alias=f"{filter_name}_lt", default=None),
     ) -> RangeFilter:
         attr = getattr(model, attribute_name or filter_name)
         range_val = Range(
