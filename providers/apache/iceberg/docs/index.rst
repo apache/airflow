@@ -34,6 +34,7 @@
     :caption: Guides
 
     Connection types <connections>
+    Operators <operators>
 
 .. toctree::
     :hidden:
@@ -99,6 +100,45 @@ PIP package                                 Version required
 ``apache-airflow-providers-common-compat``  ``>=1.19.0``
 ``pyiceberg``                               ``>=0.8.0``
 ==========================================  ==================
+
+Optional cross provider package dependencies
+--------------------------------------------
+
+Those are dependencies that might be needed in order to use all the features of the package.
+You need to install the specified provider distributions in order to use them.
+
+You can install such cross-provider dependencies when installing from PyPI. For example:
+
+.. code-block:: bash
+
+    pip install apache-airflow-providers-apache-iceberg[amazon]
+
+
+==============================================================================================================  ===============
+Dependent package                                                                                               Extra
+==============================================================================================================  ===============
+`apache-airflow-providers-amazon <https://airflow.apache.org/docs/apache-airflow-providers-amazon>`_            ``amazon``
+`apache-airflow-providers-openlineage <https://airflow.apache.org/docs/apache-airflow-providers-openlineage>`_  ``openlineage``
+==============================================================================================================  ===============
+
+Optional dependencies
+---------------------
+
+These extras install optional third-party libraries that enable additional features of the provider.
+Install them when installing from PyPI. For example:
+
+.. code-block:: bash
+
+    pip install apache-airflow-providers-apache-iceberg[amazon]
+
+
+===============  ==========================================================================================================================================
+Extra            Dependencies
+===============  ==========================================================================================================================================
+``amazon``       ``apache-airflow-providers-amazon``
+``openlineage``  ``apache-airflow-providers-openlineage``
+``write``        ``pyiceberg[pyarrow,pyiceberg-core]>=0.12.0``, ``pyarrow>=18.0.0; python_version < '3.14'``, ``pyarrow>=22.0.0; python_version >= '3.14'``
+===============  ==========================================================================================================================================
 
 Downloading official packages
 -----------------------------

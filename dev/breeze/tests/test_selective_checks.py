@@ -1162,7 +1162,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
         pytest.param(
             ("providers/amazon/src/airflow/providers/amazon/provider.yaml",),
             {
-                "selected-providers-list-as-string": "amazon apache.hive cncf.kubernetes "
+                "selected-providers-list-as-string": "amazon apache.hive apache.iceberg cncf.kubernetes "
                 "common.ai common.compat common.messaging common.sql databricks duckdb exasol ftp google http imap "
                 "microsoft.azure "
                 "mongo mysql openlineage postgres salesforce ssh teradata",
@@ -1189,7 +1189,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                     [
                         {
                             "description": "amazon...google",
-                            "test_types": "Providers[amazon] Providers[apache.hive,cncf.kubernetes,"
+                            "test_types": "Providers[amazon] Providers[apache.hive,apache.iceberg,cncf.kubernetes,"
                             "common.ai,common.compat,common.messaging,common.sql,databricks,duckdb,exasol,ftp,http,imap,"
                             "microsoft.azure,mongo,mysql,openlineage,postgres,salesforce,ssh,teradata] "
                             "Providers[google]",
@@ -1235,7 +1235,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
         pytest.param(
             ("providers/amazon/src/airflow/providers/amazon/file.py",),
             {
-                "selected-providers-list-as-string": "amazon apache.hive cncf.kubernetes "
+                "selected-providers-list-as-string": "amazon apache.hive apache.iceberg cncf.kubernetes "
                 "common.ai common.compat common.messaging common.sql databricks duckdb exasol ftp google http imap "
                 "microsoft.azure "
                 "mongo mysql openlineage postgres salesforce ssh teradata",
@@ -1259,7 +1259,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                     [
                         {
                             "description": "amazon...google",
-                            "test_types": "Providers[amazon] Providers[apache.hive,cncf.kubernetes,"
+                            "test_types": "Providers[amazon] Providers[apache.hive,apache.iceberg,cncf.kubernetes,"
                             "common.ai,common.compat,common.messaging,common.sql,databricks,duckdb,exasol,ftp,http,imap,"
                             "microsoft.azure,mongo,mysql,openlineage,postgres,salesforce,ssh,teradata] "
                             "Providers[google]",
@@ -3707,7 +3707,7 @@ def test_expected_output_fork_push(
                 "airflow-core/src/airflow/datasets/",
             ),
             {
-                "selected-providers-list-as-string": "amazon common.compat common.io common.sql "
+                "selected-providers-list-as-string": "amazon apache.iceberg common.compat common.io common.sql "
                 "databricks dbt.cloud ftp google huggingface jdbc microsoft.azure microsoft.mssql mysql "
                 "openlineage oracle.oracledb postgres sftp snowflake standard trino",
                 "all-python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
@@ -3726,7 +3726,7 @@ def test_expected_output_fork_push(
                     [
                         {
                             "description": "amazon...standard",
-                            "test_types": "Providers[amazon] Providers[common.compat,common.io,common.sql,"
+                            "test_types": "Providers[amazon] Providers[apache.iceberg,common.compat,common.io,common.sql,"
                             "databricks,dbt.cloud,ftp,huggingface,jdbc,microsoft.azure,microsoft.mssql,mysql,openlineage,oracle.oracledb,"
                             "postgres,sftp,snowflake,trino] Providers[google] Providers[standard]",
                         }
