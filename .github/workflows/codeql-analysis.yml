@@ -39,6 +39,12 @@ on:  # yamllint disable-line rule:truthy
       - airflow-ctl/v[0-9]+-[0-9]+-stable
   schedule:
     - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      pull-request-number:
+        description: "Number of the pull request to check; its head is the branch this runs on."
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -69,11 +75,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ inputs.pull-request-number || github.event.pull_request.number }}
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.event.after }}
           REPOSITORY: ${{ github.repository }}
-        # On `pull_request` and `push` we only scan the languages whose files actually changed.
+        # On `pull_request`, `workflow_dispatch` and `push` we only scan the languages whose files
+        # actually changed.
         # On `schedule` we always scan every language to keep full periodic coverage.
         run: |
           set -euo pipefail
@@ -96,7 +103,7 @@ jobs:
               exit 0
             fi
           else
-            # pull_request
+            # pull_request, or workflow_dispatch for a pull request
             changed_files="$(gh api --paginate \
               "repos/${REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"
           fi
@@ -170,5 +177,23 @@ jobs:
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
+          # A dispatched run would upload its results to the branch, where the pull request does not
+          # show them.
+          ref: >-
+            ${{ inputs.pull-request-number != '' &&
+            format('refs/pull/{0}/head', inputs.pull-request-number) || '' }}
+          sha: ${{ inputs.pull-request-number != '' && github.sha || '' }}
           # Provide more context to the SARIF output (shows up in run.automationDetails.id field)
           category: "/language:${{matrix.language}}"
+
+  report-to-pull-request:
+    name: "Report to the pull request"
+    needs: [detect-languages, analyze]
+    if: >-
+      always() && inputs.pull-request-number != '' &&
+      github.repository == 'apache/airflow'
+    permissions:
+      statuses: write
+    uses: ./.github/workflows/report-dispatched-check.yml
+    with:
+      results: ${{ join(needs.*.result, ' ') }}
