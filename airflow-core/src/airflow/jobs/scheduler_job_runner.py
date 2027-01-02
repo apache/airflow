@@ -127,6 +127,7 @@ from airflow.models.pool import normalize_pool_name_for_stats
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver
 from airflow.models.taskinstance import TaskInstance
+from airflow.models.taskreschedule import TaskReschedule
 from airflow.models.team import JobTeam, Team
 from airflow.models.trigger import TRIGGER_FAIL_REPR, Trigger, TriggerFailureReason, handle_event_submit
 from airflow.observability.metrics import stats_utils
@@ -2703,6 +2704,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # from the worker exit after defer() has not been processed yet - should not fail it.
             # 4) the trigger already put the TI back to queued (resume after defer) but the executor success
             # from the worker exit after defer() has not been processed yet - should not fail it.
+            # 5) a sensor in reschedule mode was put back to scheduled or queued for its next poke but the
+            # executor success from the previous poke has not been processed yet - should not fail it.
 
             # All of this could also happen if the state is "running",
             # but that is handled by the scheduler detecting task instances without heartbeats.
@@ -2712,11 +2715,17 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 ti.queued_by_job_id != job_id  # Another scheduler has queued this task again
                 or executor.has_task(ti)  # This scheduler has this task already
                 or (
-                    # Resume-after-defer: trigger moved TI to scheduled or queued (next_method set)
-                    # before we saw the executor success from the defer exit for the same try_number.
                     ti.state in (TaskInstanceState.SCHEDULED, TaskInstanceState.QUEUED)
                     and state == TaskInstanceState.SUCCESS
-                    and ti.next_method is not None
+                    and (
+                        # Resume-after-defer: trigger moved TI to scheduled or queued (next_method set)
+                        # before we saw the executor success from the defer exit for the same try_number.
+                        ti.next_method is not None
+                        # Sensor in reschedule mode: the TI was put back for its next poke before we saw
+                        # the executor success from the previous poke. That exit leaves next_method unset,
+                        # so an existing task_reschedule row is what separates it from an external kill.
+                        or session.scalar(select(exists().where(TaskReschedule.ti_id == ti.id)))
+                    )
                 )
             )
 
