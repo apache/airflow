@@ -82,11 +82,14 @@ def get_tasks(
             f"Ordering with '{lstripped_order_by}' is disallowed or "
             f"the attribute does not exist on the model",
         )
-    tasks = sorted(
-        dag.tasks,
-        key=lambda task: (getattr(task, lstripped_order_by) is None, getattr(task, lstripped_order_by)),
-        reverse=(order_by[0:1] == "-"),
-    )
+
+    def sort_key(task):
+        value = getattr(task, lstripped_order_by)
+        if lstripped_order_by == "weight_rule":
+            value = TaskResponse.validate_weight_rule(value)
+        return value is None, value
+
+    tasks = sorted(dag.tasks, key=sort_key, reverse=(order_by[0:1] == "-"))
     return TaskCollectionResponse(
         tasks=cast("list[TaskResponse]", tasks),
         total_entries=len(tasks),
