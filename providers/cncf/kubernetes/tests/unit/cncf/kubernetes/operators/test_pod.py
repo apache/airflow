@@ -2928,6 +2928,7 @@ class TestKubernetesPodOperatorDurableExecution:
         created_pod = MagicMock(spec=k8s.V1Pod())
         created_pod.metadata.name = "test-pod"
         created_pod.metadata.namespace = "default"
+        created_pod.metadata.uid = "test-uid"
         self.create_mock.return_value = created_pod
 
         with patch(
@@ -2939,7 +2940,7 @@ class TestKubernetesPodOperatorDurableExecution:
         self.create_mock.assert_called_once_with(k.pod_manager, pod=mock_pod_request_obj)
         task_state_store.set.assert_called_once_with(
             POD_IDENTIFIER_STATE_KEY,
-            {"name": "test-pod", "namespace": "default"},
+            {"name": "test-pod", "namespace": "default", "uid": "test-uid"},
         )
         assert result == mock_pod_request_obj
 
@@ -2954,13 +2955,14 @@ class TestKubernetesPodOperatorDurableExecution:
         )
         context = create_context(k)
         task_state_store = MagicMock(spec=["get", "set"])
-        task_state_store.get.return_value = {"name": "prior-pod", "namespace": "default"}
+        task_state_store.get.return_value = {"name": "prior-pod", "namespace": "default", "uid": "prior-uid"}
         context["task_state_store"] = task_state_store
 
         running_pod = MagicMock(spec=k8s.V1Pod())
         running_pod.status.phase = "Running"
         running_pod.status.reason = None
         running_pod.metadata.name = "prior-pod"
+        running_pod.metadata.uid = "prior-uid"
         running_pod.metadata.labels = {"try_number": "1"}
         k.hook.get_pod = MagicMock(return_value=running_pod, spec=["get_pod"])
 
@@ -2973,6 +2975,29 @@ class TestKubernetesPodOperatorDurableExecution:
         k.hook.get_pod.assert_called_once_with("prior-pod", "default")
         self.create_mock.assert_not_called()
         assert result == running_pod
+
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", return_value=None, autospec=True)
+    def test_durable_reconnect_skips_another_pod_with_the_same_name(self, mock_find_pod):
+        k = KubernetesPodOperator(task_id="task", name="my-pod", random_name_suffix=False)
+        context = create_context(k)
+        task_state_store = MagicMock(spec=["get", "set"])
+        task_state_store.get.return_value = {"name": "my-pod", "namespace": "default", "uid": "run-a-uid"}
+        context["task_state_store"] = task_state_store
+
+        other_run_pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="my-pod", namespace="default", uid="run-b-uid", labels={"try_number": "1"}
+            ),
+            status=k8s.V1PodStatus(phase=PodPhase.RUNNING),
+        )
+        k.hook.get_pod = MagicMock(return_value=other_run_pod, spec=["get_pod"])
+        pod_request_obj = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="my-pod", namespace="default"))
+
+        result = k.get_or_create_pod(pod_request_obj=pod_request_obj, context=context)
+
+        mock_find_pod.assert_called_once_with(k, "default", context=context)
+        self.create_mock.assert_called_once_with(k.pod_manager, pod=pod_request_obj)
+        assert result is pod_request_obj
 
     @pytest.mark.parametrize(
         ("pod_phase", "do_xcom_push"),
@@ -3071,6 +3096,7 @@ class TestKubernetesPodOperatorDurableExecution:
         created_pod = MagicMock(spec=k8s.V1Pod())
         created_pod.metadata.name = "new-pod"
         created_pod.metadata.namespace = "default"
+        created_pod.metadata.uid = "new-uid"
         self.create_mock.return_value = created_pod
 
         mock_pod_request_obj = MagicMock(spec=k8s.V1Pod())
@@ -3091,7 +3117,7 @@ class TestKubernetesPodOperatorDurableExecution:
         self.create_mock.assert_called_once_with(k.pod_manager, pod=mock_pod_request_obj)
         task_state_store.set.assert_called_once_with(
             POD_IDENTIFIER_STATE_KEY,
-            {"name": "new-pod", "namespace": "default"},
+            {"name": "new-pod", "namespace": "default", "uid": "new-uid"},
         )
         assert result == mock_pod_request_obj
 
