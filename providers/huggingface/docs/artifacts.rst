@@ -57,6 +57,19 @@ connection ID in the URI's user-info section, but not both: precedence differs
 between supported Airflow versions. Publication checks the manifest fingerprint
 before upload.
 
+Reading and writing artifacts from a task
+-----------------------------------------
+
+A plain ``@task`` can read and write the same artifacts as the operators through
+``load_artifact`` and ``save_artifact`` in
+``airflow.providers.huggingface.operators.datasets``. ``load_artifact`` takes the
+reference returned by an upstream task (or a manifest URI) and returns the
+``Dataset`` or ``DatasetDict`` after verifying the split checksums. Pass the full
+reference, not only its URI, so the manifest fingerprint is checked too.
+``save_artifact`` writes a ``Dataset`` or ``DatasetDict`` and returns a reference
+that downstream operators accept. Both take ``storage_conn_id`` to select the
+Airflow connection for the artifact path.
+
 The canonical Airflow asset URI for a dataset repository is
 ``hf://datasets/<repo_id>``. Hugging Face Hub supplies ``HfFileSystem`` for
 ``hf://`` file access; Airflow asset URI registration is a separate feature

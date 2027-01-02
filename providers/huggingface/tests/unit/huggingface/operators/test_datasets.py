@@ -37,6 +37,8 @@ from airflow.providers.huggingface.operators.datasets import (
     _load_artifact,
     _publication_marker,
     _save,
+    load_artifact,
+    save_artifact,
 )
 
 from tests_common.test_utils.markers import skip_if_not_installed
@@ -957,3 +959,21 @@ def test_object_storage_memory_scheme_handoff(attached_memory_filesystem):
     reference = _save(Dataset.from_dict({"value": [3]}), uri)
     restored = _load_artifact(reference)
     assert restored["value"] == [3]
+
+
+def test_public_artifact_helpers_round_trip(tmp_path):
+    reference = save_artifact(
+        Dataset.from_dict({"value": [1, 2]}),
+        (tmp_path / "rows.json").as_uri(),
+        metadata={"revision": "abc"},
+    )
+
+    assert load_artifact(reference).to_list() == [{"value": 1}, {"value": 2}]
+    assert reference["revision"] == "abc"
+
+
+def test_load_artifact_rejects_reference_with_wrong_fingerprint(tmp_path):
+    reference = save_artifact(Dataset.from_dict({"value": [1]}), (tmp_path / "rows.json").as_uri())
+
+    with pytest.raises(ValueError, match="fingerprint does not match"):
+        load_artifact({**reference, "fingerprint": "0" * 64})
