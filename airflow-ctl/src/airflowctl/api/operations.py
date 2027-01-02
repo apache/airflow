@@ -1220,7 +1220,7 @@ class XComOperations(BaseOperations):
         body = XComCreateBody(**body_dict)
         self.response = self.client.post(
             f"{_build_task_instance_path(dag_id, dag_run_id, task_id, None)}/xcomEntries",
-            json=body.model_dump(mode="json", exclude_unset=True, exclude_none=True),
+            json=body.model_dump(mode="json", exclude_unset=True),
         )
         return validate_response(self.response.content, XComResponseNative)
 
@@ -1242,7 +1242,7 @@ class XComOperations(BaseOperations):
         body = XComUpdateBody(**body_dict)
         self.response = self.client.patch(
             f"{_build_task_instance_path(dag_id, dag_run_id, task_id, None)}/xcomEntries/{_quote_path_param(key)}",
-            json=body.model_dump(mode="json", exclude_unset=True, exclude_none=True),
+            json=body.model_dump(mode="json", exclude_unset=True),
         )
         return validate_response(self.response.content, XComResponseNative)
 

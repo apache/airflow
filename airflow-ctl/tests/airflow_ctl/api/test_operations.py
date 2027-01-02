@@ -3449,6 +3449,28 @@ class TestXComOperations:
         )
         assert response == self.xcom_response_native
 
+    def test_add_with_null_value(self):
+        """Test adding an XCom entry with JSON null preserves the value field."""
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == (
+                f"/api/v2/dags/{self.dag_id}/dagRuns/{self.dag_run_id}/"
+                f"taskInstances/{self.task_id}/xcomEntries"
+            )
+            request_body = json.loads(request.content)
+            assert request_body == {"key": self.key, "value": None}
+            return httpx.Response(200, json=json.loads(self.xcom_response_native.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        response = client.xcom.add(
+            dag_id=self.dag_id,
+            dag_run_id=self.dag_run_id,
+            task_id=self.task_id,
+            key=self.key,
+            value="null",
+        )
+        assert response == self.xcom_response_native
+
     def test_edit_with_json_value(self):
         """Test editing an existing XCom entry with JSON value."""
 
@@ -3495,6 +3517,28 @@ class TestXComOperations:
             key=self.key,
             value='{"updated": "value"}',
             map_index=self.map_index,
+        )
+        assert response == self.xcom_response_native
+
+    def test_edit_with_null_value(self):
+        """Test editing an XCom entry to JSON null preserves the value field."""
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == (
+                f"/api/v2/dags/{self.dag_id}/dagRuns/{self.dag_run_id}/"
+                f"taskInstances/{self.task_id}/xcomEntries/{self.key}"
+            )
+            request_body = json.loads(request.content)
+            assert request_body == {"value": None}
+            return httpx.Response(200, json=json.loads(self.xcom_response_native.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        response = client.xcom.edit(
+            dag_id=self.dag_id,
+            dag_run_id=self.dag_run_id,
+            task_id=self.task_id,
+            key=self.key,
+            value="null",
         )
         assert response == self.xcom_response_native
 
