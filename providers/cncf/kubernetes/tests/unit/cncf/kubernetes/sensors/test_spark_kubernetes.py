@@ -26,8 +26,11 @@ from kubernetes.client.rest import ApiException
 
 from airflow import DAG
 from airflow.models import Connection
-from airflow.providers.cncf.kubernetes.sensors.spark_kubernetes import SparkKubernetesSensor
-from airflow.providers.common.compat.sdk import AirflowException, timezone
+from airflow.providers.cncf.kubernetes.sensors.spark_kubernetes import (
+    SparkKubernetesSensor,
+    SparkKubernetesSensorException,
+)
+from airflow.providers.common.compat.sdk import AirflowException, AirflowSkipException, timezone
 
 pytestmark = pytest.mark.db_test
 
@@ -877,3 +880,73 @@ class TestSparkKubernetesSensor:
             "container": "spark-kubernetes-driver",
         }
         assert (ANY, logging.INFO, TEST_POD_LOG_RESULT) in caplog.record_tuples
+
+    def test_execute_deferrable(self, mock_kubernetes_hook):
+        sensor = SparkKubernetesSensor(
+            application_name="spark_pi",
+            task_id="spark_sensor",
+            deferrable=True,
+        )
+
+        with patch.object(sensor, "defer", autospec=True) as mock_defer:
+            sensor.execute({})
+
+        trigger = mock_defer.call_args.kwargs["trigger"]
+        assert trigger.application_name == "spark_pi"
+        assert trigger.namespace == "default"
+        assert trigger.kubernetes_conn_id == "kubernetes_default"
+        assert mock_defer.call_args.kwargs["method_name"] == "execute_complete"
+
+    def test_execute_complete_failure_respects_soft_fail(self, mock_kubernetes_hook):
+        sensor = SparkKubernetesSensor(
+            application_name="spark_pi",
+            task_id="spark_sensor",
+            deferrable=True,
+            soft_fail=True,
+        )
+        event = {
+            "status": "error",
+            "message": "Spark application failed with state: FAILED",
+            "application_state": "FAILED",
+        }
+
+        with pytest.raises(AirflowSkipException, match="Spark application failed"):
+            sensor.execute_complete({}, event)
+
+    def test_execute_complete_failure_raises(self, mock_kubernetes_hook):
+        sensor = SparkKubernetesSensor(
+            application_name="spark_pi",
+            task_id="spark_sensor",
+            deferrable=True,
+        )
+        event = {
+            "status": "error",
+            "message": "Spark application failed with state: FAILED",
+            "application_state": "FAILED",
+        }
+
+        with pytest.raises(SparkKubernetesSensorException, match="Spark application failed"):
+            sensor.execute_complete({}, event)
+
+    def test_execute_complete_logs_driver(self, mock_kubernetes_hook):
+        sensor = SparkKubernetesSensor(
+            application_name="spark_pi",
+            task_id="spark_sensor",
+            deferrable=True,
+            attach_log=True,
+        )
+        application = {
+            "metadata": {"namespace": "default"},
+            "status": {"driverInfo": {"podName": "spark-pi-driver"}},
+        }
+        event = {
+            "status": "success",
+            "message": "Spark application ended successfully",
+            "application_state": "COMPLETED",
+            "application": application,
+        }
+
+        with patch.object(sensor, "_log_driver", autospec=True) as log_driver:
+            sensor.execute_complete({}, event)
+
+        log_driver.assert_called_once_with("COMPLETED", application)

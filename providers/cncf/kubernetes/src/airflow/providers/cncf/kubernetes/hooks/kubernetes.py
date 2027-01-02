@@ -1112,6 +1112,26 @@ class AsyncKubernetesHook(KubernetesHook):
             await cached.close()
 
     @generic_api_retry
+    async def get_custom_object(
+        self, group: str, version: str, plural: str, name: str, namespace: str
+    ) -> dict[str, Any]:
+        """Get a namespaced custom resource using the asynchronous Kubernetes client."""
+        async with self.get_conn() as connection:
+            try:
+                api = async_client.CustomObjectsApi(connection)
+                return await api.get_namespaced_custom_object(
+                    group=group,
+                    version=version,
+                    namespace=namespace,
+                    plural=plural,
+                    name=name,
+                )
+            except async_client.ApiException as e:
+                if e.status == 403:
+                    raise KubernetesApiPermissionError("Permission denied (403) from Kubernetes API.") from e
+                raise
+
+    @generic_api_retry
     async def get_pod(self, name: str, namespace: str) -> async_client.V1Pod:
         """
         Get pod's object.

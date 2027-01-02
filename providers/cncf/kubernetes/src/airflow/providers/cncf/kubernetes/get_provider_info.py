@@ -74,6 +74,7 @@ def get_provider_info():
                     "airflow.providers.cncf.kubernetes.triggers.pod",
                     "airflow.providers.cncf.kubernetes.triggers.job",
                     "airflow.providers.cncf.kubernetes.triggers.kueue",
+                    "airflow.providers.cncf.kubernetes.triggers.spark_kubernetes_sensor",
                 ],
             }
         ],
