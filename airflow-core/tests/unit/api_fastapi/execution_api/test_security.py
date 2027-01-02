@@ -1184,6 +1184,7 @@ class TestAttemptLiveness:
         ("delete", "/execution/store/ti/{ti_id}/key", None),
         ("delete", "/execution/store/ti/{ti_id}", None),
         ("put", "/execution/task-instances/{ti_id}/rtif", {}),
+        ("patch", "/execution/task-instances/{ti_id}/dag-run-note", {"note": "stale"}),
         ("post", "/execution/hitlDetails/{ti_id}", {}),
         ("patch", "/execution/hitlDetails/{ti_id}", {}),
         ("put", "/execution/store/asset/by-name/value?name=asset&key=k", {"value": "stale"}),
