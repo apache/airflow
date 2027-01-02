@@ -184,9 +184,9 @@ class TestCheckFile:
                 )
                 def handler():
                     _find_it()
-                    raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "boom")
+                    raise HTTPException(status.HTTP_409_CONFLICT, "boom")
                 """,
-                [("handler", 404, 9, "_find_it"), ("handler", 500, 11, None)],
+                [("handler", 404, 9, "_find_it"), ("handler", 409, 11, None)],
                 id="handler-and-helper-statuses-are-both-reported",
             ),
         ],
@@ -244,6 +244,14 @@ class TestCheckFile:
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "no")
                 """,
                 id="403-is-declared-on-the-router",
+            ),
+            pytest.param(
+                """
+                @router.get("/x")
+                def handler():
+                    raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "boom")
+                """,
+                id="500-can-be-raised-by-any-route",
             ),
             pytest.param(
                 """
