@@ -360,15 +360,24 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
                     section_buffer.write("\n")
             for option, value_str, is_default, mod_comment in options:
                 key = (section.lower(), option.lower())
+                value_lines = str(value_str).splitlines() or [""]
                 if key in modifications.default_updates and comment_out_defaults:
-                    section_buffer.write(f"# {option} = {value_str}\n")
+                    section_buffer.write(f"# {option} = {value_lines[0]}\n")
+                    for line in value_lines[1:]:
+                        section_buffer.write(f"# {line}\n")
                 else:
                     if mod_comment:
                         section_buffer.write(mod_comment)
                     if is_default and comment_out_defaults:
-                        section_buffer.write(f"# {option} = {value_str}\n")
+                        section_buffer.write(f"# {option} = {value_lines[0]}\n")
+                        for line in value_lines[1:]:
+                            section_buffer.write(f"# {line}\n")
                     else:
-                        section_buffer.write(f"{option} = {value_str}\n")
+                        section_buffer.write(f"{option} = {value_lines[0]}\n")
+                        # configparser only accepts continuation lines that are indented,
+                        # so write each subsequent line indented so the file can be re-read.
+                        for line in value_lines[1:]:
+                            section_buffer.write(f"    {line}\n")
                 if extra_spacing:
                     section_buffer.write("\n")
             content = section_buffer.getvalue().strip()
