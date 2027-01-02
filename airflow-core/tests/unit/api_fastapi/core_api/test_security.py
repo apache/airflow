@@ -37,6 +37,7 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
     AccessView,
     AssetAliasDetails,
     AssetDetails,
+    ConfigurationDetails,
     ConnectionDetails,
     DagAccessEntity,
     DagDetails,
@@ -60,6 +61,7 @@ from airflow.api_fastapi.core_api.security import (
     requires_access_asset,
     requires_access_asset_alias,
     requires_access_backfill,
+    requires_access_configuration,
     requires_access_connection,
     requires_access_connection_bulk,
     requires_access_dag,
@@ -1835,6 +1837,23 @@ class TestFastApiSecurity:
 
         auth_manager.is_authorized_asset_alias.assert_called_once_with(
             method="GET", details=AssetAliasDetails(id="1"), user=user
+        )
+
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
+    def test_requires_access_configuration_authorizes_the_path_section(self, mock_get_auth_manager):
+        auth_manager = Mock(spec=BaseAuthManager)
+        auth_manager.is_authorized_configuration.return_value = True
+        mock_get_auth_manager.return_value = auth_manager
+
+        fastapi_request = Mock(spec=Request)
+        fastapi_request.path_params = {"section": "logging", "option": "base_log_folder"}
+        fastapi_request.query_params = {"section": "scheduler"}
+        user = Mock(spec=BaseUser)
+
+        requires_access_configuration("GET")(fastapi_request, user)
+
+        auth_manager.is_authorized_configuration.assert_called_once_with(
+            method="GET", details=ConfigurationDetails(section="logging"), user=user
         )
 
     @pytest.mark.parametrize(
