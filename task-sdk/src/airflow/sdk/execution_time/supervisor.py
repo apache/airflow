@@ -2074,23 +2074,23 @@ class ActivitySubprocess(WatchedSubprocess):
 
     def _handle_execution_timeout_if_needed(self):
         """
-        Enforce ``execution_timeout`` from outside the task process.
+        Enforce the task process's current timeout from outside it.
 
         A Python task process raises ``AirflowTaskTimeout`` itself when the timeout elapses, which is the
         only place ``on_kill``, the retry policy, callbacks and listeners can run. That needs a process that
         can still run Python signal handlers; one that has not reported a terminal state within the grace
         period is stuck (native code, SIGSEGV) and is sent SIGTERM, then SIGKILL.
 
-        ``SetExecutionTimeout`` arms the deadline right before ``execute()`` with the timeout the task
-        process enforces itself, so both use the same value; bundle loading and Dag parsing are not covered,
-        as Dag parsing has its own ``dagbag_import_timeout``. The process is sent SIGTERM
-        ``killed_task_cleanup_time`` after the timeout elapses.
+        ``SetExecutionTimeout`` arms the deadline with ``dagbag_import_timeout`` around parsing a Dag file that
+        ``PythonDagImporter`` imports, and right before ``execute()`` with the same timeout the task process
+        enforces itself. ``SetExecutionTimeout(0)`` clears it. Bundle loading is not covered. The process is
+        sent SIGTERM ``killed_task_cleanup_time`` after the timeout elapses.
         """
         if self._execution_timeout_due_in() > 0:
             return
         self._execution_timeout_enforce_at = None
         self.process_log.error(
-            "Task did not stop before execution_timeout elapsed; terminating process",
+            "Task did not stop before its timeout elapsed; terminating process",
             timeout_seconds=self._execution_timeout_seconds,
             grace_period_seconds=KILLED_TASK_CLEANUP_TIME,
         )
@@ -2239,8 +2239,9 @@ class ActivitySubprocess(WatchedSubprocess):
         return None, {}
 
     def _arm_execution_timeout(self) -> None:
-        # Zero means no timeout, as a zero timedelta does for a Python task.
+        # Zero means no timeout, as a zero timedelta does for a Python task, and clears an armed one.
         if not self._execution_timeout_seconds:
+            self._execution_timeout_enforce_at = None
             return
         # A negative timeout has already elapsed, so the task gets only the grace period.
         self._execution_timeout_enforce_at = (

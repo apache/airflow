@@ -244,7 +244,7 @@ class ZipImporter(AbstractDagImporter[ZipMemberDagDefinition]):
                 continue
             if "__pycache__" in member_path.parts:
                 continue
-            if (importer := self._get_internal_importer(member_name)) is not None:
+            if (importer := self.get_member_importer(member_name)) is not None:
                 candidates.append((member_name, importer))
 
         # A .pyc is kept only when no supported .py sibling survived the same filtering, so an
@@ -268,7 +268,7 @@ class ZipImporter(AbstractDagImporter[ZipMemberDagDefinition]):
         ``import_context`` places the archive on ``sys.path`` so imports between members
         resolve via ``zipimport``.
         """
-        importer = self._get_internal_importer(definition.file_path)
+        importer = self.get_member_importer(definition.file_path)
         if importer is None:
             result = DagImportResult(definition=definition)
             result.errors.append(
@@ -291,7 +291,7 @@ class ZipImporter(AbstractDagImporter[ZipMemberDagDefinition]):
         source, the same way a directory does not; passing an archive-level
         definition here is a category error and raises.
         """
-        importer = self._get_internal_importer(definition)
+        importer = self.get_member_importer(definition)
         if importer is None:
             raise ValueError(f"No internal importer to read source for {definition!r}")
         return importer.get_source_code(definition, dag_id)
@@ -310,7 +310,8 @@ class ZipImporter(AbstractDagImporter[ZipMemberDagDefinition]):
             for ext in normalized:
                 self._internal_extension_importers[ext] = importer
 
-    def _get_internal_importer(self, member: DagDefinition | str) -> AbstractDagImporter | None:
+    def get_member_importer(self, member: DagDefinition | str) -> AbstractDagImporter | None:
+        """Return the importer that imports archive member *member*, or ``None`` if none does."""
         suffix = get_file_suffix(member)
         if suffix and suffix in self._internal_extension_importers:
             return self._internal_extension_importers[suffix]

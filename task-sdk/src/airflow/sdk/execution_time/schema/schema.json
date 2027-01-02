@@ -4410,10 +4410,10 @@
       "type": "object"
     },
     "SetExecutionTimeout": {
-      "description": "Tell the supervisor the task's ``execution_timeout`` so it can enforce it from outside the task process.",
+      "description": "Tell the supervisor to stop the task process from outside if it still runs after timeout_seconds from now.\n\nThe supervisor allows a grace period after the deadline before it stops the process.\n\nA value of 0 clears the deadline.",
       "properties": {
         "timeout_seconds": {
-          "exclusiveMinimum": 0,
+          "minimum": 0,
           "title": "Timeout Seconds",
           "type": "number"
         },

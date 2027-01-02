@@ -2101,7 +2101,11 @@ export interface SetAssetStateStoreByUri {
   type?: Type75;
 }
 /**
- * Tell the supervisor the task's ``execution_timeout`` so it can enforce it from outside the task process.
+ * Tell the supervisor to stop the task process from outside if it still runs after timeout_seconds from now.
+ *
+ * The supervisor allows a grace period after the deadline before it stops the process.
+ *
+ * A value of 0 clears the deadline.
  *
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
  * via the `definition` "SetExecutionTimeout".

@@ -181,6 +181,7 @@ from airflow.sdk.execution_time.sentry import Sentry
 from airflow.sdk.execution_time.timeout import TimeoutPosix
 from airflow.sdk.execution_time.tracing import detail_span
 from airflow.sdk.execution_time.xcom import XCom
+from airflow.sdk.importers.python_importer import PythonDagImporter, get_dagbag_import_timeout
 from airflow.sdk.listener import get_listener_manager
 from airflow.sdk.observability.metrics import stats_utils
 from airflow.sdk.serde import (
@@ -2004,6 +2005,41 @@ def load_dag_task(
     return task
 
 
+def _get_supervisor_import_timeout(dag_absolute_path: str, importer_registry: DagImporterRegistry) -> float:
+    """
+    Resolve ``dagbag_import_timeout`` as ``PythonDagImporter`` will, or ``0`` if another importer parses the file.
+
+    If the importer lookup or the timeout lookup raises, give ``0`` and leave the error to parsing.
+    """
+    try:
+        if not isinstance(importer_registry.get_path_importer(Path(dag_absolute_path)), PythonDagImporter):
+            return 0
+        timeout = get_dagbag_import_timeout(dag_absolute_path)
+    except Exception:
+        return 0
+    return timeout if timeout > 0 else 0
+
+
+@contextmanager
+def _arm_supervisor_import_deadline(
+    dag_absolute_path: str, importer_registry: DagImporterRegistry
+) -> Iterator[None]:
+    """
+    Have the supervisor stop the process if parsing outlives ``dagbag_import_timeout``.
+
+    A zip member missing from its archive is armed too, and cleared once parsing finds no Dag.
+    """
+    import_timeout = _get_supervisor_import_timeout(dag_absolute_path, importer_registry)
+    if not import_timeout:
+        yield
+        return
+    SUPERVISOR_COMMS.send(SetExecutionTimeout(timeout_seconds=import_timeout))
+    try:
+        yield
+    finally:
+        SUPERVISOR_COMMS.send(SetExecutionTimeout(timeout_seconds=0))
+
+
 @detail_span("parse")
 def parse(what: StartupDetails, log: Logger) -> RuntimeTaskInstance:
     bundle_info = what.bundle_info
@@ -2019,9 +2055,13 @@ def parse(what: StartupDetails, log: Logger) -> RuntimeTaskInstance:
         _fail_lang_sdk_task(what, importer.coordinator_classpath, log)
 
     dag_file_parse_start = time.monotonic()
-    bag = parse_bundle_dag_file(
-        dag_absolute_path, bundle_instance.path, bundle_info.name, importer_registry=importer_registry
-    )
+    with (
+        _airflow_parsing_context_manager(bundle_name=bundle_info.name),
+        _arm_supervisor_import_deadline(dag_absolute_path, importer_registry),
+    ):
+        bag = parse_bundle_dag_file(
+            dag_absolute_path, bundle_instance.path, bundle_info.name, importer_registry=importer_registry
+        )
     dag_file_parse_ms = int((time.monotonic() - dag_file_parse_start) * 1000)
     if TYPE_CHECKING:
         assert what.ti.dag_id

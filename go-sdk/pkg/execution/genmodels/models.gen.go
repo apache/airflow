@@ -1828,8 +1828,13 @@ type SetAssetStateStoreByURI struct {
 	Value JsonValue `msgpack:"value"`
 }
 
-// Tell the supervisor the task's “execution_timeout“ so it can enforce it from
-// outside the task process.
+// Tell the supervisor to stop the task process from outside if it still runs after
+// timeout_seconds from now.
+//
+// The supervisor allows a grace period after the deadline before it stops the
+// process.
+//
+// A value of 0 clears the deadline.
 type SetExecutionTimeout struct {
 	// TimeoutSeconds corresponds to the JSON schema field "timeout_seconds".
 	TimeoutSeconds float64 `msgpack:"timeout_seconds"`

@@ -61,7 +61,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComArgBinding,
 )
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
+from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable, SetExecutionTimeout
 
 
 class AddCallbackContextToDagFileParseRequest(VersionChange):
@@ -237,3 +237,14 @@ class AddMappedStubArgBindingsToSupervisorTIRunContext(VersionChange):
 def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
     """Whether *binding* is of a kind this version added."""
     return binding["kind"] in ("sequence", "param", "kwargs")
+
+
+class AllowZeroToClearSetExecutionTimeout(VersionChange):
+    """Let ``SetExecutionTimeout`` send ``0`` to clear the supervisor's deadline."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(SetExecutionTimeout).field("timeout_seconds").didnt_have("ge"),
+        schema(SetExecutionTimeout).field("timeout_seconds").had(gt=0),
+    )

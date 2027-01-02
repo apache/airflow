@@ -24,6 +24,7 @@ from unittest import mock
 import pytest
 
 from airflow.sdk import Asset
+from airflow.sdk.definitions._internal.dag_parsing_context import _airflow_parsing_context_manager
 from airflow.sdk.definitions.context import (
     _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME,
     _AIRFLOW_PARSING_CONTEXT_DAG_ID,
@@ -157,3 +158,13 @@ class TestParsingContext:
             dag_id, task_id = context
             assert (dag_id, task_id) == ("my_dag", "my_task")
             assert context.bundle_name == bundle_name
+
+    @mock.patch.dict(os.environ, {_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME: "first-bundle"})
+    @pytest.mark.parametrize("bundle_name", ["second-bundle", None])
+    def test_context_manager_keeps_the_bundle_name_set_during_parsing(self, bundle_name):
+        with _airflow_parsing_context_manager(dag_id="my_dag", bundle_name=bundle_name):
+            if bundle_name is None:
+                os.environ[_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME] = "second-bundle"
+            assert get_parsing_context().bundle_name == "second-bundle"
+
+        assert get_parsing_context().bundle_name == "second-bundle"
