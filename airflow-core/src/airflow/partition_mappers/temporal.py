@@ -174,6 +174,11 @@ class _BaseTemporalMapper(PartitionMapper):
             timezone = parse_timezone(timezone)
         self._timezone = timezone
 
+    @property
+    def tzinfo(self) -> Timezone | FixedTimezone:
+        """Timezone this mapper localizes keys in; used by ``RollupMapper`` for DST-aware windows."""
+        return self._timezone
+
     def to_downstream(self, key: str) -> str:
         dt = datetime.strptime(key, self.input_format)
         if dt.tzinfo is None:
@@ -220,16 +225,20 @@ class _BaseTemporalMapper(PartitionMapper):
         upstream member yielded by the window back into the form upstream
         producers actually emit.
 
-        When *dt* is aware (e.g. the default ``decode_downstream`` returned an
-        aware datetime because ``output_format`` contains ``%z``), converts to
-        the mapper timezone first so the resulting key reflects the same instant
-        rather than re-interpreting the wall-clock as local time.
+        When *dt* is aware (e.g. a DST-aware :class:`~airflow.partition_mappers.window.DayWindow`
+        member, or a ``decode_downstream`` result whose ``output_format`` contains
+        ``%z``), converts to the mapper timezone first so the resulting key
+        reflects the same instant rather than re-interpreting the wall-clock as
+        local time. The conversion preserves the offset and ``fold`` so an
+        ``input_format`` with ``%z`` can distinguish the two occurrences of a
+        repeated fall-back hour. Naive *dt* values are localised via
+        :func:`~airflow._shared.timezones.timezone.make_aware`.
         """
         if dt.tzinfo is not None:
-            naive = dt.astimezone(self._timezone).replace(tzinfo=None)
-        else:
-            naive = dt
-        return make_aware(naive, self._timezone).strftime(self.input_format)
+            # Do not round-trip through naive + make_aware: make_aware forces
+            # fold=1 and would collapse the two fall-back occurrences into one.
+            return dt.astimezone(self._timezone).strftime(self.input_format)
+        return make_aware(dt, self._timezone).strftime(self.input_format)
 
     def serialize(self) -> dict[str, Any]:
         from airflow.serialization.encoders import encode_timezone
