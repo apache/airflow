@@ -144,7 +144,14 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
             except ReadTimeoutError:
                 self.log.info("Kubernetes watch timed out waiting for events. Restarting watch.")
                 time.sleep(1)
-            except Exception:
+            except Exception as e:
+                if isinstance(e, ApiException) and str(e.status) == "410":
+                    self.log.info(
+                        "Kubernetes resource version %s is too old. Restarting watch from the current state.",
+                        self.resource_version,
+                    )
+                    self.resource_version = "0"
+                    continue
                 self.log.exception("Unknown error in KubernetesJobWatcher. Failing")
                 self.resource_version = "0"
                 ResourceVersion().resource_version[self.namespace] = "0"
@@ -179,18 +186,12 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
         scheduler_job_id: str,
         kube_config: Any,
     ) -> str | None:
-        self.log.info("Event: and now my watch begins starting at resource_version: %s", resource_version)
-
         kwargs: dict[str, Any] = {
             "label_selector": f"airflow-worker={scheduler_job_id},{POD_EXECUTOR_DONE_KEY}!=True",
         }
-        if resource_version:
-            kwargs["resource_version"] = resource_version
         if kube_config.kube_client_request_args:
             for key, value in kube_config.kube_client_request_args.items():
                 kwargs[key] = value
-
-        last_resource_version: str | None = None
 
         # For info about k8s timeout settings see
         # https://github.com/kubernetes-client/python/blob/v29.0.0/examples/watch/timeout-settings.md
@@ -201,47 +202,71 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
             kwargs["timeout_seconds"] = 3600
 
         logical_date_key = get_logical_date_key()
+        if not resource_version or resource_version == "0":
+            # A watch from "0" opens with each pod at its own last version, which is no point to
+            # resume from, so list the pods and watch from the list's version instead.
+            list_kwargs = {**kwargs, "resource_version": "0"}
+            if self.namespace == ALL_NAMESPACES:
+                pods = kube_client.list_pod_for_all_namespaces(**list_kwargs)
+            else:
+                pods = kube_client.list_namespaced_pod(self.namespace, **list_kwargs)
+            for pod in pods.items:
+                raw_object = kube_client.api_client.sanitize_for_serialization(pod)
+                self._process_event(
+                    {"type": "ADDED", "object": pod, "raw_object": raw_object}, logical_date_key
+                )
+            resource_version = cast("client.V1ListMeta", pods.metadata).resource_version
+            self.resource_version = resource_version
+        kwargs["resource_version"] = resource_version
+
+        self.log.info("Event: and now my watch begins starting at resource_version: %s", resource_version)
         for event in self._pod_events(kube_client=kube_client, query_kwargs=kwargs):
             task = event["object"]
             self.log.debug("Event: %s had an event of type %s", task.metadata.name, event["type"])
             if event["type"] == "ERROR":
                 return self.process_error(event)
-            annotations = task.metadata.annotations
-            if callback_id := get_callback_id(annotations):
-                # Callback pods don't carry task coordinates.
-                workload_related_annotations = {CALLBACK_POD_ANNOTATION_KEY: callback_id}
-            elif connection_test_id := get_connection_test_id(annotations):
-                workload_related_annotations = {CONNECTION_TEST_POD_ANNOTATION_KEY: connection_test_id}
-            else:
-                workload_related_annotations = {
-                    "dag_id": annotations["dag_id"],
-                    "task_id": annotations["task_id"],
-                    logical_date_key: annotations.get(logical_date_key),
-                    "run_id": annotations.get("run_id"),
-                    "try_number": annotations["try_number"],
-                }
-                if TASK_INSTANCE_ID_ANNOTATION in annotations:
-                    workload_related_annotations[TASK_INSTANCE_ID_ANNOTATION] = annotations[
-                        TASK_INSTANCE_ID_ANNOTATION
-                    ]
-                elif self.supports_task_instance_uuid:
-                    if identity := task_instance_id_from_pod(task):
-                        workload_related_annotations[TASK_INSTANCE_ID_ANNOTATION] = str(identity)
-                map_index = annotations.get("map_index")
-                if map_index is not None:
-                    workload_related_annotations["map_index"] = map_index
+            self._process_event(event, logical_date_key)
+            resource_version = task.metadata.resource_version
+            # Stored now so a read timeout resumes from here.
+            self.resource_version = resource_version
 
-            self.process_status(
-                pod_name=task.metadata.name,
-                namespace=task.metadata.namespace,
-                status=task.status.phase,
-                annotations=workload_related_annotations,
-                resource_version=task.metadata.resource_version,
-                event=event,
-            )
-            last_resource_version = task.metadata.resource_version
+        return resource_version
 
-        return last_resource_version
+    def _process_event(self, event: dict[str, Any], logical_date_key: str) -> None:
+        task = event["object"]
+        annotations = task.metadata.annotations
+        if callback_id := get_callback_id(annotations):
+            # Callback pods don't carry task coordinates.
+            workload_related_annotations = {CALLBACK_POD_ANNOTATION_KEY: callback_id}
+        elif connection_test_id := get_connection_test_id(annotations):
+            workload_related_annotations = {CONNECTION_TEST_POD_ANNOTATION_KEY: connection_test_id}
+        else:
+            workload_related_annotations = {
+                "dag_id": annotations["dag_id"],
+                "task_id": annotations["task_id"],
+                logical_date_key: annotations.get(logical_date_key),
+                "run_id": annotations.get("run_id"),
+                "try_number": annotations["try_number"],
+            }
+            if TASK_INSTANCE_ID_ANNOTATION in annotations:
+                workload_related_annotations[TASK_INSTANCE_ID_ANNOTATION] = annotations[
+                    TASK_INSTANCE_ID_ANNOTATION
+                ]
+            elif self.supports_task_instance_uuid:
+                if identity := task_instance_id_from_pod(task):
+                    workload_related_annotations[TASK_INSTANCE_ID_ANNOTATION] = str(identity)
+            map_index = annotations.get("map_index")
+            if map_index is not None:
+                workload_related_annotations["map_index"] = map_index
+
+        self.process_status(
+            pod_name=task.metadata.name,
+            namespace=task.metadata.namespace,
+            status=task.status.phase,
+            annotations=workload_related_annotations,
+            resource_version=task.metadata.resource_version,
+            event=event,
+        )
 
     def process_error(self, event: Any) -> str:
         """Process error response."""
