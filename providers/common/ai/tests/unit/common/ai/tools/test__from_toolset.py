@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import logging
 import threading
 import time
 
@@ -28,6 +29,7 @@ import pytest
 from pydantic import ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry, ToolFailed
+from pydantic_ai.messages import ToolReturn
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.usage import RunUsage
@@ -182,6 +184,63 @@ class TestSQLToolsetAirflowTools:
 
         assert [r.is_error for r in results] == [False, False]
         assert peak == 1
+
+
+class TestToolReturnResult:
+    @pytest.mark.enable_redact
+    def test_only_the_return_value_is_handed_on_and_it_is_masked(self, registered_secret):
+        step = _scripted(
+            ToolReturn(
+                return_value=f"password={registered_secret}",
+                content="sent beside the result",
+                metadata={"private": "app-only-data"},
+            )
+        )
+
+        result = asyncio.run(step.call({}))
+
+        assert result == ToolResult(content="password=***")
+
+    @pytest.mark.parametrize(
+        ("content", "warned"),
+        [
+            pytest.param("sent beside the result", True, id="content"),
+            pytest.param(None, False, id="no-content"),
+        ],
+    )
+    def test_dropping_content_is_logged_without_the_content(self, content, warned, caplog):
+        step = _scripted(ToolReturn(return_value="ok", content=content))
+
+        asyncio.run(step.call({}))
+
+        message = (
+            "Tool step: ToolReturn.content is not sent to this framework's model; "
+            "put any text it needs in return_value"
+        )
+        assert [r.levelno for r in caplog.records if r.getMessage() == message] == (
+            [logging.WARNING] if warned else []
+        )
+        assert "sent beside the result" not in str(caplog.messages)
+
+    def test_dropped_content_is_logged_once_per_tool(self, caplog):
+        def first() -> ToolReturn:
+            """Return content beside the value."""
+            return ToolReturn(return_value="ok", content="extra")
+
+        def second() -> ToolReturn:
+            """Return content beside the value."""
+            return ToolReturn(return_value="ok", content="extra")
+
+        tools = _by_name(airflow_tools_from_toolset(FunctionToolset([first, second])))
+
+        for name in ("first", "first", "second", "second"):
+            asyncio.run(tools[name].call({}))
+
+        assert [m for m in caplog.messages if "ToolReturn.content" in m] == [
+            f"Tool {name}: ToolReturn.content is not sent to this framework's model; "
+            "put any text it needs in return_value"
+            for name in ("first", "second")
+        ]
 
 
 class TestRetryBudget:

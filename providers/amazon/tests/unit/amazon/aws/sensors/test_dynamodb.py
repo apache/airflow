@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import logging
 from unittest import mock
 
 import pytest
@@ -243,7 +244,7 @@ class TestDynamoDBMultipleValuesSensor:
         assert sensor.hook._verify is None
         assert sensor.hook._config is None
 
-    @mock.patch.object(DynamoDBValueSensor, "log")
+    @mock.patch.object(DynamoDBValueSensor, "log", spec=logging.Logger)
     @mock_aws
     def test_sensor_with_pk(self, mock_log):
         hook = DynamoDBHook(table_name=self.table_name, table_keys=[self.pk_name])

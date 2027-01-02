@@ -1023,8 +1023,10 @@ logging:
       example: ~
       default: "%%(asctime)s %%(levelname)s - %%(message)s"
     dag_processor_log_target:
-      description: Where to send dag parser logs. If "file",
-        logs are sent to log files defined by child_process_log_directory.
+      description: |
+        Where to send Dag parser logs. If "file", logs are sent to log files in
+        ``dag_processor_child_process_log_directory``. If "stdout", logs are sent to the Dag
+        processor's stdout, tagged with the Dag file and bundle name.
       version_added: 2.4.0
       type: string
       example: ~
@@ -1350,7 +1352,9 @@ metrics:
       default: "False"
     dag_tags_in_metrics:
       description: |
-        Set to ``True`` to include Dag tags as metric tags on all Dag-run and task-instance metrics.
+        Set to ``True`` to include Dag tags as metric tags on all Dag-run and task-instance metrics,
+        and on the per-Dag scheduler gauges ``dag.schedule_overdue_seconds`` and
+        ``scheduler.dagruns.running`` / ``scheduler.dagruns.queued`` (with ``dagrun_metrics_per_dag_id``).
         Tags that contain a colon (e.g. ``env:prod``) are split into a key/value pair. Plain tags
         (e.g. ``production``) are emitted as standalone DogStatsd tags, or as ``tag=true`` in InfluxDB
         line-protocol format. Disabled by default to avoid unexpected cardinality increases, since Dag
@@ -2754,15 +2758,6 @@ scheduler:
       type: integer
       example: ~
       default: "5"
-    task_instance_heartbeat_sec:
-      description: |
-        The frequency (in seconds) at which the LocalTaskJob should send heartbeat signals to the
-        scheduler to notify it's still alive. If this value is set to 0, the heartbeat interval will default
-        to the value of ``[scheduler] task_instance_heartbeat_timeout``.
-      version_added: 2.7.0
-      type: integer
-      example: ~
-      default: "0"
     num_runs:
       description: |
         The number of times to try to schedule each DAG file

@@ -111,7 +111,11 @@ AIP_TREE = ProposalTree(
     "AIP",
     "89066602",
     "airflow-improvement-proposal",
-    build_state_folders("462816682", "462816536", "462816537", "173087665", "173087786"),
+    (
+        *build_state_folders("462816682", "462816536", "462816537", "173087665", "173087786"),
+        # AIPs only: ADIPs are decided by majority votes, which cannot end without consensus.
+        StateFolder("475759213", "lack-of-consensus", "Lack of consensus"),
+    ),
     # Pages under the old titles of the AIPs that became ADIPs.
     other_children=frozenset({"462816661"}),
 )
@@ -447,6 +451,8 @@ def build_slack_payload(problems: list[str], run_url: str | None) -> dict:
             sections.append(line)
     return {
         "channel": SLACK_CHANNEL,
+        "unfurl_links": False,
+        "unfurl_media": False,
         "text": f":warning: AIP/ADIP wiki consistency check found {len(problems)} problem(s)",
         "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}} for text in sections],
     }

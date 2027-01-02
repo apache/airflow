@@ -32,6 +32,7 @@ import {
   DEFAULT_LANDING_PAGE_KEY,
   DEFAULT_TASK_INSTANCE_TAB_KEY,
   MARK_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
+  SHOW_ALL_DEPENDENCIES_KEY,
 } from "src/constants/localStorage";
 import type { DefaultTaskInstanceTab } from "src/constants/tab";
 import { useConfig } from "src/queries/useConfig";
@@ -48,6 +49,9 @@ export type LandingPageOption = "dags" | "dashboard";
 /** Fallback graph layout direction used when a graph has no per-graph choice. */
 export const useDefaultGraphDirection = () =>
   useLocalStorage<Direction>(DEFAULT_GRAPH_DIRECTION_KEY, "RIGHT");
+
+/** Whether Dag graphs without a choice of their own show the Dag's asset and Dag dependencies. */
+export const useDefaultShowAllDependencies = () => useLocalStorage<boolean>(SHOW_ALL_DEPENDENCIES_KEY, false);
 
 export const useDefaultTaskGroupsExpanded = () =>
   useLocalStorage<boolean>(DEFAULT_TASK_GROUPS_EXPANDED_KEY, false);

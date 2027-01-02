@@ -42,6 +42,16 @@ from airflow.providers.common.compat.sdk import AirflowException
 DEFAULT_LOG_SUFFIX = "output"
 ERROR_LOG_SUFFIX = "error"
 
+# Glue job run states, see
+# https://docs.aws.amazon.com/glue/latest/dg/aws-glue-api-jobs-runs.html#aws-glue-api-jobs-runs-JobRun
+# STOPPED is deliberately NOT a success state: Glue can't tell a console cancellation apart from
+# on_kill stopping its own run, so treating STOPPED as failure avoids silently reporting a
+# self-inflicted stop as success.
+# The ``job_complete`` waiter in waiters/glue.json has to list the same failure states.
+JOB_RUN_SUCCESS_STATES = ("SUCCEEDED",)
+JOB_RUN_FAILURE_STATES = ("STOPPED", "FAILED", "TIMEOUT", "ERROR", "EXPIRED")
+JOB_RUN_TERMINAL_STATES = (*JOB_RUN_SUCCESS_STATES, *JOB_RUN_FAILURE_STATES)
+
 
 def get_glue_log_group_names(job_run: dict[str, Any]) -> tuple[str, str]:
     """Extract the output and error CloudWatch log group names from a Glue job run response."""
@@ -433,8 +443,8 @@ class GlueJobHook(AwsBaseHook):
         next_log_tokens: GlueJobHook.LogContinuationTokens,
     ) -> dict | None:
         """Process Glue Job state while polling; used by both sync and async methods."""
-        failed_states = ["FAILED", "TIMEOUT"]
-        finished_states = ["SUCCEEDED", "STOPPED"]
+        # STOPPED is returned rather than raised, so it is up to the caller to treat it as a failure.
+        finished_states = (*JOB_RUN_SUCCESS_STATES, "STOPPED")
 
         if verbose:
             self.print_job_logs(
@@ -446,7 +456,7 @@ class GlueJobHook(AwsBaseHook):
         if state in finished_states:
             self.log.info("Exiting Job %s Run State: %s", run_id, state)
             return {"JobRunState": state, "JobRunId": run_id}
-        if state in failed_states:
+        if state in JOB_RUN_FAILURE_STATES:
             job_error_message = f"Exiting Job {run_id} Run State: {state}"
             self.log.info(job_error_message)
             raise AirflowException(job_error_message)

@@ -946,7 +946,7 @@ export type ConnectionTestQueuedResponse = {
  */
 export type ConnectionTestRequestBody = {
     connection_id: string;
-    conn_type: string;
+    conn_type?: string | null;
     description?: string | null;
     host?: string | null;
     login?: string | null;
@@ -4364,44 +4364,6 @@ export type CreateBackfillDryRunData = {
 
 export type CreateBackfillDryRunResponse = DryRunBackfillCollectionResponse;
 
-export type ListBackfillsUiData = {
-    active?: boolean | null;
-    completedAtGt?: string | null;
-    completedAtGte?: string | null;
-    completedAtLt?: string | null;
-    completedAtLte?: string | null;
-    createdAtGt?: string | null;
-    createdAtGte?: string | null;
-    createdAtLt?: string | null;
-    createdAtLte?: string | null;
-    dagId?: string | null;
-    durationGt?: number | null;
-    durationGte?: number | null;
-    durationLt?: number | null;
-    durationLte?: number | null;
-    fromDateGt?: string | null;
-    fromDateGte?: string | null;
-    fromDateLt?: string | null;
-    fromDateLte?: string | null;
-    limit?: number;
-    maxActiveRunsGt?: number | null;
-    maxActiveRunsGte?: number | null;
-    maxActiveRunsLt?: number | null;
-    maxActiveRunsLte?: number | null;
-    offset?: number;
-    /**
-     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
-     */
-    orderBy?: Array<(string)>;
-    reprocessBehavior?: ReprocessBehavior | null;
-    toDateGt?: string | null;
-    toDateGte?: string | null;
-    toDateLt?: string | null;
-    toDateLte?: string | null;
-};
-
-export type ListBackfillsUiResponse = BackfillCollectionResponse;
-
 export type GetBackfillProgressData = {
     backfillId: number;
 };
@@ -7113,25 +7075,6 @@ export type $OpenApiTs = {
             };
         };
     };
-    '/ui/backfills': {
-        get: {
-            req: ListBackfillsUiData;
-            res: {
-                /**
-                 * Successful Response
-                 */
-                200: BackfillCollectionResponse;
-                /**
-                 * Not Found
-                 */
-                404: HTTPExceptionResponse;
-                /**
-                 * Validation Error
-                 */
-                422: HTTPValidationError;
-            };
-        };
-    };
     '/ui/backfills/{backfill_id}/progress': {
         get: {
             req: GetBackfillProgressData;
@@ -7273,6 +7216,10 @@ export type $OpenApiTs = {
                  * Forbidden
                  */
                 403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
                 /**
                  * Conflict
                  */

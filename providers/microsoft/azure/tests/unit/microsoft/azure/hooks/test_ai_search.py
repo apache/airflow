@@ -23,6 +23,7 @@ from unittest import mock
 import pytest
 from azure.core.credentials import AzureKeyCredential
 from azure.core.exceptions import ResourceNotFoundError
+from azure.identity.aio import DefaultAzureCredential as AsyncDefaultAzureCredential
 
 from airflow.models import Connection
 from airflow.providers.microsoft.azure.exceptions import AzureAISearchIndexingError
@@ -131,7 +132,7 @@ def search_service():
     service.set_connection = set_connection
     with (
         mock.patch(f"{MODULE}.get_async_connection", autospec=True) as mock_get_connection,
-        mock.patch(f"{MODULE}.SearchClient", side_effect=client),
+        mock.patch(f"{MODULE}.SearchClient", side_effect=client, autospec=True),
     ):
         set_connection(password="api-key")
         yield service
@@ -236,7 +237,7 @@ class TestAzureAISearchHookAsync:
 
     @mock.patch(f"{MODULE}.get_async_default_azure_credential", autospec=True)
     async def test_default_azure_credential_without_secret(self, mock_default, search_service):
-        mock_default.return_value.close = mock.AsyncMock()
+        mock_default.return_value = mock.AsyncMock(spec=AsyncDefaultAzureCredential)
         search_service.set_connection(
             extra={
                 "index": "idx",

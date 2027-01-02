@@ -348,6 +348,8 @@ class DagFileProcessorManager(LoggingMixin):
     _next_busy_queue_scan: float = attrs.field(default=0, init=False)
     _draining: bool = attrs.field(default=False, init=False)
     """Set once a finite run has finished parsing; see :meth:`_is_draining`."""
+    _exit_requested: bool = attrs.field(default=False, init=False)
+    """Set by :meth:`_exit_gracefully`, whose ``SystemExit`` pydantic can wrap into an ordinary exception."""
     _orphaned_callback_attempts: set[UUID] = attrs.field(factory=set, init=False)
     """Callback attempts left running after their file was removed, whose results must not restore its stats."""
     _priority_files: set[DagFileInfo] = attrs.field(factory=set, init=False)
@@ -464,11 +466,17 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _exit_gracefully(self, signum, frame):
         """Unwind to ``DagProcessorJobRunner._execute``, which stops Dag file processors on exit."""
+        self._exit_requested = True
         self.log.info("Exiting gracefully upon receiving signal %s", signum)
         self.log.debug("Current Stacktrace is: %s", "\n".join(map(str, inspect.stack())))
         # The signal can interrupt an API request made with a parse credential. Acknowledgments sent
         # from here would carry that credential, be refused, and the callbacks would be delivered again.
         sys.exit(os.EX_OK)
+
+    def _exit_if_requested(self) -> None:
+        """Finish an exit whose ``SystemExit`` an exception handler swallowed, before more work is started."""
+        if self._exit_requested:
+            sys.exit(os.EX_OK)
 
     def _create_database_work_source(self) -> RequestedWorkSource:
         if self.api_client is not None:
@@ -535,6 +543,10 @@ class DagFileProcessorManager(LoggingMixin):
             # Startup may wait for the API to come back; the parsing loop must not sleep between retries.
             with nullcontext() if self.api_client is None else self.api_client.use_immediate_retries():
                 return self._run_parsing_loop()
+        except Exception:
+            if self._exit_requested:
+                sys.exit(os.EX_OK)
+            raise
         finally:
             self.after_run()
 
@@ -811,6 +823,7 @@ class DagFileProcessorManager(LoggingMixin):
         known_files: dict[str, set[DagFileInfo]] = {}
 
         while True:
+            self._exit_if_requested()
             loop_start_time = time.monotonic()
 
             self.heartbeat()
@@ -825,6 +838,7 @@ class DagFileProcessorManager(LoggingMixin):
 
             self._refill_file_queue(known_files)
 
+            self._exit_if_requested()
             self._start_new_processes()
 
             self._service_processor_sockets(timeout=poll_time)
@@ -833,6 +847,7 @@ class DagFileProcessorManager(LoggingMixin):
 
             self._publish_pending_results()
             self.work_source.flush()
+            self._exit_if_requested()
             self._add_callbacks_to_queue(self.fetch_callbacks())
             self._scan_stale_dags()
             self._cleanup_stale_bundle_versions()
@@ -2249,6 +2264,9 @@ class DagFileProcessorManager(LoggingMixin):
                 # Every later send would be refused too; the results stay pending until the manager stops.
                 raise
             except Exception as error:
+                if self._exit_requested:
+                    # Recording a failure would acknowledge the claim of a result that was never sent.
+                    raise
                 status_error = error if isinstance(error, httpx2.HTTPStatusError) else None
                 reason = get_error_reason(status_error) if status_error is not None else None
                 if reason == "source_changed":
@@ -2582,6 +2600,13 @@ class DagFileProcessorManager(LoggingMixin):
         return os.path.join(self._get_log_dir(), dag_file.bundle_name, f"{relative_path}.log")
 
     def _get_logger_for_dag_file(self, dag_file: DagFileInfo):
+        if conf.get("logging", "dag_processor_log_target") == "stdout":
+            # Use stdout through the supervisor logger so filtering applies to supervisor, with Dag and bundle
+            # context attached
+            logger = structlog.get_logger(logger_name="supervisor").bind(
+                dag_file=str(dag_file.rel_path), bundle_name=dag_file.bundle_name
+            )
+            return logger, None
         log_filename = self._render_log_filename(dag_file)
         log_file = init_log_file(log_filename)
         logger_filehandle = log_file.open("ab")
@@ -2621,7 +2646,6 @@ class DagFileProcessorManager(LoggingMixin):
             return None
         self.work_source.callbacks_started(process_id, callback_to_execute_for_file)
         logger, logger_filehandle = self._get_logger_for_dag_file(dag_file)
-        subprocess_logs_to_stdout = conf.get("logging", "dag_processor_log_target") == "stdout"
 
         is_claimed = self._get_claiming_importer(dag_file.absolute_path, dag_file.bundle_name) is not None
         importer_registry = self._bundle_importer_registries.get(dag_file.bundle_name)
@@ -2636,7 +2660,6 @@ class DagFileProcessorManager(LoggingMixin):
                 selector=self.selector,
                 logger=logger,
                 logger_filehandle=logger_filehandle,
-                subprocess_logs_to_stdout=subprocess_logs_to_stdout,
                 client=self.client,
                 bundle_config=bundle_config,
                 importer_registry=importer_registry,
@@ -2655,7 +2678,6 @@ class DagFileProcessorManager(LoggingMixin):
             selector=self.selector,
             logger=logger,
             logger_filehandle=logger_filehandle,
-            subprocess_logs_to_stdout=subprocess_logs_to_stdout,
             client=self.client,
             bundle_config=bundle_config,
             importer_registry=importer_registry,

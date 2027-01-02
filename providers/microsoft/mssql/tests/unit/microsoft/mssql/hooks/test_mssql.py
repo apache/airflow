@@ -22,6 +22,7 @@ from unittest import mock
 
 import pytest
 import sqlalchemy
+from sqlalchemy.engine.reflection import Inspector
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, conf
@@ -32,6 +33,8 @@ from tests_common.test_utils.file_loading import load_file_from_resources
 pytestmark = pytest.mark.db_test
 
 try:
+    import pymssql
+
     from airflow.providers.microsoft.mssql.hooks.mssql import MsSqlHook
 except ImportError:
     pytest.skip("MSSQL not available", allow_module_level=True)
@@ -142,11 +145,11 @@ class TestMsSqlHook:
             "core", "dbapihook_resolve_target_fields", fallback=False
         )
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_conn")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.get_connection")
+    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_conn", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_conn_should_return_connection(self, get_connection, mssql_get_conn, mssql_connections):
         get_connection.return_value = mssql_connections["default"]
-        mssql_get_conn.return_value = mock.Mock()
+        mssql_get_conn.return_value = mock.Mock(spec=pymssql.Connection)
 
         hook = MsSqlHook()
         conn = hook.get_conn()
@@ -154,12 +157,12 @@ class TestMsSqlHook:
         assert mssql_get_conn.return_value == conn
         mssql_get_conn.assert_called_once()
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_conn")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.get_connection")
+    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_conn", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_set_autocommit_should_invoke_autocommit(self, get_connection, mssql_get_conn, mssql_connections):
         get_connection.return_value = mssql_connections["default"]
-        mssql_get_conn.return_value = mock.Mock()
-        autocommit_value = mock.Mock()
+        mssql_get_conn.return_value = mock.Mock(spec=pymssql.Connection)
+        autocommit_value = True
 
         hook = MsSqlHook()
         conn = hook.get_conn()
@@ -168,13 +171,13 @@ class TestMsSqlHook:
         mssql_get_conn.assert_called_once()
         mssql_get_conn.return_value.autocommit.assert_called_once_with(autocommit_value)
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_conn")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.get_connection")
+    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_conn", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_autocommit_should_return_autocommit_state(
         self, get_connection, mssql_get_conn, mssql_connections
     ):
         get_connection.return_value = mssql_connections["default"]
-        mssql_get_conn.return_value = mock.Mock()
+        mssql_get_conn.return_value = mock.Mock(spec=pymssql.Connection)
         mssql_get_conn.return_value.autocommit_state = "autocommit_state"
 
         hook = MsSqlHook()
@@ -184,7 +187,7 @@ class TestMsSqlHook:
         assert hook.get_autocommit(conn) == "autocommit_state"
 
     @pytest.mark.parametrize(("conn_id", "exp_uri"), URI_TEST_CASES)
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_uri_driver_rewrite(self, get_connection, mssql_connections, conn_id, exp_uri):
         get_connection.return_value = mssql_connections[conn_id]
 
@@ -194,21 +197,21 @@ class TestMsSqlHook:
         get_connection.assert_called()
         assert res_uri == exp_uri
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_sqlalchemy_scheme_is_default(self, get_connection, mssql_connections):
         get_connection.return_value = mssql_connections["default"]
 
         hook = MsSqlHook()
         assert hook.sqlalchemy_scheme == hook.DEFAULT_SQLALCHEMY_SCHEME
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_conn")
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_conn", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_run_hook_lineage(self, get_connection, mssql_get_conn, mock_send_lineage, mssql_connections):
         get_connection.return_value = mssql_connections["default"]
-        cur = mock.MagicMock(rowcount=0)
+        cur = mock.MagicMock(spec=pymssql.Cursor, rowcount=0)
         cur.fetchall.return_value = []
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=pymssql.Connection)
         conn.cursor.return_value = cur
         mssql_get_conn.return_value = conn
 
@@ -223,15 +226,15 @@ class TestMsSqlHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is cur
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_conn")
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_conn", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_insert_rows_hook_lineage(
         self, get_connection, mssql_get_conn, mock_send_lineage, mssql_connections
     ):
         get_connection.return_value = mssql_connections["default"]
-        cur = mock.MagicMock(rowcount=0)
-        conn = mock.MagicMock()
+        cur = mock.MagicMock(spec=pymssql.Cursor, rowcount=0)
+        conn = mock.MagicMock(spec=pymssql.Connection)
         conn.cursor.return_value = cur
         mssql_get_conn.return_value = conn
 
@@ -246,9 +249,9 @@ class TestMsSqlHook:
         assert call_kw["sql"] == "INSERT INTO table  VALUES (%s)"
         assert call_kw["row_count"] == 2
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_df_hook_lineage(
         self, get_connection, mock_get_pandas_df, mock_send_lineage, mssql_connections
     ):
@@ -265,9 +268,9 @@ class TestMsSqlHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] == parameters
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_df_by_chunks_hook_lineage(
         self, get_connection, mock_get_pandas_df_by_chunks, mock_send_lineage, mssql_connections
     ):
@@ -288,7 +291,7 @@ class TestMsSqlHook:
         hook = MsSqlHook(sqlalchemy_scheme="mssql+mytestdriver")
         assert hook.sqlalchemy_scheme == "mssql+mytestdriver"
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_sqlalchemy_scheme_is_from_conn_extra(self, get_connection, mssql_connections):
         get_connection.return_value = mssql_connections["alt_1"]
 
@@ -297,14 +300,14 @@ class TestMsSqlHook:
         get_connection.assert_called()
         assert scheme == mssql_connections["alt_1"].extra_dejson["SQlalchemy_Scheme"]
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_sqlalchemy_engine(self, get_connection, mssql_connections):
         get_connection.return_value = mssql_connections["default"]
 
         hook = MsSqlHook()
         hook.get_sqlalchemy_engine()
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @mock.patch(
         "airflow.providers.microsoft.mssql.dialects.mssql.MsSqlDialect.get_target_fields",
         get_target_fields,
@@ -374,15 +377,13 @@ class TestMsSqlHook:
         hook = MsSqlHook()
         assert hook.dialect is hook.dialect
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
-    @mock.patch(
-        "airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.inspector", new_callable=mock.PropertyMock
-    )
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.inspector", spec=Inspector)
     def test_generate_insert_sql_looks_the_columns_up_once_per_hook(self, inspector, get_connection):
         get_connection.return_value = Connection(
             conn_type="mssql", host="ip", schema="share", login="u", password="p"
         )
-        inspector.return_value.get_columns.return_value = [{"name": "id"}, {"name": "value"}]
+        inspector.get_columns.return_value = [{"name": "id"}, {"name": "value"}]
         hook = MsSqlHook()
         hook._resolve_target_fields = True
 
@@ -390,19 +391,19 @@ class TestMsSqlHook:
         second = hook._generate_insert_sql("dbo.table", [2, "b"])
 
         assert first == second
-        inspector.return_value.get_columns.assert_called_once()
+        inspector.get_columns.assert_called_once()
 
     def test_reserved_words(self):
         hook = MsSqlHook()
         assert hook.reserved_words == sqlalchemy.dialects.mssql.base.RESERVED_WORDS
 
     @pytest.mark.db_test
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.MsSqlHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_extra(self, get_connection, mssql_connections):
         get_connection.return_value = mssql_connections["alt_2"]
 
         hook = MsSqlHook()
-        assert hook.get_connection().extra
+        assert hook.get_connection(hook.get_conn_id()).extra
 
 
 def _mssql_hook(extra: str = "{}", port: int | None = 1433) -> MsSqlHook:
@@ -509,7 +510,7 @@ class TestMsSqlHookDbapiDriver:
         hook = _mssql_hook('{"dbapi_driver": "mssql_python", "placeholder": "%s"}')
         assert hook.placeholder == "%s"
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.import_module")
+    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.import_module", autospec=True)
     def test_get_conn_mssql_python(self, mock_import_module):
         extra = (
             '{"dbapi_driver": "mssql_python", "sqlalchemy_scheme": "mssql+mssqlpython", '
@@ -527,7 +528,7 @@ class TestMsSqlHookDbapiDriver:
         )
         assert conn is mock_import_module.return_value.connect.return_value
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.import_module")
+    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.import_module", autospec=True)
     def test_get_conn_mssql_python_without_port(self, mock_import_module):
         hook = _mssql_hook('{"dbapi_driver": "mssql_python"}', port=None)
         hook.get_conn()
@@ -540,6 +541,7 @@ class TestMsSqlHookDbapiDriver:
 
     @mock.patch(
         "airflow.providers.microsoft.mssql.hooks.mssql.import_module",
+        autospec=True,
         side_effect=ImportError("no module"),
     )
     def test_get_conn_mssql_python_not_installed(self, mock_import_module):
@@ -547,7 +549,7 @@ class TestMsSqlHookDbapiDriver:
         with pytest.raises(AirflowOptionalProviderFeatureException, match="mssql-python"):
             hook.get_conn()
 
-    @mock.patch("pymssql.connect")
+    @mock.patch("pymssql.connect", autospec=True)
     def test_get_conn_pymssql_ignores_hook_only_extras(self, mock_connect):
         hook = _mssql_hook('{"dbapi_driver": "pymssql", "sqlalchemy_scheme": "mssql+pymssql", "timeout": 5}')
         hook.get_conn()
@@ -563,12 +565,12 @@ class TestMsSqlHookDbapiDriver:
     @pytest.mark.parametrize("autocommit", [True, False])
     def test_mssql_python_autocommit_uses_property(self, autocommit):
         hook = _mssql_hook('{"dbapi_driver": "mssql_python"}')
-        conn = mock.Mock()
+        conn = mock.Mock(spec=["autocommit"])
         hook.set_autocommit(conn, autocommit)
         assert conn.autocommit is autocommit
         assert hook.get_autocommit(conn) is autocommit
 
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.import_module")
+    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.import_module", autospec=True)
     def test_mssql_python_rows_become_tuples(self, mock_import_module):
         class Row:
             def __init__(self, *values):
@@ -584,7 +586,7 @@ class TestMsSqlHookDbapiDriver:
         assert hook._make_common_data_structure(None) is None
 
     @pytest.mark.parametrize("result", ["dbo", 5, 0, {"a": 1}, [{"a": 1}], [1, 2], (1, "a")])
-    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.import_module")
+    @mock.patch("airflow.providers.microsoft.mssql.hooks.mssql.import_module", autospec=True)
     def test_mssql_python_non_row_results_are_left_alone(self, mock_import_module, result):
         mock_import_module.return_value.Row = type("Row", (), {})
         hook = _mssql_hook('{"dbapi_driver": "mssql_python"}')

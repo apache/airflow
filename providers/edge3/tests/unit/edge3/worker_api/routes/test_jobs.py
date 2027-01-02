@@ -95,6 +95,109 @@ MOCK_COMMAND_STR = json.dumps(
 
 
 class TestJobsApiRoutes:
+    @pytest.mark.parametrize(
+        ("finished_state", "late_state"),
+        [
+            (TaskInstanceState.SUCCESS, TaskInstanceState.RUNNING),
+            (TaskInstanceState.SUCCESS, TaskInstanceState.FAILED),
+            (TaskInstanceState.FAILED, TaskInstanceState.RUNNING),
+            (TaskInstanceState.FAILED, TaskInstanceState.SUCCESS),
+            (TaskInstanceState.UP_FOR_RETRY, TaskInstanceState.RUNNING),
+            (TaskInstanceState.REMOVED, TaskInstanceState.RUNNING),
+        ],
+    )
+    def test_state_preserves_finished_outcome(self, session, finished_state, late_state, mocker):
+        job = EdgeJobModel(
+            dag_id=DAG_ID,
+            task_id=TASK_ID,
+            run_id=RUN_ID,
+            try_number=1,
+            map_index=-1,
+            state=finished_state,
+            queue=QUEUE,
+            concurrency_slots=1,
+            command="execute",
+        )
+        session.add(job)
+        session.commit()
+        metric = mocker.patch.object(Stats, "incr", autospec=True)
+        state(DAG_ID, TASK_ID, RUN_ID, 1, -1, late_state, session)
+        assert job.state == finished_state
+        metric.assert_not_called()
+
+    @pytest.mark.parametrize("terminal_state", [TaskInstanceState.SUCCESS, TaskInstanceState.FAILED])
+    def test_state_reports_completion_directly_from_claimed_state(self, session, terminal_state, mocker):
+        job = EdgeJobModel(
+            dag_id=DAG_ID,
+            task_id=TASK_ID,
+            run_id=RUN_ID,
+            try_number=1,
+            map_index=-1,
+            state=TaskInstanceState.RESTARTING,
+            queue=QUEUE,
+            concurrency_slots=1,
+            command="execute",
+        )
+        session.add(job)
+        session.commit()
+        metric = mocker.patch.object(Stats, "incr", autospec=True)
+        state(DAG_ID, TASK_ID, RUN_ID, 1, -1, terminal_state, session)
+        assert job.state == terminal_state
+        assert metric.call_count == 1
+        assert metric.call_args.args == ("edge_worker.ti.finish",)
+        assert metric.call_args.kwargs["tags"]["state"] == terminal_state
+        state(DAG_ID, TASK_ID, RUN_ID, 1, -1, terminal_state, session)
+        assert metric.call_count == 1
+
+    def test_repeated_hand_back_does_not_release_the_claim_of_another_worker(self, session):
+        job = EdgeJobModel(
+            dag_id=DAG_ID,
+            task_id=TASK_ID,
+            run_id=RUN_ID,
+            try_number=1,
+            map_index=-1,
+            state=TaskInstanceState.QUEUED,
+            queue=QUEUE,
+            concurrency_slots=1,
+            command=MOCK_COMMAND_STR,
+        )
+        workers = [
+            EdgeWorkerModel(worker_name=name, state=EdgeWorkerState.IDLE, queues=[QUEUE])
+            for name in ("first", "second")
+        ]
+        session.add_all([job, *workers])
+        session.commit()
+        body = WorkerQueuesBody(free_concurrency=1, queues=[QUEUE])
+
+        assert fetch("first", body, session)
+        state(DAG_ID, TASK_ID, RUN_ID, 1, -1, TaskInstanceState.QUEUED, session, worker_name="first")
+        assert job.state == TaskInstanceState.QUEUED
+        session.commit()
+
+        assert fetch("second", body, session)
+        state(DAG_ID, TASK_ID, RUN_ID, 1, -1, TaskInstanceState.QUEUED, session, worker_name="first")
+        assert (job.state, job.edge_worker) == (TaskInstanceState.RESTARTING, "second")
+
+    @pytest.mark.parametrize("worker_name", ["worker", None])
+    def test_hand_back_is_ignored_for_a_started_job_or_unknown_worker(self, session, worker_name):
+        job_state = TaskInstanceState.RUNNING if worker_name else TaskInstanceState.RESTARTING
+        job = EdgeJobModel(
+            dag_id=DAG_ID,
+            task_id=TASK_ID,
+            run_id=RUN_ID,
+            try_number=1,
+            map_index=-1,
+            state=job_state,
+            queue=QUEUE,
+            concurrency_slots=1,
+            command="execute",
+            edge_worker="worker",
+        )
+        session.add(job)
+        session.commit()
+        state(DAG_ID, TASK_ID, RUN_ID, 1, -1, TaskInstanceState.QUEUED, session, worker_name=worker_name)
+        assert job.state == job_state
+
     @pytest.fixture(autouse=True)
     def setup_test_cases(self, dag_maker, session: Session):
         session.execute(delete(EdgeJobModel))
@@ -287,7 +390,7 @@ class TestJobsApiRoutes:
         assert session.scalar(select(EdgeJobModel)).state == TaskInstanceState.RUNNING
         assert warning.call_count == int(known_coordinates)
 
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_state_finish_metric_omits_team_name_for_global_job(self, mock_stats_incr, session: Session):
         with create_session() as session:
             job = EdgeJobModel(
@@ -324,7 +427,7 @@ class TestJobsApiRoutes:
                 },
             )
 
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_returns_highest_priority_job_first(self, mock_stats_incr, session: Session):
         with create_session() as session:
             session.add(
@@ -362,7 +465,7 @@ class TestJobsApiRoutes:
             assert [job.task_id for job in fetched if job] == ["high", "medium_early", "medium_late", "low"]
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="ExecuteCallback requires Airflow 3.3+")
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_returns_callbacks_before_higher_priority_tasks(self, mock_stats_incr, session: Session):
         """Callbacks are fetched in queue order regardless of their own priority_weight."""
         queued_dttm = timezone.datetime(2026, 1, 1)
@@ -541,7 +644,7 @@ class TestJobsApiRoutes:
             ),
         ],
     )
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_needs_full_callback_identity_to_jump_the_queue(
         self, mock_stats_incr, dag_id, run_id, try_number, map_index, session: Session
     ):
@@ -589,7 +692,7 @@ class TestJobsApiRoutes:
 
             assert [job.task_id for job in fetched if job] == ["high", "low"]
 
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_filters_by_worker_team_name(self, mock_stats_incr, session: Session):
         with create_session() as session:
             session.add(
@@ -648,7 +751,7 @@ class TestJobsApiRoutes:
         assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
         assert exc_info.value.detail == "Worker not found"
 
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_fetch_without_team_name_returns_any_team(self, mock_stats_incr, session: Session):
         """When a worker has no team_name, no team filter is applied so any queued job can be returned."""
         with create_session() as session:

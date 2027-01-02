@@ -140,7 +140,9 @@ class TestLLMSQLDecoratedOperator:
         )
 
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
-    def test_execute_merges_op_kwargs_into_callable(self, mock_hook_cls, make_mock_run_result):
+    def test_execute_merges_op_kwargs_into_callable(
+        self, mock_hook_cls, make_mock_run_result, reporting_task_instance
+    ):
         """op_kwargs are resolved by the callable to build the prompt."""
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result("SELECT 1")
@@ -155,7 +157,7 @@ class TestLLMSQLDecoratedOperator:
             llm_conn_id="my_llm",
             op_kwargs={"table_name": "users"},
         )
-        op.execute(context={"task_instance": MagicMock()})
+        op.execute(context={"task_instance": reporting_task_instance})
 
         assert op.prompt == "Get all rows from users"
 

@@ -37,6 +37,7 @@ from airflow.providers.snowflake.hooks.sql_api import SnowflakeSqlApiHook
 from airflow.providers.snowflake.triggers.snowflake_trigger import SnowflakeSqlApiTrigger
 
 if TYPE_CHECKING:
+    import jinja2
     from pydantic import JsonValue
 
     from airflow.providers.common.compat.sdk import Context
@@ -713,6 +714,26 @@ class SnowflakeNotebookOperator(SnowflakeSqlApiOperator):
         self.notebook = notebook
         self.notebook_parameters = notebook_parameters
         super().__init__(sql=self._build_execute_notebook_query(), statement_count=1, **kwargs)
+
+    def _do_render_template_fields(
+        self,
+        parent: Any,
+        template_fields: Iterable[str],
+        context: Context,
+        jinja_env: jinja2.Environment,
+        seen_oids: set[int],
+    ) -> None:
+        """
+        Render the arguments, then build ``sql`` from them.
+
+        ``sql`` itself is not rendered, because it can contain values from upstream tasks.
+        """
+        if parent is not self:
+            super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
+            return
+        arguments = [field for field in template_fields if field != "sql"]
+        super()._do_render_template_fields(parent, arguments, context, jinja_env, seen_oids)
+        self.sql = self._build_execute_notebook_query()
 
     def execute(self, context: Context) -> None:
         """Rebuild SQL from rendered template fields, then execute."""
