@@ -133,6 +133,16 @@ dag_run_router = AirflowRouter(tags=["DagRun"], prefix="/dags/{dag_id}/dagRuns")
 dag_run_at_dag_router = AirflowRouter(tags=["DagRun"], prefix="/dags/{dag_id}")
 
 
+def _attach_dag_for_masking(dag_run: Any, dag_bag: DagBagDep, session: SessionDep) -> None:
+    dag_run.dag = get_dag_for_run(dag_bag, dag_run, session=session)
+    # On unversioned bundles (bundle_version is None), get_dag_for_run resolves to the latest
+    # DagVersion. Keep the run's created DagVersion so historical format="password" params stay masked.
+    if not dag_run.bundle_version and dag_run.created_dag_version_id:
+        created_dag = dag_bag.get_dag(version_id=dag_run.created_dag_version_id, session=session)
+        if created_dag is not None:
+            dag_run._created_dag = created_dag
+
+
 def _with_dags(dag_runs, dag_bag, session) -> list[Any]:
     """
     Attach each run's own Dag so DAGRunResponse can redact password-format conf.
@@ -143,7 +153,7 @@ def _with_dags(dag_runs, dag_bag, session) -> list[Any]:
     runs = list(dag_runs)
     for dag_run in runs:
         if dag_run.conf:
-            dag_run.dag = get_dag_for_run(dag_bag, dag_run, session=session)
+            _attach_dag_for_masking(dag_run, dag_bag, session)
     return runs
 
 
@@ -168,7 +178,7 @@ def get_dag_run(dag_id: str, dag_run_id: str, session: SessionDep, dag_bag: DagB
             f"The DagRun with dag_id: `{dag_id}` and run_id: `{dag_run_id}` was not found",
         )
     if dag_run.conf:
-        dag_run.dag = get_dag_for_run(dag_bag, dag_run, session=session)
+        _attach_dag_for_masking(dag_run, dag_bag, session)
     return dag_run
 
 

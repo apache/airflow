@@ -1539,6 +1539,65 @@ class TestGetDagRuns:
         # v2's run must be masked: its Dag version does declare format="password".
         assert by_run_id["run_v2_is_password"]["conf"]["one_time_code"] == "***"
 
+    def test_masks_removed_password_param_on_unversioned_bundle(self, test_client, dag_maker, session):
+        """Historical runs on unversioned bundles keep format="password" masking from their created version."""
+        with dag_maker(
+            "test_dag_password_unversioned_bundle",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        version_1 = session.scalar(
+            select(DagVersion)
+            .where(DagVersion.dag_id == "test_dag_password_unversioned_bundle")
+            .order_by(DagVersion.version_number.desc())
+        )
+        run_v1 = dag_maker.create_dagrun(
+            run_id="run_v1_was_password",
+            state=DagRunState.SUCCESS,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.UI,
+            logical_date=LOGICAL_DATE1,
+        )
+        run_v1.conf = {"one_time_code": "super-secret-v1"}
+        run_v1.created_dag_version_id = version_1.id
+        run_v1.bundle_version = None
+        session.merge(run_v1)
+        session.commit()
+
+        # Version 2 removes format="password" from one_time_code.
+        with dag_maker(
+            "test_dag_password_unversioned_bundle",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        version_2 = session.scalar(
+            select(DagVersion)
+            .where(DagVersion.dag_id == "test_dag_password_unversioned_bundle")
+            .order_by(DagVersion.version_number.desc())
+        )
+        assert version_2.id != version_1.id, "expected a new Dag version to have been created"
+
+        list_response = test_client.get(
+            "/dags/~/dagRuns", params={"dag_ids": ["test_dag_password_unversioned_bundle"]}
+        )
+        assert list_response.status_code == 200
+        by_run_id = {run["dag_run_id"]: run for run in list_response.json()["dag_runs"]}
+        assert by_run_id["run_v1_was_password"]["conf"]["one_time_code"] == "***"
+
+        get_response = test_client.get(
+            "/dags/test_dag_password_unversioned_bundle/dagRuns/run_v1_was_password"
+        )
+        assert get_response.status_code == 200
+        assert get_response.json()["conf"]["one_time_code"] == "***"
+
 
 class TestListDagRunsBatch:
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
