@@ -1743,6 +1743,93 @@ class TestFastApiSecurity:
         )
 
     @pytest.mark.parametrize(
+        ("entity", "expect_global_check"),
+        [
+            pytest.param({"pool": "pool1", "slots": 5, "team_name": None}, True, id="explicit-null"),
+            pytest.param({"pool": "pool1", "slots": 5}, False, id="omitted"),
+        ],
+    )
+    @patch.object(Pool, "get_name_to_team_name_mapping", autospec=True)
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_requires_access_pool_bulk_checks_global_destination(
+        self, mock_get_auth_manager, mock_get_name_to_team_name_mapping, entity, expect_global_check
+    ):
+        """Bulk UPDATE setting team_name to null must authorize global scope; omitting it must not."""
+        auth_manager = mock_get_auth_manager.return_value
+        auth_manager.batch_is_authorized_pool.return_value = True
+        mock_get_name_to_team_name_mapping.return_value = {"pool1": "team_a"}
+
+        request = BulkBody[PoolBody].model_validate({"actions": [{"action": "update", "entities": [entity]}]})
+        user = Mock(spec=BaseUser)
+        requires_access_pool_bulk()(request, user)
+
+        expected = [{"method": "PUT", "details": PoolDetails(name="pool1", team_name="team_a")}]
+        if expect_global_check:
+            expected.append({"method": "PUT", "details": PoolDetails(name="pool1", team_name=None)})
+        auth_manager.batch_is_authorized_pool.assert_called_once_with(requests=expected, user=user)
+
+    @pytest.mark.parametrize(
+        ("entity", "expect_global_check"),
+        [
+            pytest.param(
+                {"connection_id": "conn1", "conn_type": "http", "team_name": None}, True, id="explicit-null"
+            ),
+            pytest.param({"connection_id": "conn1", "conn_type": "http"}, False, id="omitted"),
+        ],
+    )
+    @patch.object(Connection, "get_conn_id_to_team_name_mapping", autospec=True)
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_requires_access_connection_bulk_checks_global_destination(
+        self, mock_get_auth_manager, mock_get_conn_id_to_team_name_mapping, entity, expect_global_check
+    ):
+        """Bulk UPDATE setting team_name to null must authorize global scope; omitting it must not."""
+        auth_manager = mock_get_auth_manager.return_value
+        auth_manager.batch_is_authorized_connection.return_value = True
+        mock_get_conn_id_to_team_name_mapping.return_value = {"conn1": "team_a"}
+
+        request = BulkBody[ConnectionBody].model_validate(
+            {"actions": [{"action": "update", "entities": [entity]}]}
+        )
+        user = Mock(spec=BaseUser)
+        requires_access_connection_bulk()(request, user)
+
+        expected = [{"method": "PUT", "details": ConnectionDetails(conn_id="conn1", team_name="team_a")}]
+        if expect_global_check:
+            expected.append({"method": "PUT", "details": ConnectionDetails(conn_id="conn1", team_name=None)})
+        auth_manager.batch_is_authorized_connection.assert_called_once_with(requests=expected, user=user)
+
+    @pytest.mark.parametrize(
+        ("entity", "expect_global_check"),
+        [
+            pytest.param({"key": "var1", "value": "val", "team_name": None}, True, id="explicit-null"),
+            pytest.param({"key": "var1", "value": "val"}, False, id="omitted"),
+        ],
+    )
+    @patch.object(Variable, "get_key_to_team_name_mapping", autospec=True)
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_requires_access_variable_bulk_checks_global_destination(
+        self, mock_get_auth_manager, mock_get_key_to_team_name_mapping, entity, expect_global_check
+    ):
+        """Bulk UPDATE setting team_name to null must authorize global scope; omitting it must not."""
+        auth_manager = mock_get_auth_manager.return_value
+        auth_manager.batch_is_authorized_variable.return_value = True
+        mock_get_key_to_team_name_mapping.return_value = {"var1": "team_a"}
+
+        request = BulkBody[VariableBody].model_validate(
+            {"actions": [{"action": "update", "entities": [entity]}]}
+        )
+        user = Mock(spec=BaseUser)
+        requires_access_variable_bulk()(request, user)
+
+        expected = [{"method": "PUT", "details": VariableDetails(key="var1", team_name="team_a")}]
+        if expect_global_check:
+            expected.append({"method": "PUT", "details": VariableDetails(key="var1", team_name=None)})
+        auth_manager.batch_is_authorized_variable.assert_called_once_with(requests=expected, user=user)
+
+    @pytest.mark.parametrize(
         ("path_params", "name_and_uri", "expected_details"),
         [
             pytest.param(
