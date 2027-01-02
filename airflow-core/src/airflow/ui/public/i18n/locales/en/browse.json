@@ -75,6 +75,7 @@
       "firstFailedAt": "Failing Since",
       "lastFailedAt": "Last Failed At",
       "missingTaskInstance": "The task instance is no longer available",
+      "nextAttemptAt": "Next Attempt At",
       "noReadableScheduledDags": "None you can read",
       "scheduledDags": "Scheduled Dags"
     },
