@@ -20,6 +20,7 @@ from unittest import mock
 
 import jwt
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from airflow.api_fastapi.auth.tokens import JWTValidator
 from airflow.api_fastapi.execution_api.app import lifespan
@@ -317,3 +318,21 @@ def test_state_validates_token_scope_and_sub(
 
     resp = client.patch(f"/execution/callbacks/{running_callback.id}/state", json={"state": "success"})
     assert resp.status_code == expected_status, resp.json()
+
+
+def test_callbacks_routes_run_no_sync_sql_on_event_loop(client, queued_callback, event_loop_queries, mocker):
+    """Both /run and /state must execute via AsyncSession with zero sync SQL on the event loop."""
+    mock_get = mocker.patch.object(AsyncSession, "get", autospec=True, wraps=AsyncSession.get)
+
+    run_resp = client.patch(f"/execution/callbacks/{queued_callback.id}/run")
+    assert run_resp.status_code == 204
+    assert [query.site for query in event_loop_queries] == []
+    assert mock_get.await_count == 1
+
+    state_resp = client.patch(
+        f"/execution/callbacks/{queued_callback.id}/state",
+        json={"state": "success"},
+    )
+    assert state_resp.status_code == 204
+    assert [query.site for query in event_loop_queries] == []
+    assert mock_get.await_count == 2
