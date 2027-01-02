@@ -26,6 +26,7 @@ import socket
 import string
 import textwrap
 import threading
+from contextlib import nullcontext
 from io import StringIO
 from unittest import mock
 
@@ -35,7 +36,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 
 from airflow.models import Connection
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, AirflowTaskTimeout
 from airflow.providers.ssh.hooks.ssh import SSHHook
 
 pytestmark = pytest.mark.db_test
@@ -865,6 +866,59 @@ class TestSSHHook:
             hook.get_conn()
 
         assert ssh_client.return_value.connect.call_count == 4
+
+    @pytest.mark.parametrize(
+        ("connect_results", "expected_calls", "expectation"),
+        [
+            pytest.param(
+                [paramiko.SSHException("Refused")] * 3,
+                ["connect", "close"] * 3,
+                pytest.raises(paramiko.SSHException, match="Refused"),
+                id="all-attempts-fail",
+            ),
+            pytest.param(
+                [paramiko.SSHException("Refused"), None],
+                ["connect", "close", "connect"],
+                nullcontext(),
+                id="second-attempt-connects",
+            ),
+            pytest.param(
+                [AirflowTaskTimeout("Timeout")],
+                ["connect", "close"],
+                pytest.raises(AirflowTaskTimeout),
+                id="task-timeout-is-not-retried",
+            ),
+        ],
+    )
+    @mock.patch("time.sleep", autospec=True)
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
+    def test_get_conn_closes_each_failed_attempt(
+        self, ssh_client, _mock_sleep, connect_results, expected_calls, expectation
+    ):
+        client = ssh_client.return_value
+        client.connect.side_effect = connect_results
+        hook = SSHHook(ssh_conn_id="ssh_default", conn_retry_attempts=3)
+
+        with expectation:
+            hook.get_conn()
+
+        assert [name for name, _, _ in client.method_calls if name in ("connect", "close")] == expected_calls
+
+    @mock.patch("time.sleep", autospec=True)
+    @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
+    @mock.patch("paramiko.ProxyCommand", autospec=True)
+    def test_get_conn_starts_new_proxy_command_after_failed_attempt(
+        self, mock_proxy_command, ssh_client, _mock_sleep
+    ):
+        proxies = [mock.sentinel.first_proxy, mock.sentinel.second_proxy]
+        mock_proxy_command.side_effect = proxies
+        connect = ssh_client.return_value.connect
+        connect.side_effect = [paramiko.SSHException("Refused"), None]
+        hook = SSHHook(remote_host="remote_host", username="username", host_proxy_cmd="ncat proxy %h %p")
+
+        hook.get_conn()
+
+        assert [call.kwargs["sock"] for call in connect.call_args_list] == proxies
 
     @mock.patch("airflow.providers.ssh.hooks.ssh.paramiko.SSHClient", autospec=True)
     def test_ssh_connection_with_host_key_where_allow_host_key_change_is_true(self, ssh_client):
