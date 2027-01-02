@@ -42,6 +42,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.associationproxy import association_proxy
 from sqlalchemy.orm import Mapped, Session, joinedload, mapped_column, relationship, selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.sql.functions import coalesce
 
 from airflow._shared.timezones import timezone
@@ -528,17 +529,18 @@ class Trigger(Base):
         if callback is not None:
             callback.handle_event(event, session)
 
+        # A concurrent cleanup may already have removed the trigger. A bulk update tolerates
+        # zero matching rows, unlike flushing a dirty Trigger instance.
         event_time = timezone.utcnow()
+        session.execute(
+            update(cls)
+            .where(cls.id == trigger_id)
+            .values(last_event_at=event_time)
+            .execution_options(synchronize_session=False)
+        )
         trigger = session.identity_map.get(session.identity_key(cls, trigger_id))
         if trigger is not None and not inspect(trigger).expired:
-            trigger.last_event_at = event_time
-        else:
-            session.execute(
-                update(cls)
-                .where(cls.id == trigger_id)
-                .values(last_event_at=event_time)
-                .execution_options(synchronize_session=False)
-            )
+            set_committed_value(trigger, "last_event_at", event_time)
         if asset_watchers and not active_watchers and not resumed_task and callback is None:
             # A trigger that consumes what it reads, as SQS does, has nothing left to redeliver on resume.
             log.warning(
