@@ -60,6 +60,7 @@ requires-python = ">=3.11"
 dependencies = [
     "apache-airflow>=2.11.0",
     "apache-airflow-providers-common-compat>=1.24.0",
+    "apache-airflow-providers-common-io>=1.11.3",  # use next version
     "apache-airflow-providers-common-sql>=1.32.0",
     "apache-airflow-providers-http",
     # The boto3/botocore floors are raised automatically by `breeze ci upgrade` to limit `pip` backtracking
@@ -185,6 +186,7 @@ dev = [
     "apache-airflow-providers-cncf-kubernetes",
     "apache-airflow-providers-common-ai",
     "apache-airflow-providers-common-compat",
+    "apache-airflow-providers-common-io",
     "apache-airflow-providers-common-messaging",
     "apache-airflow-providers-common-sql",
     "apache-airflow-providers-duckdb",

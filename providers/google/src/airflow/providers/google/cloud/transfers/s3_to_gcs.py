@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.common.compat.sdk import AirflowException, conf
+from airflow.providers.common.io.folder_markers import strip_overlapping_folder_markers
 from airflow.providers.google.cloud.hooks.cloud_storage_transfer_service import (
     ACCESS_KEY_ID,
     AWS_ACCESS_KEY,
@@ -208,34 +209,11 @@ class S3ToGCSOperator(S3ListOperator):
         gcs_bucket, _ = _parse_gcs_url(self.dest_gcs)
         return [f"gs://{gcs_bucket}/{self.s3_to_gcs_object(s3_object=k)}" for k in s3_keys]
 
-    @staticmethod
-    def _strip_overlapping_folder_markers(keys: list[str]) -> tuple[list[str], list[str]]:
-        """
-        Drop trailing-slash keys that are strict prefixes of other listed keys.
-
-        Treated as S3 directory markers. A lone trailing-slash key with no overlap
-        (e.g. ``lonely/``) is preserved, and a non-slash key that happens to be a
-        strict prefix of another (e.g. ``abc`` of ``abcdef``) is also preserved.
-        Returns ``(kept, dropped)``.
-        """
-        if not keys:
-            return [], []
-        ordered = sorted(set(keys))
-        kept: list[str] = []
-        dropped: list[str] = []
-        for current, nxt in zip(ordered, ordered[1:]):
-            if current.endswith("/") and nxt.startswith(current):
-                dropped.append(current)
-            else:
-                kept.append(current)
-        kept.append(ordered[-1])
-        return kept, dropped
-
     def _get_files(self, context: Context, gcs_hook: GCSHook) -> list[str]:
         # use the super method to list all the files in an S3 bucket/key
         s3_objects = super().execute(context)
 
-        s3_objects, dropped_overlap_keys = self._strip_overlapping_folder_markers(s3_objects)
+        s3_objects, dropped_overlap_keys = strip_overlapping_folder_markers(s3_objects)
         if dropped_overlap_keys:
             self.log.info(
                 "Skipping %s S3 folder-marker key(s) overlapping listed objects "

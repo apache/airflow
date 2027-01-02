@@ -18,28 +18,12 @@ from __future__ import annotations
 
 import pytest
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.amazon.aws.utils.transfer import strip_overlapping_folder_markers
 
 
-@pytest.mark.parametrize(
-    ("keys", "expected_kept", "expected_dropped"),
-    [
-        ([], [], []),
-        (["a"], ["a"], []),
-        (["a", "b"], ["a", "b"], []),
-        (["a", "ax"], ["a", "ax"], []),
-        (["abc", "abcdef"], ["abc", "abcdef"], []),
-        (["foo/", "foo/bar.txt"], ["foo/bar.txt"], ["foo/"]),
-        (
-            ["data/", "data/sub/", "data/sub/file.txt"],
-            ["data/sub/file.txt"],
-            ["data/", "data/sub/"],
-        ),
-        (["lonely/"], ["lonely/"], []),
-        (["lonely/", "report.csv"], ["lonely/", "report.csv"], []),
-    ],
-)
-def test_strip_overlapping_folder_markers(keys, expected_kept, expected_dropped):
-    kept, dropped = strip_overlapping_folder_markers(keys)
-    assert kept == expected_kept
-    assert dropped == expected_dropped
+def test_strip_overlapping_folder_markers_is_deprecated():
+    with pytest.warns(AirflowProviderDeprecationWarning, match="common.io.folder_markers"):
+        kept, dropped = strip_overlapping_folder_markers(["foo/", "foo/bar.txt"])
+
+    assert (kept, dropped) == (["foo/bar.txt"], ["foo/"])

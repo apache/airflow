@@ -550,35 +550,6 @@ class TestS3ToGoogleCloudStorageOperatorDeferrable:
         mock_create_transfer_job.assert_called()
         assert job_names == expected_job_names
 
-    @pytest.mark.parametrize(
-        ("keys", "expected_kept", "expected_dropped"),
-        [
-            # Empty / single / no-overlap listings keep everything as is.
-            ([], [], []),
-            (["a"], ["a"], []),
-            (["a", "b"], ["a", "b"], []),
-            # Non-slash prefix overlaps must NOT be treated as folder markers.
-            (["a", "ax"], ["a", "ax"], []),
-            (["a", "ax", "ay"], ["a", "ax", "ay"], []),
-            (["abc", "abcdef"], ["abc", "abcdef"], []),
-            # Slash-suffixed keys overlapping a sibling are folder markers and dropped.
-            (["foo/", "foo/bar.txt"], ["foo/bar.txt"], ["foo/"]),
-            (
-                ["data/", "data/sub/", "data/sub/file.txt"],
-                ["data/sub/file.txt"],
-                ["data/", "data/sub/"],
-            ),
-            # A lone trailing-slash key with no overlap is a real object and stays.
-            (["lonely/"], ["lonely/"], []),
-            (["lonely/", "report.csv"], ["lonely/", "report.csv"], []),
-        ],
-    )
-    def test_strip_overlapping_folder_markers(self, keys, expected_kept, expected_dropped):
-        """Folder-marker detection: requires both strict-prefix overlap AND trailing slash."""
-        kept, dropped = S3ToGCSOperator._strip_overlapping_folder_markers(keys)
-        assert kept == expected_kept
-        assert dropped == expected_dropped
-
     @mock.patch("airflow.providers.google.cloud.transfers.s3_to_gcs.S3Hook")
     @mock.patch("airflow.providers.google.cloud.transfers.s3_to_gcs.GCSHook")
     def test_execute_skips_overlapping_folder_markers_in_deferrable_xcom(self, mock_gcs_hook, mock_s3_hook):

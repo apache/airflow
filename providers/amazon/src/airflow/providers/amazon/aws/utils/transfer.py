@@ -18,25 +18,20 @@
 
 from __future__ import annotations
 
+from airflow.providers.amazon.aws.utils.deprecation import NEXT_MAJOR_VERSION, warn_deprecated
+from airflow.providers.common.io import folder_markers
+
 
 def strip_overlapping_folder_markers(keys: list[str]) -> tuple[list[str], list[str]]:
     """
     Drop trailing-slash keys that are strict prefixes of other listed keys.
 
-    Treated as directory markers. A lone trailing-slash key with no overlap
-    (e.g. ``lonely/``) is preserved, and a non-slash key that happens to be a
-    strict prefix of another (e.g. ``abc`` of ``abcdef``) is also preserved.
-    Returns ``(kept, dropped)``.
+    Deprecated, use
+    :func:`airflow.providers.common.io.folder_markers.strip_overlapping_folder_markers` instead.
     """
-    if not keys:
-        return [], []
-    ordered = sorted(set(keys))
-    kept: list[str] = []
-    dropped: list[str] = []
-    for current, nxt in zip(ordered, ordered[1:]):
-        if current.endswith("/") and nxt.startswith(current):
-            dropped.append(current)
-        else:
-            kept.append(current)
-    kept.append(ordered[-1])
-    return kept, dropped
+    warn_deprecated(
+        "`airflow.providers.amazon.aws.utils.transfer.strip_overlapping_folder_markers` is deprecated. "
+        "Use `airflow.providers.common.io.folder_markers.strip_overlapping_folder_markers` instead.",
+        removal_version=NEXT_MAJOR_VERSION,
+    )
+    return folder_markers.strip_overlapping_folder_markers(keys)

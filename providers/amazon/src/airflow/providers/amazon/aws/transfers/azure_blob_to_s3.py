@@ -23,8 +23,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
-from airflow.providers.amazon.aws.utils.transfer import strip_overlapping_folder_markers
 from airflow.providers.common.compat.sdk import BaseOperator
+from airflow.providers.common.io.folder_markers import strip_overlapping_folder_markers
 
 try:
     from airflow.providers.microsoft.azure.hooks.wasb import WasbHook

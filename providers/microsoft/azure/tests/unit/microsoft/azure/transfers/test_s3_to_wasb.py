@@ -232,29 +232,6 @@ class TestS3ToAzureBlobStorageOperator:
         with pytest.raises(TooManyFilesToMoveException):
             operator.get_files_to_move()
 
-    @pytest.mark.parametrize(
-        ("keys", "expected_kept", "expected_dropped"),
-        [
-            ([], [], []),
-            (["a"], ["a"], []),
-            (["a", "b"], ["a", "b"], []),
-            (["a", "ax"], ["a", "ax"], []),
-            (["abc", "abcdef"], ["abc", "abcdef"], []),
-            (["foo/", "foo/bar.txt"], ["foo/bar.txt"], ["foo/"]),
-            (
-                ["data/", "data/sub/", "data/sub/file.txt"],
-                ["data/sub/file.txt"],
-                ["data/", "data/sub/"],
-            ),
-            (["lonely/"], ["lonely/"], []),
-            (["lonely/", "report.csv"], ["lonely/", "report.csv"], []),
-        ],
-    )
-    def test_strip_overlapping_folder_markers(self, keys, expected_kept, expected_dropped):
-        kept, dropped = S3ToAzureBlobStorageOperator._strip_overlapping_folder_markers(keys)
-        assert kept == expected_kept
-        assert dropped == expected_dropped
-
     @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook", autospec=True)
     @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
     @pytest.mark.parametrize(

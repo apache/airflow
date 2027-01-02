@@ -60,6 +60,7 @@ requires-python = ">=3.11"
 dependencies = [
     "apache-airflow>=2.11.0",
     "apache-airflow-providers-common-compat>=1.24.0",
+    "apache-airflow-providers-common-io>=1.11.3",  # use next version
     "adlfs>=2026.5.0",
     "aiohttp>=3.14.0",
     "azure-batch>=15.1.0",
@@ -140,6 +141,7 @@ dev = [
     "apache-airflow-devel-common",
     "apache-airflow-providers-amazon",
     "apache-airflow-providers-common-compat",
+    "apache-airflow-providers-common-io",
     "apache-airflow-providers-common-messaging",
     "apache-airflow-providers-duckdb",
     "apache-airflow-providers-google",
