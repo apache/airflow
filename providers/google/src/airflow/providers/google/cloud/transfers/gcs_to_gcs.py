@@ -318,26 +318,18 @@ class GCSToGCSOperator(BaseOperator):
         # list all files in the Destination GCS bucket
         # and only keep those files which are present in
         # Source GCS bucket and not in Destination GCS bucket
-        delimiter = kwargs.get("delimiter")
-        match_glob = kwargs.get("match_glob")
-        objects = kwargs.get("objects")
-        if self.destination_object is None:
-            existing_objects = hook.list(
-                self.destination_bucket, prefix=prefix, delimiter=delimiter, match_glob=match_glob
-            )
-        else:
-            self.log.info("Replaced destination_object with source_object prefix.")
-            destination_objects = hook.list(
+        objects = kwargs["objects"]
+        destination_objects = kwargs["destination_objects"]
+        # The source filters (delimiter, match_glob) are not applied here: they can hide existing objects.
+        existing_objects = set(
+            hook.list(
                 self.destination_bucket,
-                prefix=self.destination_object,
-                delimiter=delimiter,
-                match_glob=match_glob,
+                prefix=prefix if self.destination_object is None else self.destination_object,
             )
-            existing_objects = [
-                dest_object.replace(self.destination_object, prefix, 1) for dest_object in destination_objects
-            ]
+        )
 
-        objects = list(set(objects) - set(existing_objects))
+        # With an empty destination name, the hook copies to the source name.
+        objects = [obj for obj in objects if (destination_objects[obj] or obj) not in existing_objects]
         if objects:
             self.log.info("%s files are going to be synced: %s.", len(objects), objects)
         else:
@@ -426,19 +418,21 @@ class GCSToGCSOperator(BaseOperator):
         )
 
         objects = [obj for obj in objects if self._check_exact_match(obj, prefix)]
+        # The names depend on the whole list, so work them out before any object is left out.
+        destination_objects = self._get_destination_objects(objects, prefix)
+        is_single_file = len(objects) == 1 and objects[0][-1] != "/"
 
         if not self.replace:
-            # If we are not replacing, ignore files already existing in source buckets
+            # If we are not replacing, ignore files already existing in the destination bucket
             objects = self._ignore_existing_files(
-                hook, prefix, objects=objects, delimiter=self.delimiter, match_glob=self.match_glob
+                hook, prefix, objects=objects, destination_objects=destination_objects
             )
 
         result_uris: list[str] = []
-        # If objects is empty, and we have prefix, let's check if prefix is a blob
+        # If no source object was listed, and we have prefix, let's check if prefix is a blob
         # and copy directly
-        if len(objects) == 0 and prefix:
+        if not destination_objects and prefix:
             if hook.exists(self.source_bucket, prefix):
-                # `objects` may have been emptied by _ignore_existing_files; respect replace=False here too.
                 destination_object = self.destination_object or prefix
                 if not self.replace and hook.exists(self.destination_bucket, destination_object):
                     self.log.info(
@@ -456,23 +450,29 @@ class GCSToGCSOperator(BaseOperator):
                 msg = f"{prefix} does not exist in bucket {self.source_bucket}"
                 self.log.warning(msg)
                 raise AirflowException(msg)
-        if len(objects) == 1 and objects[0][-1] != "/":
+        if objects and is_single_file:
             result_uris.extend(self._copy_file(hook=hook, source_object=objects[0]))
-        elif len(objects):
-            result_uris.extend(self._copy_multiple_objects(hook=hook, source_objects=objects, prefix=prefix))
+        elif objects:
+            result_uris.extend(
+                self._copy_multiple_objects(
+                    hook=hook, source_objects=objects, prefix=prefix, destination_objects=destination_objects
+                )
+            )
         return result_uris
 
-    def _copy_file(self, hook, source_object) -> list[str]:
-        destination_object = self.destination_object or source_object
-        if self.destination_object and self.destination_object[-1] == "/":
-            file_name = source_object.split("/")[-1]
-            destination_object += file_name
-        uri = self._copy_single_object(
-            hook=hook, source_object=source_object, destination_object=destination_object
-        )
-        return [uri] if uri else []
+    def _get_destination_objects(self, source_objects: list[str], prefix: str) -> dict[str, str]:
+        """Map each source object to its destination name."""
+        if len(source_objects) == 1 and source_objects[0][-1] != "/":
+            source_object = source_objects[0]
+            destination_object = self.destination_object or source_object
+            if self.destination_object and self.destination_object[-1] == "/":
+                file_name = source_object.split("/")[-1]
+                destination_object += file_name
+            return {source_object: destination_object}
 
-    def _copy_multiple_objects(self, hook, source_objects, prefix) -> list[str]:
+        if self.destination_object is None:
+            return {source_obj: source_obj for source_obj in source_objects}
+
         # Check whether the prefix is a root directory for all the rest of objects.
         _pref = prefix.rstrip("/")
         is_directory = prefix.endswith("/") or all(
@@ -484,18 +484,25 @@ class GCSToGCSOperator(BaseOperator):
         else:
             base_path = prefix[0 : prefix.rfind("/") + 1] if "/" in prefix else ""
 
+        return {
+            source_obj: self.destination_object.rstrip("/") + "/" + source_obj.replace(base_path, "", 1)
+            for source_obj in source_objects
+        }
+
+    def _copy_file(self, hook, source_object) -> list[str]:
+        destination_object = self._get_destination_objects([source_object], source_object)[source_object]
+        uri = self._copy_single_object(
+            hook=hook, source_object=source_object, destination_object=destination_object
+        )
+        return [uri] if uri else []
+
+    def _copy_multiple_objects(self, hook, source_objects, prefix, destination_objects) -> list[str]:
         result_uris: list[str] = []
         for source_obj in source_objects:
             if not self._check_exact_match(source_obj, prefix):
                 continue
-            if self.destination_object is None:
-                destination_object = source_obj
-            else:
-                file_name_postfix = source_obj.replace(base_path, "", 1)
-                destination_object = self.destination_object.rstrip("/") + "/" + file_name_postfix
-
             uri = self._copy_single_object(
-                hook=hook, source_object=source_obj, destination_object=destination_object
+                hook=hook, source_object=source_obj, destination_object=destination_objects[source_obj]
             )
             if uri:
                 result_uris.append(uri)
@@ -523,24 +530,24 @@ class GCSToGCSOperator(BaseOperator):
         #       remove previous line and uncomment the following:
         # match_glob = f"**/*{delimiter}" if delimiter else None
         # objects = hook.list(self.source_bucket, prefix=prefix_, match_glob=match_glob)
+        destination_objects = {
+            obj: obj if self.destination_object is None else obj.replace(prefix_, self.destination_object, 1)
+            for obj in objects
+        }
         if not self.replace:
             # If we are not replacing, list all files in the Destination GCS bucket
             # and only keep those files which are present in
             # Source GCS bucket and not in Destination GCS bucket
-            objects = self._ignore_existing_files(hook, prefix_, delimiter=delimiter, objects=objects)
-            # TODO: After deprecating delimiter and wildcards in source objects,
-            #       remove previous line and uncomment the following:
-            # objects = self._ignore_existing_files(hook, prefix_, match_glob=match_glob, objects=objects)
+            objects = self._ignore_existing_files(
+                hook, prefix_, objects=objects, destination_objects=destination_objects
+            )
 
         result_uris: list[str] = []
         for source_object in objects:
-            if self.destination_object is None:
-                destination_object = source_object
-            else:
-                destination_object = source_object.replace(prefix_, self.destination_object, 1)
-
             uri = self._copy_single_object(
-                hook=hook, source_object=source_object, destination_object=destination_object
+                hook=hook,
+                source_object=source_object,
+                destination_object=destination_objects[source_object],
             )
             if uri:
                 result_uris.append(uri)
