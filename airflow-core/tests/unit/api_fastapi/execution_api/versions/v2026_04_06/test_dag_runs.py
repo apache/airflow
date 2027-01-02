@@ -32,7 +32,16 @@ def ver_client(client):
     return client
 
 
-def test_get_previous_dag_run_redirect(ver_client, session, dag_maker):
+@pytest.mark.parametrize(
+    ("state_params", "expected_run_id", "expected_state"),
+    [
+        pytest.param({}, "run2", "failed", id="any_state"),
+        pytest.param({"state": "success"}, "run1", "success", id="state_filter"),
+    ],
+)
+def test_get_previous_dag_run_redirect(
+    ver_client, session, dag_maker, state_params, expected_run_id, expected_state
+):
     with dag_maker(dag_id="test_dag_id", session=session, serialized=True):
         pass
     dag_maker.create_dagrun(
@@ -54,10 +63,10 @@ def test_get_previous_dag_run_redirect(ver_client, session, dag_maker):
 
     response = ver_client.get(
         "/execution/dag-runs/test_dag_id/previous",
-        params={"logical_date": timezone.datetime(2025, 1, 10).isoformat()},
+        params={"logical_date": timezone.datetime(2025, 1, 10).isoformat(), **state_params},
     )
     assert response.status_code == 200
     result = response.json()
     assert result["dag_id"] == "test_dag_id"
-    assert result["run_id"] == "run2"  # Most recent before 2025-01-10
-    assert result["state"] == "failed"
+    assert result["run_id"] == expected_run_id
+    assert result["state"] == expected_state
