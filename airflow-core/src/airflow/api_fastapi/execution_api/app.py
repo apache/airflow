@@ -22,6 +22,7 @@ import functools
 import json
 import time
 from typing import TYPE_CHECKING, Any, cast
+from weakref import WeakValueDictionary
 
 import svcs
 from cadwyn import (
@@ -358,6 +359,7 @@ def create_task_execution_api_app(
         return JSONResponse(status_code=500, content=content)
 
     app.state.dag_bag = dag_bag if dag_bag is not None else create_dag_bag()
+    app.state.task_start_dag_reads = WeakValueDictionary()
     return app
 
 

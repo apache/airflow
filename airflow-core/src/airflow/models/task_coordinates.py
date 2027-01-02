@@ -49,7 +49,7 @@ from airflow.serialization.definitions.taskgroup import (
 from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
     from datetime import datetime
 
     from sqlalchemy.orm import Session
@@ -218,6 +218,7 @@ class TaskCoordinateResolver:
 
     dag_bag: DBDagBag
     session: Session
+    load_dag: Callable[[UUID], SerializedDAG | None] | None = attrs.field(default=None, kw_only=True)
     _dags: dict[UUID, SerializedDAG] = attrs.field(factory=dict, init=False)
     _regions: dict[tuple[str, str], dict[UUID, DynamicRegion]] = attrs.field(factory=dict, init=False)
     _region_nodes: dict[UUID, str | None] = attrs.field(factory=dict, init=False)
@@ -393,7 +394,12 @@ class TaskCoordinateResolver:
 
     def get_dag(self, dag_version_id: UUID) -> SerializedDAG | None:
         if dag_version_id not in self._dags:
-            if (dag := self.dag_bag.get_dag(dag_version_id, session=self.session)) is None:
+            dag = (
+                self.load_dag(dag_version_id)
+                if self.load_dag is not None
+                else self.dag_bag.get_dag(dag_version_id, session=self.session)
+            )
+            if dag is None:
                 return None
             self._dags[dag_version_id] = dag
         return self._dags[dag_version_id]
