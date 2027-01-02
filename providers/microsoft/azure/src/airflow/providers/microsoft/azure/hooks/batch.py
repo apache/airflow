@@ -117,6 +117,7 @@ class AzureBatchHook(BaseHook):
         batch_client = BatchClient(
             endpoint=batch_account_url,
             credential=credential,
+            user_agent="apache-airflow",
         )
         return batch_client
 

@@ -24,6 +24,9 @@ Microsoft Azure Batch
 
 The Microsoft Azure Batch connection type enables the Azure Batch integrations.
 
+``AzureBatchHook`` prefixes the Azure SDK's ``User-Agent`` with ``apache-airflow``.
+The SDK version and any value set in ``AZURE_HTTP_USER_AGENT`` are preserved.
+
 Authenticating to Azure Batch
 ------------------------------------------
 
