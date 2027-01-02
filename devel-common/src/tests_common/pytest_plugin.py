@@ -1042,6 +1042,21 @@ def pytest_runtest_setup(item):
     skip_if_credential_file_missing(item)
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item):
+    """Free what a finished test left on its item, which pytest keeps until the session ends."""
+    yield
+    if getattr(item, "_instance", None) is not None:
+        # ``_obj`` is the method bound to the instance; pytest computes both again when they are used.
+        del item._instance
+        item._obj = None
+    if callspec := getattr(item, "callspec", None):
+        for param in callspec.params.values():
+            if isinstance(param, BaseException):
+                # A raised exception keeps the frames it passed through, and their locals.
+                param.with_traceback(None)
+
+
 @pytest.fixture
 def frozen_sleep(monkeypatch):
     """
