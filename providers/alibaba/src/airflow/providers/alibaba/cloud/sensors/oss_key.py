@@ -73,8 +73,7 @@ class OSSKeySensor(BaseSensorOperator):
             if parsed_url.netloc == "":
                 message = "If key is a relative path from root, please provide a bucket_name"
                 raise AirflowException(message)
-            self.bucket_name = parsed_url.netloc
-            self.bucket_key = parsed_url.path.lstrip("/")
+            self.bucket_name, self.bucket_key = OSSHook.parse_oss_url(self.bucket_key)
         else:
             if parsed_url.scheme != "" or parsed_url.netloc != "":
                 message = (

@@ -94,3 +94,18 @@ class TestOSSKeySensor:
             AirflowException, match="If key is a relative path from root, please provide a bucket_name"
         ):
             oss_key_sensor.poke(None)
+
+    @mock.patch(f"{MODULE_NAME}.OSSKeySensor.hook", spec=OSSHook)
+    def test_poke_full_url_keeps_special_characters(self, mock_service):
+        mock_service.object_exists.return_value = True
+        sensor = OSSKeySensor(
+            bucket_key=f"oss://{MOCK_BUCKET}/reports/invoice#42.csv",
+            oss_conn_id=MOCK_OSS_CONN_ID,
+            region=MOCK_REGION,
+            task_id=MOCK_TASK_ID,
+        )
+
+        assert sensor.poke(None) is True
+        mock_service.object_exists.assert_called_once_with(
+            key="reports/invoice#42.csv", bucket_name=MOCK_BUCKET
+        )

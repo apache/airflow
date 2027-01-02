@@ -21,6 +21,7 @@ import json
 from unittest import mock
 
 import alibabacloud_oss_v2 as oss
+import pytest
 
 from airflow.providers.alibaba.cloud.hooks.oss import OSSHook
 from airflow.providers.common.compat.sdk import Connection
@@ -54,6 +55,19 @@ class TestOSSHook:
             MOCK_BUCKET_NAME,
             "this/is/not/a-real-oss-directory/",
         ), "Incorrect parsing of the oss url"
+
+    @pytest.mark.parametrize(
+        ("url", "key"),
+        [
+            (f"oss://{MOCK_BUCKET_NAME}/reports/invoice#42.csv", "reports/invoice#42.csv"),
+            (f"oss://{MOCK_BUCKET_NAME}/what?.csv", "what?.csv"),
+            (f"oss://{MOCK_BUCKET_NAME}/trailing?", "trailing?"),
+            (f"oss://{MOCK_BUCKET_NAME}/folder#1/", "folder#1/"),
+            (f"oss://{MOCK_BUCKET_NAME}/path/to/key\n", "path/to/key"),
+        ],
+    )
+    def test_parse_oss_url_keeps_special_characters(self, url, key):
+        assert self.hook.parse_oss_url(url) == (MOCK_BUCKET_NAME, key)
 
     @mock.patch(OSS_STRING.format("oss.credentials.StaticCredentialsProvider"), autospec=True)
     def test_get_credential(self, mock_provider):
@@ -118,6 +132,15 @@ class TestOSSHook:
         assert isinstance(request, oss.DeleteObjectRequest)
         assert request.bucket == MOCK_BUCKET_NAME
         assert request.key == MOCK_KEY
+
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
+    def test_delete_object_by_url_keeps_special_characters(self, mock_get_client):
+        # No connection id, so the bucket comes from the url and no connection lookup happens.
+        self.hook.oss_conn_id = None
+        self.hook.delete_object(f"oss://{MOCK_BUCKET_NAME}/reports/invoice#42.csv")
+        request = mock_get_client.return_value.delete_object.call_args.args[0]
+        assert request.bucket == MOCK_BUCKET_NAME
+        assert request.key == "reports/invoice#42.csv"
 
     @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_delete_objects(self, mock_get_client):
