@@ -17,12 +17,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import structlog
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import inspect as sa_inspect
-from sqlalchemy.exc import NoInspectionAvailable
+from sqlalchemy.exc import NoInspectionAvailable, SQLAlchemyError
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.exc import DetachedInstanceError
 
@@ -114,12 +114,20 @@ class DagRunContext(BaseModel):
         # DagRunContext may receive non-ORM dag_run objects (e.g. datamodels).
         # Only apply this validator to ORM-mapped instances.
         try:
-            sa_inspect(dag_run)
+            state = sa_inspect(dag_run)
         except NoInspectionAvailable:
             return values
 
-        # Relationship access may raise DetachedInstanceError; on that path, reload DagRun
-        # from the DB to avoid crashing the scheduler.
+        # Relationship access may raise on a detached instance, or on an instance whose
+        # session is in a failed state: after a prior database error SQLAlchemy
+        # invalidates the transaction, and every statement -- including this lazy load --
+        # raises PendingRollbackError (or InvalidRequestError once the session is closed).
+        # Any SQLAlchemyError escaping here drops the Dag-level callback: this validator
+        # runs while DagRun.update_state() -> produce_dag_callback() builds the request,
+        # and the scheduler's generic error handling around _schedule_dag_run() swallows
+        # the exception, so the callback never reaches the Dag processor (#63374).
+        # On those paths, reload the DagRun from the DB and let validation continue with
+        # the fresh instance.
         try:
             events = dag_run.consumed_asset_events
             set_committed_value(
@@ -127,40 +135,52 @@ class DagRunContext(BaseModel):
                 "consumed_asset_events",
                 list(events) if events is not None else [],
             )
+            return values
         except DetachedInstanceError:
             log.warning(
                 "DagRunContext encountered DetachedInstanceError while accessing "
                 "consumed_asset_events; reloading DagRun from DB."
             )
-            from sqlalchemy import select
-            from sqlalchemy.orm import selectinload
+        except SQLAlchemyError:
+            log.exception("DagRunContext failed to access consumed_asset_events; reloading DagRun from DB.")
 
-            from airflow.models.asset import AssetEvent
-            from airflow.models.dagrun import DagRun
-            from airflow.utils.session import create_session
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
 
-            # Defensive guardrail: reload DagRun with eager-loaded relationships on
-            # DetachedInstanceError to recover state without adding DB I/O to the hot path.
-            with create_session() as session:
-                dag_run_reloaded = session.scalar(
-                    select(DagRun)
-                    .where(DagRun.id == dag_run.id)
-                    .options(
-                        selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.asset),
-                        selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.source_aliases),
-                    )
+        from airflow.models.asset import AssetEvent
+        from airflow.models.dagrun import DagRun
+        from airflow.utils.session import create_session
+
+        # Read the primary key through the instance identity: attribute access on the
+        # broken instance would hit the same failed session and re-raise.
+        identity = state.identity
+        if identity is None:
+            raise
+
+        # Reload with eager-loaded relationships on a fresh session (the broken one is
+        # unusable). Sessions do not expire attributes on commit, so the instance stays
+        # readable once the session closes. The datamodel conversion below reads every
+        # column, so hand it the freshly loaded instance rather than the broken one.
+        with create_session() as session:
+            dag_run_reloaded = session.scalar(
+                select(DagRun)
+                .where(DagRun.id == identity[0])
+                .options(
+                    selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.asset),
+                    selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.source_aliases),
                 )
-
-                # DagRun exists; reload is expected to succeed.
-                dag_run_reloaded = cast("DagRun", dag_run_reloaded)
-                reloaded_events = dag_run_reloaded.consumed_asset_events
-
-            # Install DB-backed relationship state on the detached instance.
-            set_committed_value(
-                dag_run, "consumed_asset_events", list(reloaded_events) if reloaded_events is not None else []
             )
-
-        return values
+            if dag_run_reloaded is None:
+                # The row is gone (e.g. purged between the failure and the callback
+                # production); degrade gracefully and normalize the relationship on the
+                # instance we still have.
+                log.warning(
+                    "DagRun %s no longer exists in the DB; using empty consumed_asset_events.",
+                    identity[0],
+                )
+                set_committed_value(dag_run, "consumed_asset_events", [])
+                return values
+            return {**values, "dag_run": dag_run_reloaded}
 
 
 class DagCallbackRequest(BaseCallbackRequest):
