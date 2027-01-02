@@ -172,15 +172,16 @@ def _git(*args: str) -> str | None:
     return result.stdout if result.returncode == 0 else None
 
 
+def fetch_base_branch(remote: str, branch: str) -> bool:
+    # A depth-limited fetch in a full checkout can truncate history for other hooks.
+    depth = ["--depth=1"] if _git("rev-parse", "--is-shallow-repository") == "true\n" else []
+    return _git("fetch", "--quiet", *depth, remote, f"refs/heads/{branch}") is not None
+
+
 def resolve_base_ref() -> str | None:
     """Return the revision to compare the configuration with, or None when there is none."""
-    # CI checks out the pull request's merge commit shallowly, without any base branch ref, so
-    # the base branch named by the pull_request event is fetched explicitly.
     base_branch = os.environ.get("GITHUB_BASE_REF")
-    if (
-        base_branch
-        and _git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{base_branch}") is not None
-    ):
+    if base_branch and fetch_base_branch("origin", base_branch):
         return "FETCH_HEAD"
     if not base_branch:
         event_name = os.environ.get("GITHUB_EVENT_NAME")
@@ -207,7 +208,7 @@ def resolve_base_ref() -> str | None:
             if merge_base and merge_base != head:
                 return merge_base
     # A shallow checkout can lack the upstream branch, and origin in a fork is the fork itself.
-    if _git("fetch", "--quiet", "--depth=1", UPSTREAM_URL, f"refs/heads/{branch}") is not None:
+    if fetch_base_branch(UPSTREAM_URL, branch):
         return "FETCH_HEAD"
     return None
 
