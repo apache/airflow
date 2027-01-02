@@ -731,7 +731,16 @@ class KubernetesPodOperator(BaseOperator):
                 name,
             )
             return None
-        if (cast("k8s.V1ObjectMeta", pod.metadata).labels or {}).get(self.POD_CHECKED_KEY) == "True":
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+        if (uid := stored.get("uid")) and metadata.uid != uid:
+            self.log.warning(
+                "Pod %s/%s from task state store was replaced by another pod with the same name, "
+                "falling back to label search.",
+                namespace,
+                name,
+            )
+            return None
+        if (metadata.labels or {}).get(self.POD_CHECKED_KEY) == "True":
             # A prior attempt already fully processed this pod, it belongs to a previous
             # try_number, not one to reattach to. Fall through to fresh pod creation.
             self.log.info(
@@ -754,7 +763,7 @@ class KubernetesPodOperator(BaseOperator):
         metadata = cast("k8s.V1ObjectMeta", pod.metadata)
         task_state_store.set(
             POD_IDENTIFIER_STATE_KEY,
-            {"name": metadata.name, "namespace": metadata.namespace},
+            {"name": metadata.name, "namespace": metadata.namespace, "uid": metadata.uid},
         )
 
     def _resume_stats_tags(self, context: Context) -> dict[str, str]:
