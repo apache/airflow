@@ -107,6 +107,19 @@ class TestJdbcHook:
         assert isinstance(jdbc_conn, Mock)
         assert jdbc_conn.name == jdbc_mock.return_value.name
 
+    @pytest.mark.parametrize(
+        ("login", "password"),
+        [
+            pytest.param("login", None, id="login-only"),
+            pytest.param(None, None, id="no-credentials"),
+        ],
+    )
+    @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect", autospec=True)
+    def test_get_conn_passes_credentials_unchanged(self, mock_connect, login, password):
+        get_hook(login=login, password=password).get_conn()
+
+        assert mock_connect.call_args.kwargs["driver_args"] == [login, password]
+
     @patch("airflow.providers.jdbc.hooks.jdbc.jaydebeapi.connect", autospec=True)
     def test_jdbc_conn_set_autocommit(self, _):
         jdbc_hook = JdbcHook()

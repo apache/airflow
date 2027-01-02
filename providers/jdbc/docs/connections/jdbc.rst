@@ -31,11 +31,16 @@ Host (required)
 Schema (required)
     Specify the database name to be used in.
 
-Login (required)
-    Specify the user name to connect to.
+Login (optional)
+    Specify the user name to connect to. Leave it empty if the JDBC URL contains the credentials or the
+    database does not need them.
 
-Password (required)
+Password (optional)
     Specify the password to connect to.
+
+    .. note::
+        Prefer the login and password fields where possible: credentials in the JDBC URL may be visible in the
+        Airflow UI.
 
 Port (optional)
     Port of host to connect to. Not user in ``JdbcOperator``.

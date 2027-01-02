@@ -195,14 +195,12 @@ class JdbcHook(DbApiHook):
     def get_conn(self) -> jaydebeapi.Connection:
         conn: Connection = self.connection
         host: str = cast("str", conn.host)
-        login: str = cast("str", conn.login)
-        psw: str = cast("str", conn.password)
 
         with self.lock:
             conn = jaydebeapi.connect(
                 jclassname=self.driver_class,
                 url=str(host),
-                driver_args=[str(login), str(psw)],
+                driver_args=[conn.login, conn.password],
                 jars=self.driver_path.split(",") if self.driver_path else None,
             )
             return conn
