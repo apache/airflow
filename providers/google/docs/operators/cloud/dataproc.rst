@@ -596,8 +596,8 @@ The executable example below still imports the compatibility name
     :end-before: [END how_to_cloud_dataproc_create_batch_operator]
 
 When you need a readable ID and retry-safe uniqueness, set ``batch_id_prefix`` instead of ``batch_id``.
-The operator generates a new ``<batch_id_prefix>-<8 hex characters>`` ID for each task attempt, so
-retried attempts submit a new batch instead of attaching to the batch of a previous attempt.
+The operator generates a new ``<batch_id_prefix>-<8 hex characters>`` ID each time it creates a batch.
+In durable mode (below) a retry may reconnect to the previous attempt's batch instead of creating one.
 ``batch_id_prefix`` cannot be combined with ``request_id``, because Dataproc returns the original
 operation for a repeated ``request_id``.
 The prefix is used as-is (no normalization), and Dataproc validates the resulting batch ID.
@@ -607,6 +607,31 @@ The prefix is used as-is (no normalization), and Dataproc validates the resultin
     :dedent: 4
     :start-after: [START how_to_cloud_dataproc_create_batch_operator_with_prefix]
     :end-before: [END how_to_cloud_dataproc_create_batch_operator_with_prefix]
+
+By default the operator is *durable* in synchronous mode: the created batch id is persisted to task state
+before waiting begins. On retry the operator checks the stored batch:
+
+* if it is still pending or running, the operator reconnects and keeps waiting
+* if it already succeeded, the operator returns its result without creating a new batch
+* if it failed, was cancelled or no longer exists, the operator creates a new batch. When you set
+  ``batch_id``, the operator tries that ID first. If it is taken, for example by the failed batch, the new
+  batch gets a ``<batch_id>-<8 hex characters>`` ID, because Dataproc does not allow reusing a batch ID.
+  Downstream tasks should read the batch ID from this task's XCom (``['name'].split('/') | last``)
+  rather than repeat ``batch_id``.
+
+Durable execution requires Airflow 3.3 or newer and is a no-op on earlier versions. Set ``durable=False``
+to always create a new batch on retry. It does not apply to ``asynchronous=True`` or ``deferrable=True``.
+
+Reconnecting helps when the worker dies without a chance to clean up, such as an OOM kill or a lost
+node. On SIGTERM or ``execution_timeout``, ``on_kill`` cancels the batch the attempt is waiting on,
+whether the attempt created it or reconnected to it, so the retry creates a new batch.
+
+Clearing a task can keep the stored batch id. On Airflow 3.3 every clear keeps it. On 3.4 only
+clearing task instances through the UI or REST API discards it. From Airflow 3.5 every clear discards
+it by default: tick **Keep task state and resume** in the Clear dialog, send ``"keep_task_state": true``,
+or run ``airflow tasks clear --keep-task-state`` to keep it. When the id is kept and the batch already
+succeeded, the cleared task returns without creating a new batch. See
+:doc:`apache-airflow:core-concepts/resumable-tasks` for every way of clearing.
 
 For creating a batch with Persistent History Server first you should create a Managed Spark Cluster
 with specific parameters. Documentation how create cluster you can find
