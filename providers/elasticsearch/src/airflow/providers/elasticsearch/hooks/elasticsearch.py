@@ -26,7 +26,7 @@ from urllib import parse
 
 from elasticsearch import Elasticsearch
 
-from airflow.providers.common.compat.sdk import BaseHook
+from airflow.providers.common.compat.sdk import BaseHook, mask_secret
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.elasticsearch._compat import apply_compat_with
 from airflow.providers.elasticsearch.utils.sql import read_sql_to_polars, read_sql_to_polars_by_chunks
@@ -236,7 +236,12 @@ class ElasticsearchSQLHook(DbApiHook):
 
         login = ""
         if conn.login:
-            login = f"{conn.login}:{conn.password}@"
+            login = parse.quote(conn.login, safe="")
+            if conn.password:
+                password = parse.quote(conn.password, safe="")
+                mask_secret(password)
+                login += f":{password}"
+            login += "@"
         host = conn.host or ""
         if conn.port is not None:
             host += f":{conn.port}"
