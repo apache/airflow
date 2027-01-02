@@ -3206,14 +3206,33 @@ class DagFileProcessorManager(LoggingMixin):
             and not self._pending_inventories
             and not self._conflicted_inventory_bundles
             and not self._pending_publications
-            and not any(
-                file not in self._callback_to_execute
-                for file in (*self._file_queue, *self._files_awaiting_source)
-            )
+            and not self._has_queued_parse_left()
             and not any(not proc.had_callbacks for proc in self._processors.values())
             and not self._priority_files
             and not self.work_source.has_outstanding_work()
         )
+
+    def _has_queued_parse_left(self) -> bool:
+        """
+        Whether a queued file still waits for an ordinary parse this run has not recorded.
+
+        A callback pins ``bundle_version``, so it is queued under a second key of the same physical
+        file, and that key's own stats never count a parse. Only the bundle scan's stat can say whether
+        the parse the entry waits for already happened, so a version-pinned entry whose file already
+        reached *max_runs* must not keep a finite run alive.
+        """
+        at_run_limit_keys = {
+            presence_key
+            for presence_key, stat in self._resolve_stats_by_presence_key().items()
+            if self.max_runs != -1 and stat.run_count >= self.max_runs
+        }
+        for file in (*self._file_queue, *self._files_awaiting_source):
+            if file in self._callback_to_execute:
+                continue
+            if file.bundle_version is not None and file.presence_key in at_run_limit_keys:
+                continue
+            return True
+        return False
 
     def terminate(self):
         """Stop all running processors."""
