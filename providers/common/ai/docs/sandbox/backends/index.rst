@@ -105,13 +105,17 @@ What differs between the backends
 
 Swapping the backend means swapping the backend's constructor, whose arguments differ
 per backend; tool names and prompt do not change. The same spec can be refused by a
-backend that cannot enforce it, and five behaviours differ, so read them before
+backend that cannot enforce it, and six behaviours differ, so read them before
 assuming the same Dag behaves identically everywhere:
 
 - **CPU.** ``sbx`` gives a sandbox every host CPU; Modal defaults to a request of
   0.125 of one, so set ``cpu``; OpenSandbox and OpenShell take ``cpu`` as a limit the
   server enforces; Boat sizes by ``machine_type``; Islo uses the server default unless
   you set ``vcpus``.
+- **Shell.** Modal runs commands in bash if the image has it and in ``sh`` if not, and
+  Boat runs them in bash; ``sbx``, Islo and OpenShell run them in ``sh``, which is dash
+  on Debian-based images; OpenSandbox leaves the choice to its server. Bash syntax can
+  fail in ``sh``, or give a different result without an error.
 - **Egress allowlists.** ``sbx`` enforces ``allow_egress_to`` at the host policy
   layer, and unless constructed with ``host_network_policy="deny-all"`` it refuses
   both an allowlist and ``block_network``, so it refuses a bare ``SandboxSpec()``

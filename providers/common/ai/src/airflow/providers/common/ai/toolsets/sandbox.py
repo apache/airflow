@@ -157,8 +157,10 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
 _DESCRIPTIONS = {
     RUN_COMMAND: (
         "Run a shell command inside an isolated sandbox and return its output. Pipes, "
-        "redirection, && and globs work. A non-zero exit is reported, not raised, so read "
-        "stderr and fix your command. The sandbox is separate from the Airflow worker and "
+        "redirection, && and globs work. The shell may be a POSIX sh such as dash, not bash, "
+        "where bash syntax like <(...), <<<, [[ ]] and arrays fails. Wrap a command that uses any "
+        "bash syntax in bash -c '...', if the image has bash. A non-zero exit is reported, not "
+        "raised, so read stderr and fix your command. The sandbox is separate from the Airflow worker and "
         "is not given Airflow's connections, variables, or environment. Relative paths "
         "resolve against the sandbox's working directory; run 'pwd' if you need to know it."
     ),

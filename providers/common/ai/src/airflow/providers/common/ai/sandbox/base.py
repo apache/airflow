@@ -366,6 +366,8 @@ class SandboxBackend(ABC):
         """
         Run ``command`` through a shell in the sandbox, bounded by ``timeout`` seconds.
 
+        Which shell depends on the backend and the image, so only POSIX ``sh`` syntax is portable.
+
         ``max_output_bytes`` bounds what the backend retains *per stream* while
         reading, so unbounded command output cannot exhaust worker memory before
         the toolset gets a chance to format it.

@@ -107,8 +107,8 @@ Modal shuts a sandbox down when the command it was started with exits. Many imag
 own default command is a tool that exits at once, so the backend starts every sandbox
 with ``sleep infinity`` instead. ``command`` changes that. Pass ``command=None`` to run
 the image's own default command, for an image that starts a service the agent uses.
-Whatever the sandbox is started with, the image has to provide ``sh``, which every agent
-command runs through, and with the default command it has to provide ``sleep`` too.
+Whatever the sandbox is started with, the image has to provide ``sh``, which starts
+every agent command, and with the default command it has to provide ``sleep`` too.
 
 ``command`` replaces the image's ``CMD``. An image that also sets an ``ENTRYPOINT``
 receives the command as its arguments, so the sandbox runs ``<entrypoint> sleep infinity``.
@@ -275,14 +275,15 @@ a warning at create naming the weakening.
 Commands and files
 ------------------
 
-Commands run as root through ``sh``, starting in ``workdir`` (``/workspace`` by default,
-created if the image lacks it). Absolute paths and ``..`` pass through, so the model can
-read and write anywhere in the sandbox filesystem. A command that runs out of time
-leaves the sandbox and its files in place, unless its deadline was the sandbox's own
-remaining lifetime. The backend shortens a command that would outlast the sandbox to
-the time left, so reaching that deadline means the sandbox has expired: the model reads
-``[sandbox was replaced; files from earlier calls are gone]`` and its next call gets a
-fresh sandbox, or, on a sandbox the toolset attached to, the task fails.
+Commands run as root, in bash if the image has it and in ``sh`` if not, starting in
+``workdir`` (``/workspace`` by default, created if the image lacks it). Absolute paths
+and ``..`` pass through, so the model can read and write anywhere in the sandbox
+filesystem. A command that runs out of time leaves the sandbox and its files in place,
+unless its deadline was the sandbox's own remaining lifetime. The backend shortens a
+command that would outlast the sandbox to the time left, so reaching that deadline means
+the sandbox has expired: the model reads ``[sandbox was replaced; files from earlier
+calls are gone]`` and its next call gets a fresh sandbox, or, on a sandbox the toolset
+attached to, the task fails.
 
 ``write_file`` and ``list_directory`` use Modal's filesystem API, served by a helper
 Modal injects into the sandbox, so they need nothing from the image. ``read_file`` does

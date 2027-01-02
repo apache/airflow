@@ -174,7 +174,9 @@ stays where the task runs:
    * - ``run_command``
      - Runs a shell command. Pipes, redirection, ``&&`` and globs work. A
        non-zero exit is reported as output, not raised, so the model reads
-       ``stderr`` and corrects itself.
+       ``stderr`` and corrects itself. The shell depends on the backend and the
+       image, and is often ``sh`` rather than bash
+       (:ref:`sandbox-backend-differences`).
    * - ``read_file``
      - Reads a text file, head-first, and reports the next ``offset`` so the
        model can page through a long file.
