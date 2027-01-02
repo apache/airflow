@@ -24,12 +24,14 @@ from unittest.mock import Mock, call, create_autospec
 
 import httpx
 import pytest
+from rich.text import Text
 
 from airflowctl.api.client import Client, ClientKind
 from airflowctl.api.datamodels.generated import ClearTaskInstancesBody, DAGResponse, DagSchedulingState
 from airflowctl.api.operations import DagRunOperations, ServerResponseError, TasksOperations
 from airflowctl.ctl import cli_parser
 from airflowctl.ctl.commands import dag_command
+from airflowctl.ctl.utils.yaml import safe_load
 
 
 def _make_server_error(status_code: int) -> ServerResponseError:
@@ -378,18 +380,35 @@ class TestDagCommands:
             }
         ]
 
-    def test_next_execution_no_schedule(self, api_client_maker):
+    @pytest.mark.parametrize(
+        ("output_args", "parse_output"),
+        [
+            pytest.param([], json.loads, id="default-json"),
+            pytest.param(["-o", "yaml"], safe_load, id="yaml"),
+        ],
+    )
+    def test_next_execution_no_schedule(self, api_client_maker, capsys, output_args, parse_output):
         api_client = api_client_maker(
             path=f"/api/v2/dags/{self.dag_id}",
             response_json=self.dag_response_no_schedule.model_dump(mode="json"),
             expected_http_status_code=200,
             kind=ClientKind.CLI,
         )
-        result = dag_command.next_execution(
-            self.parser.parse_args(["dags", "next-execution", self.dag_id]),
-            api_client=api_client,
-        )
-        assert result is None
+
+        def run_command(*options):
+            args = self.parser.parse_args(["dags", "next-execution", self.dag_id, *options])
+            assert dag_command.next_execution(args, api_client=api_client) is None
+            return capsys.readouterr()
+
+        # The fixture dump above can log a Pydantic warning to stdout.
+        capsys.readouterr()
+        plain = run_command("-o", "plain")
+        structured = run_command(*output_args)
+        assert parse_output(structured.out) == []
+        message = Text.from_ansi(plain.out).plain
+        assert _normalize_rich_output(message) == f"No upcoming run scheduled for Dag {self.dag_id}."
+        assert plain.err == ""
+        assert structured.err == plain.out
 
     def test_next_execution_fail_prints_dag_id_containing_markup(self, capsys):
         api_client = Mock(spec=Client)
