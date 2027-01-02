@@ -132,16 +132,19 @@ the grace period to re-subscribe still miss events committed after
 polling starts.
 
 **``shared_stream_subscriber_queue_size`` in ack mode**: the bound is
-still "unprocessed raw events per subscriber". The manager does **not**
-wait for outstanding resolutions before pulling the next event from the
-producer's stream; back-pressure is purely queue-bound — a subscriber
-whose queue is full is force-failed via :class:`_SubscriberOverflow`. The
-queue mainly protects against burst delivery before a subscriber's filter
-has had a chance to run. Broker advances, however, are dispatched by a
-single pump task in per-lane order: while a lane's head event still has
-pending subscribers, every later event in that same lane waits — resolved
-events behind the head accumulate into the next batch (the ack timeout is
-the backstop that bounds this per-lane head-of-line wait).
+still "unprocessed raw events per subscriber". Before broadcasting the
+next event, the manager waits while any active subscriber queue is full.
+Consuming an event frees capacity and lets the producer continue. The
+capacity timeout is measured from that subscriber's most recent queue read;
+reads by other subscribers do not reset it. If a queue remains full for
+``DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT`` seconds, that subscriber is
+force-failed so the broker poll does not remain blocked until the longer
+per-event ack timeout. The ack timeout continues to cover
+events whose trigger-event persistence confirmations do not arrive. Broker
+advances are still dispatched by a single pump task in per-lane order:
+while a lane's head event still has pending subscribers, every later event
+in that same lane waits — resolved events behind the head accumulate into
+the next batch.
 
 Triggers that do **not** override ``create_shared_stream_producer`` run the
 **fast path**: no event IDs and no resolution bookkeeping. Subscribers
@@ -283,6 +286,10 @@ in the triggerer this is overridden from the
 ``[triggerer] shared_stream_subscriber_queue_size`` config option.
 """
 
+# Keep a blocked broker poll comfortably below common broker poll-interval limits.
+DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT = 10.0
+
+
 DEFAULT_ACK_TIMEOUT = 300.0
 """Default per-event ack timeout in seconds (5 minutes).
 
@@ -306,11 +313,11 @@ class _PollTerminated(Exception):
 
 class _SubscriberOverflow(Exception):
     """
-    Raised in a subscriber whose queue exceeded its maxsize.
+    Raised when a subscriber cannot keep up with the shared stream.
 
-    Surfaces the slow subscriber loudly through the standard trigger-failure
-    path (rather than silently dropping events) so Airflow's retry / failure
-    semantics apply. Other subscribers in the same group are unaffected.
+    This can happen when its queue is already full at broadcast time or
+    remains full beyond the ack-mode capacity timeout. The subscriber fails
+    through the standard trigger-failure path; other subscribers are unaffected.
     """
 
 
@@ -551,6 +558,11 @@ class _SharedStreamGroup:
         # Subscribers already force-failed (queue overflow or ack timeout);
         # excluded from subsequent broadcasts until they unsubscribe.
         self._failed_subscribers: set[int] = set()
+        # Time of the last queue read by each subscriber.
+        self._subscriber_last_get: dict[int, float] = {}
+        # Wake the ack-mode poll when a subscriber drains its queue, leaves,
+        # or is force-failed, so a full queue applies bounded back-pressure.
+        self._subscriber_capacity_changed = asyncio.Event()
         self._poll_task: asyncio.Task | None = None
         # Constant for the group's lifetime: trigger_class never changes.
         self._ack_required: bool = self._is_ack_required()
@@ -614,6 +626,7 @@ class _SharedStreamGroup:
         if self._terminated:
             return
         self._terminated = True
+        self._subscriber_capacity_changed.set()
         self._on_poll_terminate(self)
         failure = _PollFailure(exc)
         for queue in self._subscribers.values():
@@ -743,6 +756,13 @@ class _SharedStreamGroup:
                 event_source = self.trigger_class.open_shared_stream(self.kwargs)
             async for item in event_source:
                 if ack_required:
+                    # Keep the producer's uncommitted backlog bounded by the
+                    # configured per-subscriber queue size. A slow subscriber
+                    # can recover by draining its queue; ack timeout remains
+                    # responsible for force-failing one that never recovers.
+                    await self._wait_for_subscriber_capacity()
+                    if self._terminated:
+                        break
                     raw_event, broker_payload = item
                     # If get_advance_lane raises — or returns an unhashable
                     # lane, which the setdefault below trips on — the event
@@ -1003,6 +1023,85 @@ class _SharedStreamGroup:
         """
         for event_id in list(self._outstanding):
             self._resolve_subscriber(event_id=event_id, trigger_id=trigger_id, resolution="failed")
+        self._subscriber_capacity_changed.set()
+
+    async def _wait_for_subscriber_capacity(self) -> None:
+        """Apply bounded back-pressure, then fail subscribers that remain stalled."""
+        while not self._terminated:
+            full_subscribers = [
+                (trigger_id, queue)
+                for trigger_id, queue in self._subscribers.items()
+                if trigger_id not in self._failed_subscribers and queue.full()
+            ]
+            if not full_subscribers:
+                return
+
+            self._subscriber_capacity_changed.clear()
+            # Recheck after clearing the event; no coroutine can interleave
+            # between the clear and this check.
+            full_subscribers = [
+                (trigger_id, queue)
+                for trigger_id, queue in self._subscribers.items()
+                if trigger_id not in self._failed_subscribers and queue.full()
+            ]
+            if not full_subscribers:
+                continue
+
+            now = self._now()
+            remaining = min(
+                DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT - (now - self._subscriber_last_get[trigger_id])
+                for trigger_id, _ in full_subscribers
+            )
+            if remaining <= 0:
+                timed_out = [
+                    (trigger_id, queue)
+                    for trigger_id, queue in full_subscribers
+                    if (
+                        self._subscribers.get(trigger_id) is queue
+                        and queue.full()
+                        and trigger_id not in self._failed_subscribers
+                        and now - self._subscriber_last_get[trigger_id] >= DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT
+                    )
+                ]
+                for trigger_id, queue in timed_out:
+                    self.log.warning(
+                        "Subscriber queue remained full; force-failing subscriber",
+                        key=self.key,
+                        trigger_id=trigger_id,
+                        queue_maxsize=queue.maxsize,
+                        capacity_timeout=DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT,
+                    )
+                    self._fail_overflowed_subscriber(trigger_id, queue)
+                    self._fail_subscriber_in_outstanding(trigger_id)
+                continue
+
+            try:
+                await asyncio.wait_for(
+                    self._subscriber_capacity_changed.wait(),
+                    timeout=remaining,
+                )
+            except TimeoutError:
+                # Each subscriber has its own deadline. Activity from another
+                # subscriber must not extend the time allowed for this queue
+                # to remain full, or a stalled queue can block broker polling.
+                now = self._now()
+                for trigger_id, queue in full_subscribers:
+                    last_get = self._subscriber_last_get.get(trigger_id, now)
+                    if (
+                        self._subscribers.get(trigger_id) is queue
+                        and queue.full()
+                        and trigger_id not in self._failed_subscribers
+                        and now - last_get >= DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT
+                    ):
+                        self.log.warning(
+                            "Subscriber queue remained full; force-failing subscriber",
+                            key=self.key,
+                            trigger_id=trigger_id,
+                            queue_maxsize=queue.maxsize,
+                            capacity_timeout=DEFAULT_SUBSCRIBER_CAPACITY_TIMEOUT,
+                        )
+                        self._fail_overflowed_subscriber(trigger_id, queue)
+                        self._fail_subscriber_in_outstanding(trigger_id)
 
     async def _run_ack_timeout_loop(self) -> None:
         """
@@ -1063,6 +1162,8 @@ class _SharedStreamGroup:
         """
         while True:
             item = await queue.get()
+            self._subscriber_last_get[trigger_id] = self._now()
+            self._subscriber_capacity_changed.set()
             if isinstance(item, _PollFailure):
                 raise item.exc
             raw_event, event_id = item
@@ -1090,6 +1191,7 @@ class _SharedStreamGroup:
             raise RuntimeError(f"Trigger {trigger_id} already subscribed to shared stream {self.key!r}")
         queue: asyncio.Queue = asyncio.Queue(maxsize=self._max_subscriber_queue)
         self._subscribers[trigger_id] = queue
+        self._subscriber_last_get[trigger_id] = self._now()
         if self._ack_required:
             return self._ack_drain(trigger_id, queue)
         return _drain(queue)
@@ -1098,7 +1200,9 @@ class _SharedStreamGroup:
         # Active subscribers exit through their consuming task being cancelled
         # (Airflow's standard idiom); dropping the queue is enough here.
         self._subscribers.pop(trigger_id, None)
+        self._subscriber_last_get.pop(trigger_id, None)
         self._failed_subscribers.discard(trigger_id)
+        self._subscriber_capacity_changed.set()
         # Capture the event the subscriber is currently sitting on (if any)
         # before clearing it from the open-windows map.
         open_event_id = self._open_windows.get(trigger_id)
@@ -1144,17 +1248,16 @@ class _SharedStreamGroup:
         """
         Force a slow subscriber to fail with :class:`_SubscriberOverflow`.
 
-        The broadcast hit ``QueueFull`` for this subscriber's queue, which
-        means the subscriber's :meth:`filter_shared_stream` is falling behind
-        the upstream cadence. Rather than dropping events silently — which
-        would invisibly violate Asset event-driven semantics — we drain
-        whatever stale events are pending and replace them with a
-        :class:`_PollFailure` so the subscriber's ``run_trigger`` sees the
-        error on its next ``__anext__``. Other subscribers in the same group
-        are unaffected.
+        The subscriber is falling behind the upstream cadence. Rather than
+        dropping events silently — which would invisibly violate Asset
+        event-driven semantics — we drain whatever stale events are pending
+        and replace them with a :class:`_PollFailure` so the subscriber's
+        ``run_trigger`` sees the error on its next ``__anext__``. Other
+        subscribers in the same group are unaffected.
         """
+        self._subscriber_capacity_changed.set()
         self.log.warning(
-            "Shared stream subscriber overflowed; failing this trigger",
+            "Shared stream subscriber fell behind; failing this trigger",
             key=self.key,
             trigger_id=trigger_id,
             queue_maxsize=queue.maxsize,
@@ -1164,7 +1267,7 @@ class _SharedStreamGroup:
             _PollFailure(
                 _SubscriberOverflow(
                     f"shared stream {self.key!r} fell behind for trigger {trigger_id}: "
-                    f"subscriber queue exceeded maxsize={queue.maxsize}"
+                    f"subscriber queue remained full (maxsize={queue.maxsize})"
                 )
             ),
         )
@@ -1226,8 +1329,9 @@ class SharedStreamManager:
     ``TriggerRunner`` is its sole owner.
 
     :param log: Bound logger; defaults to the module logger.
-    :param max_subscriber_queue: Per-subscriber buffer size. A subscriber whose queue is full
-        is force-failed rather than blocking the poll loop.
+    :param max_subscriber_queue: Per-subscriber buffer size. In ack mode the poll loop
+        applies back-pressure while any active subscriber queue is full; in fast mode a full
+        subscriber queue is force-failed rather than blocking the poll loop.
     :param ack_timeout: Per-event ack timeout in seconds. A subscriber that has not finished
         processing an event within this window is force-failed via :class:`AckTimeout`.
     :param cohort_grace_period: Seconds to delay the start of polling after a new group is
