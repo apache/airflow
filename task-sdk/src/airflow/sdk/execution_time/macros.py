@@ -64,7 +64,7 @@ def ds_format(ds: str, input_format: str, output_format: str) -> str:
     '01-01-15'
     >>> ds_format("1/5/2015", "%m/%d/%Y", "%Y-%m-%d")
     '2015-01-05'
-    >>> ds_format("12/07/2024", "%d/%m/%Y", "%A %d %B %Y", "en_US")
+    >>> ds_format("12/07/2024", "%d/%m/%Y", "%A %d %B %Y")
     'Friday 12 July 2024'
     """
     return datetime.strptime(str(ds), input_format).strftime(output_format)
@@ -98,11 +98,11 @@ def ds_format_locale(
                    If locale not specified, default LC_TIME will be used and if that's also not available,
                    'en_US' will be used.
 
-    >>> ds_format("2015-01-01", "%Y-%m-%d", "MM-dd-yy")
+    >>> ds_format_locale("2015-01-01", "%Y-%m-%d", "MM-dd-yy")
     '01-01-15'
-    >>> ds_format("1/5/2015", "%m/%d/%Y", "yyyy-MM-dd")
+    >>> ds_format_locale("1/5/2015", "%m/%d/%Y", "yyyy-MM-dd")
     '2015-01-05'
-    >>> ds_format("12/07/2024", "%d/%m/%Y", "EEEE dd MMMM yyyy", "en_US")
+    >>> ds_format_locale("12/07/2024", "%d/%m/%Y", "EEEE dd MMMM yyyy", "en_US")
     'Friday 12 July 2024'
 
     .. versionadded:: 2.10.0
