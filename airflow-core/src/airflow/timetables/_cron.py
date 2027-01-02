@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cron_descriptor import CasingTypeEnum, ExpressionDescriptor, FormatException, MissingFieldException
 from croniter import CroniterBadCronError, CroniterBadDateError, croniter
@@ -25,10 +25,13 @@ from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 from airflow._shared.timezones.timezone import convert_to_utc, make_aware, make_naive, parse_timezone
 from airflow.exceptions import AirflowTimetableInvalid
 from airflow.utils.dates import cron_presets
+from airflow.utils.hashlib_wrapper import md5
 
 if TYPE_CHECKING:
     from pendulum import DateTime
     from pendulum.tz.timezone import FixedTimezone, Timezone
+
+    from airflow.timetables.base import DagRunInfo
 
 
 # How far the fold search looks back for a fold twin: tzdata 2020-2030 has no DST shift above 2 hours
@@ -82,14 +85,54 @@ def _covers_every_hour(cron: croniter) -> bool:
 
 
 class CronMixin:
-    """Mixin to provide interface to work with croniter."""
+    """
+    Mixin to provide interface to work with croniter.
 
-    def __init__(self, cron: str, timezone: str | Timezone | FixedTimezone) -> None:
+    Optionally applies a deterministic, per-Dag jitter. When ``max_jitter`` is set, every
+    scheduled run is created later by a fixed offset derived from ``seed``, a whole number
+    of seconds in ``[0, max_jitter)``. This spreads out Dags that share a cron expression
+    (e.g. every ``@daily`` Dag firing at midnight) so they no longer all start at the same
+    instant. Only ``run_after`` is delayed: the logical date, data interval and partition
+    key of a run are the same as without jitter.
+
+    :param cron: cron expression (or a preset such as ``@daily``) defining the schedule.
+    :param timezone: timezone used to interpret the cron expression.
+    :param seed: stable, unique-per-Dag string the offset is derived from; the Dag id
+        is a natural choice. Must be non-empty whenever ``max_jitter`` is set.
+    :param max_jitter: upper bound of the jitter window; the offset is a whole number
+        of seconds in ``[0, max_jitter)``, so a ``max_jitter`` under one second means no
+        jitter. Defaults to zero. A run is never delayed to or past the next cron tick:
+        an offset longer than the gap to the next tick wraps around within that gap.
+    """
+
+    def __init__(
+        self,
+        cron: str,
+        timezone: str | Timezone | FixedTimezone,
+        *,
+        seed: str = "",
+        max_jitter: datetime.timedelta = datetime.timedelta(),
+    ) -> None:
         self._expression = cron_presets.get(cron, cron)
 
         if isinstance(timezone, str):
             timezone = parse_timezone(timezone)
         self._timezone = timezone
+
+        if not isinstance(seed, str):
+            raise TypeError(f"seed must be a string, not {type(seed).__name__}")
+        if max_jitter < datetime.timedelta(0):
+            raise ValueError("max_jitter must not be negative")
+        if max_jitter > datetime.timedelta(0) and not seed:
+            raise ValueError("seed must be a non-empty, unique-per-Dag string when max_jitter > 0")
+        max_jitter_seconds = max_jitter // datetime.timedelta(seconds=1)
+        if max_jitter_seconds > 0:
+            h = int(md5(seed.encode()).hexdigest(), 16)
+            self._offset = datetime.timedelta(seconds=h % max_jitter_seconds)
+        else:
+            self._offset = datetime.timedelta(0)
+        self._seed = seed if max_jitter else ""
+        self._max_jitter = max_jitter
 
         try:
             # checking for more than 5 parameters in Cron and avoiding evaluation for now,
@@ -101,6 +144,38 @@ class CronMixin:
 
         except (CroniterBadCronError, FormatException, MissingFieldException):
             self.description = ""
+
+        if self.description:
+            self.description += self._jitter_suffix()
+
+    def _jitter_suffix(self) -> str:
+        return f", jittered by {self._offset}" if self._offset else ""
+
+    def _delay(self, info: DagRunInfo | None, *, next_tick: DateTime | None = None) -> DagRunInfo | None:
+        """
+        Delay when a run is created by the jitter offset, leaving everything else about it unchanged.
+
+        The delay is always shorter than the time to the next tick: an offset that would reach the
+        next tick wraps around within the gap. A run is then created before the next one is due, so
+        planning the next run from it finds the same tick with or without jitter.
+        """
+        if info is None or not self._offset:
+            return info
+        tick = info.run_after
+        gap = (next_tick or self._get_next(tick)) - tick
+        return info._replace(run_after=tick + self._offset % gap)
+
+    def _serialize_jitter(self) -> dict[str, Any]:
+        if not self._max_jitter:
+            return {}
+        return {"seed": self._seed, "max_jitter": self._max_jitter.total_seconds()}
+
+    @staticmethod
+    def _deserialize_jitter(data: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "seed": data.get("seed", ""),
+            "max_jitter": datetime.timedelta(seconds=data.get("max_jitter", 0)),
+        }
 
     def _describe_with_dom_dow_fix(self, expression: str) -> str:
         """
@@ -141,7 +216,7 @@ class CronMixin:
 
     def __eq__(self, other: object) -> bool:
         """
-        Both expression and timezone should match.
+        Expression, timezone and jitter settings should all match.
 
         This is only for testing purposes and should not be relied on otherwise.
         """
@@ -149,10 +224,15 @@ class CronMixin:
 
         if not isinstance(other := coerce_to_core_timetable(other), type(self)):
             return NotImplemented
-        return self._expression == other._expression and self._timezone == other._timezone
+        return (
+            self._expression == other._expression
+            and self._timezone == other._timezone
+            and self._seed == other._seed
+            and self._max_jitter == other._max_jitter
+        )
 
     def __hash__(self):
-        return hash((self._expression, str(self._timezone)))
+        return hash((self._expression, str(self._timezone), self._seed, self._max_jitter))
 
     @property
     def summary(self) -> str:

@@ -143,16 +143,36 @@ class CronDataIntervalTimetable(CronMixin, _DataIntervalTimetable):
     when determining the next/previous time.
 
     Don't pass ``@once`` in here; use ``OnceTimetable`` instead.
+
+    Optional ``seed``/``max_jitter`` jitter (see ``CronMixin``) delays each run by a fixed
+    per-Dag offset. The data interval stays on the cron boundaries (e.g. 00:00 to 00:00); only
+    the time the run is created moves, to the end of the interval plus the offset.
     """
 
     @classmethod
     def deserialize(cls, data: dict[str, Any]) -> Timetable:
-        return cls(data["expression"], parse_timezone(data["timezone"]))
+        return cls(data["expression"], parse_timezone(data["timezone"]), **cls._deserialize_jitter(data))
 
     def serialize(self) -> dict[str, Any]:
         from airflow.serialization.encoders import encode_timezone
 
-        return {"expression": self._expression, "timezone": encode_timezone(self._timezone)}
+        return {
+            "expression": self._expression,
+            "timezone": encode_timezone(self._timezone),
+            **self._serialize_jitter(),
+        }
+
+    def next_dagrun_info(
+        self,
+        *,
+        last_automated_data_interval: DataInterval | None,
+        restriction: TimeRestriction,
+    ) -> DagRunInfo | None:
+        return self._delay(
+            super().next_dagrun_info(
+                last_automated_data_interval=last_automated_data_interval, restriction=restriction
+            )
+        )
 
     def _skip_to_latest(self, earliest: DateTime | None) -> DateTime:
         """

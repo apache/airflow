@@ -162,6 +162,13 @@ def encode_interval(interval: datetime.timedelta | relativedelta) -> float | dic
     return encode_relativedelta(interval)
 
 
+def encode_jitter(timetable: Any) -> dict[str, Any]:
+    """Encode a cron timetable's jitter settings, which are left out when jitter is off."""
+    if not timetable.max_jitter:
+        return {}
+    return {"seed": timetable.seed, "max_jitter": timetable.max_jitter.total_seconds()}
+
+
 def encode_run_immediately(value: bool | datetime.timedelta) -> bool | float:
     if isinstance(value, datetime.timedelta):
         return value.total_seconds()
@@ -441,7 +448,11 @@ class _Serializer:
 
     @serialize_timetable.register
     def _(self, timetable: CronDataIntervalTimetable) -> dict[str, Any]:
-        return {"expression": timetable.expression, "timezone": encode_timezone(timetable.timezone)}
+        return {
+            "expression": timetable.expression,
+            "timezone": encode_timezone(timetable.timezone),
+            **encode_jitter(timetable),
+        }
 
     @serialize_timetable.register
     def _(self, timetable: DeltaDataIntervalTimetable) -> dict[str, Any]:
@@ -454,6 +465,7 @@ class _Serializer:
             "timezone": encode_timezone(timetable.timezone),
             "interval": encode_interval(timetable.interval),
             "run_immediately": encode_run_immediately(timetable.run_immediately),
+            **encode_jitter(timetable),
         }
 
     @serialize_timetable.register
@@ -464,6 +476,7 @@ class _Serializer:
             "run_immediately": encode_run_immediately(timetable.run_immediately),
             "run_offset": timetable.run_offset,
             "key_format": timetable.key_format,
+            **encode_jitter(timetable),
         }
 
     @serialize_timetable.register
@@ -483,6 +496,7 @@ class _Serializer:
             "timezone": encode_timezone(representitive.timezone),
             "interval": encode_interval(representitive.interval),
             "run_immediately": encode_run_immediately(representitive.run_immediately),
+            **encode_jitter(representitive),
         }
 
     @serialize_timetable.register

@@ -153,6 +153,59 @@ must be a :class:`datetime.timedelta` or ``dateutil.relativedelta.relativedelta`
         pass
 
 
+Jittering cron-based schedules
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Every Dag scheduled with the same cron expression fires at the same instant: all ``@daily`` Dags, for
+example, start at exactly midnight. In larger deployments this "thundering herd" can overload the
+scheduler and workers at that boundary. All cron-based timetables (CronTriggerTimetable_,
+MultipleCronTriggerTimetable_, CronDataIntervalTimetable_ and ``CronPartitionTimetable``) accept two
+optional arguments to spread these runs out:
+
+* ``seed``: a stable, unique-per-Dag string (the Dag id is a natural choice).
+* ``max_jitter``: a :class:`datetime.timedelta` upper bound for the delay.
+
+Each run is then created later by a fixed offset derived from the seed, a whole number of seconds in
+``[0, max_jitter)``. Only the moment the run is created moves. Its ``logical_date``, data interval and
+partition key are the same as without jitter, so tasks see the same dates either way.
+The offset is deterministic, so runs stay predictable across scheduler restarts and serialization, and
+different seeds land in different slots. With ``max_jitter`` left at its default of zero the timetable
+behaves exactly as before.
+
+.. code-block:: python
+
+    from datetime import timedelta
+
+    from airflow.timetables.trigger import CronTriggerTimetable
+
+
+    # Runs daily, delayed by a fixed amount in [0, 1h) that is unique to this Dag.
+    @dag(
+        schedule=CronTriggerTimetable(
+            "0 0 * * *",
+            timezone="UTC",
+            seed="example_dag",
+            max_jitter=timedelta(hours=1),
+        ),
+        ...,
+    )
+    def example_dag():
+        pass
+
+A few things to keep in mind:
+
+* ``seed`` must be non-empty whenever ``max_jitter`` is set; otherwise every Dag would receive the
+  same offset and the herd would simply move instead of spreading out.
+* Jitter can be turned on, changed or turned off on an existing Dag without skipping or repeating a
+  run, because the runs themselves do not change.
+* Start dates, end dates and backfill ranges select the same runs as without jitter.
+* A run is always created before the next one is due. If the offset is as long as the gap to the next
+  cron boundary or longer, the delay wraps around within that gap (the offset modulo the gap), so
+  ``max_jitter`` works best when it is smaller than the gap between runs.
+* MultipleCronTriggerTimetable_ applies one common offset to all of its cron expressions, and the gap is
+  the time to the next run of the Dag, whichever expression it comes from.
+
+
 .. _MultipleCronTriggerTimetable:
 
 MultipleCronTriggerTimetable
@@ -227,6 +280,7 @@ trigger points, and triggers a Dag run at the end of each data interval. You can
 
 .. seealso:: `Differences between "trigger" and "data interval" timetables`_
 .. seealso:: `Differences between the cron and delta data interval timetables`_
+.. seealso:: `Jittering cron-based schedules`_
 
 .. code-block:: python
 

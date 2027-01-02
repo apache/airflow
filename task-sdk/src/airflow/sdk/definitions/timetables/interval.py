@@ -41,6 +41,10 @@ class CronDataIntervalTimetable(CronMixin, BaseTimetable):
     Using this class is equivalent to supplying a cron expression dire
 
     Don't pass ``@once`` in here; use ``OnceTimetable`` instead.
+
+    Optional ``seed``/``max_jitter`` jitter (see ``CronMixin``) delays each run by a fixed
+    per-Dag offset. The data interval stays on the cron boundaries (e.g. 00:00 to 00:00); only
+    the time the run is created moves, to the end of the interval plus the offset.
     """
 
 

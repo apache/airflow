@@ -172,6 +172,10 @@ class CronTriggerTimetable(CronMixin, _TriggerTimetable):
     :param cron: cron string that defines when to run
     :param timezone: Which timezone to use to interpret the cron string
     :param interval: timedelta that defines the data interval start. Default 0.
+    :param seed: stable, unique-per-Dag string the jitter offset is derived from; must be
+        non-empty when ``max_jitter`` is set. See ``CronMixin``.
+    :param max_jitter: upper bound of the jitter window; each run is created later by a fixed
+        offset in ``[0, max_jitter)``. Default 0 (no jitter). See ``CronMixin``.
 
     *run_immediately* controls, if no *start_time* is given to the DAG, when
     the first run of the DAG should be scheduled. It has no effect if there
@@ -195,8 +199,10 @@ class CronTriggerTimetable(CronMixin, _TriggerTimetable):
         timezone: str | Timezone | FixedTimezone,
         interval: datetime.timedelta | relativedelta = datetime.timedelta(),
         run_immediately: bool | datetime.timedelta = False,
+        seed: str = "",
+        max_jitter: datetime.timedelta = datetime.timedelta(),
     ) -> None:
-        super().__init__(cron, timezone)
+        super().__init__(cron, timezone, seed=seed, max_jitter=max_jitter)
         self._interval = interval
         self._run_immediately = run_immediately
 
@@ -209,6 +215,7 @@ class CronTriggerTimetable(CronMixin, _TriggerTimetable):
             timezone=parse_timezone(data["timezone"]),
             interval=decode_interval(data["interval"]),
             run_immediately=decode_run_immediately(data.get("run_immediately", False)),
+            **cls._deserialize_jitter(data),
         )
 
     def serialize(self) -> dict[str, Any]:
@@ -219,7 +226,31 @@ class CronTriggerTimetable(CronMixin, _TriggerTimetable):
             "timezone": encode_timezone(self._timezone),
             "interval": encode_interval(self._interval),
             "run_immediately": encode_run_immediately(self._run_immediately),
+            **self._serialize_jitter(),
         }
+
+    def _next_tick_info(
+        self,
+        *,
+        last_automated_data_interval: DataInterval | None,
+        restriction: TimeRestriction,
+    ) -> DagRunInfo | None:
+        """Get the next run without the jitter delay, so its ``run_after`` is the cron tick."""
+        return super().next_dagrun_info(
+            last_automated_data_interval=last_automated_data_interval, restriction=restriction
+        )
+
+    def next_dagrun_info(
+        self,
+        *,
+        last_automated_data_interval: DataInterval | None,
+        restriction: TimeRestriction,
+    ) -> DagRunInfo | None:
+        return self._delay(
+            self._next_tick_info(
+                last_automated_data_interval=last_automated_data_interval, restriction=restriction
+            )
+        )
 
     def _calc_first_run(self) -> DateTime:
         """
@@ -254,6 +285,9 @@ class MultipleCronTriggerTimetable(Timetable):
 
     Only at most one run is triggered for any given time, even if more than one
     timetable fires at the same time.
+
+    All cron expressions share the same optional ``seed``/``max_jitter`` jitter settings, so
+    every run of the Dag is delayed by one common offset. See ``CronTriggerTimetable``.
     """
 
     def __init__(
@@ -262,14 +296,24 @@ class MultipleCronTriggerTimetable(Timetable):
         timezone: str | Timezone | FixedTimezone,
         interval: datetime.timedelta | relativedelta = datetime.timedelta(),
         run_immediately: bool | datetime.timedelta = False,
+        seed: str = "",
+        max_jitter: datetime.timedelta = datetime.timedelta(),
     ) -> None:
         if not crons:
             raise ValueError("cron expression required")
         self._timetables = [
-            CronTriggerTimetable(cron, timezone=timezone, interval=interval, run_immediately=run_immediately)
+            CronTriggerTimetable(
+                cron,
+                timezone=timezone,
+                interval=interval,
+                run_immediately=run_immediately,
+                seed=seed,
+                max_jitter=max_jitter,
+            )
             for cron in crons
         ]
-        self.description = ", ".join(t.description for t in self._timetables)
+        suffix = self._timetables[0]._jitter_suffix()
+        self.description = ", ".join(t.description.removesuffix(suffix) for t in self._timetables) + suffix
 
     @classmethod
     def deserialize(cls, data: dict[str, Any]) -> Timetable:
@@ -280,6 +324,7 @@ class MultipleCronTriggerTimetable(Timetable):
             timezone=parse_timezone(data["timezone"]),
             interval=decode_interval(data["interval"]),
             run_immediately=decode_run_immediately(data["run_immediately"]),
+            **CronTriggerTimetable._deserialize_jitter(data),
         )
 
     def serialize(self) -> dict[str, Any]:
@@ -293,6 +338,7 @@ class MultipleCronTriggerTimetable(Timetable):
             "timezone": encode_timezone(timetable._timezone),
             "interval": encode_interval(timetable._interval),
             "run_immediately": encode_run_immediately(timetable._run_immediately),
+            **timetable._serialize_jitter(),
         }
 
     @property
@@ -313,7 +359,7 @@ class MultipleCronTriggerTimetable(Timetable):
         restriction: TimeRestriction,
     ) -> DagRunInfo | None:
         infos = (
-            timetable.next_dagrun_info(
+            timetable._next_tick_info(
                 last_automated_data_interval=last_automated_data_interval,
                 restriction=restriction,
             )
@@ -323,7 +369,12 @@ class MultipleCronTriggerTimetable(Timetable):
             select_key = self._dagrun_info_sort_key_catchup
         else:
             select_key = functools.partial(self._dagrun_info_sort_key_no_catchup, now=time.time())
-        return min(infos, key=select_key)
+        info = min(infos, key=select_key)
+        if info is None:
+            return None
+        # The next tick of the Dag can come from another cron expression than this run's.
+        next_tick = min(timetable._get_next(info.run_after) for timetable in self._timetables)
+        return self._timetables[0]._delay(info, next_tick=next_tick)
 
     @staticmethod
     def _dagrun_info_sort_key_catchup(info: DagRunInfo | None) -> float:
@@ -380,6 +431,10 @@ class CronPartitionTimetable(CronTriggerTimetable):
     :param run_offset: Integer offset that determines which partition date to run for.
         The partition key will be derived from the partition date.
     :param key_format: How to translate the partition date into a string partition key.
+    :param seed: stable, unique-per-Dag string the jitter offset is derived from; must be
+        non-empty when ``max_jitter`` is set. See ``CronMixin``.
+    :param max_jitter: upper bound of the jitter window; each run is created later by a fixed
+        offset in ``[0, max_jitter)``. Default 0 (no jitter). See ``CronMixin``.
 
     *run_immediately* controls, if no *start_time* is given to the Dag, when
     the first run of the Dag should be scheduled. It has no effect if there
@@ -406,8 +461,12 @@ class CronPartitionTimetable(CronTriggerTimetable):
         run_offset: int | datetime.timedelta | relativedelta | None = None,
         run_immediately: bool | datetime.timedelta = False,
         key_format: str = r"%Y-%m-%dT%H:%M:%S",
+        seed: str = "",
+        max_jitter: datetime.timedelta = datetime.timedelta(),
     ) -> None:
-        super().__init__(cron, timezone=timezone, run_immediately=run_immediately)
+        super().__init__(
+            cron, timezone=timezone, run_immediately=run_immediately, seed=seed, max_jitter=max_jitter
+        )
         if not isinstance(run_offset, (int, NoneType)):
             raise ValueError("Run offset other than integer not supported yet.")
         self._run_offset = run_offset or 0
@@ -431,6 +490,7 @@ class CronPartitionTimetable(CronTriggerTimetable):
             run_offset=offset,
             run_immediately=decode_run_immediately(data.get("run_immediately", False)),
             key_format=data["key_format"],
+            **cls._deserialize_jitter(data),
         )
 
     def serialize(self) -> dict[str, Any]:
@@ -442,6 +502,7 @@ class CronPartitionTimetable(CronTriggerTimetable):
             "run_immediately": encode_run_immediately(self._run_immediately),
             "run_offset": self._run_offset,
             "key_format": self._key_format,
+            **self._serialize_jitter(),
         }
 
     def _get_partition_date(self, *, run_date) -> DateTime:
@@ -578,11 +639,13 @@ class CronPartitionTimetable(CronTriggerTimetable):
             return None
 
         partition_date, partition_key = self._get_partition_info(run_date=next_start_time)
-        return DagRunInfo(
-            run_after=next_start_time,
-            partition_date=partition_date,
-            partition_key=partition_key,
-            data_interval=None,
+        return self._delay(
+            DagRunInfo(
+                run_after=next_start_time,
+                partition_date=partition_date,
+                partition_key=partition_key,
+                data_interval=None,
+            )
         )
 
     def generate_run_id(
