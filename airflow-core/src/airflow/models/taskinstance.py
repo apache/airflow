@@ -2466,7 +2466,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             # timedelta object so the operation doesn't fail with "OverflowError".
             delay_backoff_in_seconds = min(modded_hash, MAX_RETRY_DELAY)
             delay = timedelta(seconds=delay_backoff_in_seconds)
-            if self.task.max_retry_delay:
+            if self.task.max_retry_delay is not None:
                 delay = min(self.task.max_retry_delay, delay)
         return base + delay
 
