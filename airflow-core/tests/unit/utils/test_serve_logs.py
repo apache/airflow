@@ -137,6 +137,40 @@ class TestServeLogs:
         )
         assert response.status_code == 403
 
+    def test_should_serve_file_with_encoded_characters_in_name(
+        self, client: TestClient, jwt_generator, sample_log
+    ):
+        log_file = sample_log.parent.joinpath("run#1?.log")
+        log_file.write_text(LOG_DATA)
+        response = client.get(
+            "/log/run%231%3F.log",
+            headers={
+                "Authorization": jwt_generator.generate({"filename": "run#1?.log"}),
+            },
+        )
+        assert response.status_code == 200
+        assert response.text == LOG_DATA
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/log/different.log/%2E%2E/sample.log",
+            "/log/different.log%3F/%2E%2E/sample.log",
+            "/log/different.log%23/%2E%2E/sample.log",
+        ],
+    )
+    def test_forbidden_path_resolving_to_different_logname(self, path, client: TestClient, jwt_generator):
+        # StaticFiles normalises the decoded path and serves "sample.log" for each of these, while
+        # request.url.path stops at a decoded "?" or "#". The dots are encoded so that the test
+        # client does not resolve them before sending the request.
+        response = client.get(
+            path,
+            headers={
+                "Authorization": jwt_generator.generate({"filename": "different.log"}),
+            },
+        )
+        assert response.status_code == 403
+
     def test_forbidden_expired(self, client: TestClient, jwt_generator):
         with time_machine.travel("2010-01-14"):
             token = jwt_generator.generate({"filename": "sample.log"})
