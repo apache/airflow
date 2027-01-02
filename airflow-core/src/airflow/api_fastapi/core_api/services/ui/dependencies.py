@@ -325,6 +325,12 @@ def get_scheduling_dependencies(
         dag_node_id = f"dag:{dag}"
         if dag_node_id not in nodes_dict:
             for dep in dependencies:
+                # Only asset dependencies use the type as a placeholder for a missing endpoint.
+                # For triggers and sensors, both endpoints are Dag IDs, even if named "trigger" or "sensor".
+                is_asset_dependency = dep.dependency_type in ASSET_UPSTREAM_DEPENDENCY_TYPES
+                has_source = not is_asset_dependency or dep.source != dep.dependency_type
+                has_target = not is_asset_dependency or dep.target != dep.dependency_type
+
                 # Skip dependency objects whose edge endpoints reference DAGs
                 # outside the caller's readable set. ``dep.node_id`` /
                 # ``dep.source`` / ``dep.target`` would otherwise embed those
@@ -332,20 +338,16 @@ def get_scheduling_dependencies(
                 # above hides the DAG itself.
                 if readable_dag_ids is not None:
                     referenced_dag_ids: set[str] = set()
-                    if dep.source != dep.dependency_type and ":" not in dep.source:
+                    if has_source and ":" not in dep.source:
                         referenced_dag_ids.add(dep.source)
-                    if dep.target != dep.dependency_type and ":" not in dep.target:
+                    if has_target and ":" not in dep.target:
                         referenced_dag_ids.add(dep.target)
                     if not referenced_dag_ids.issubset(readable_dag_ids):
                         continue
 
                 # This Dag's upstream asset condition is represented by the gate nodes
                 # built above instead of a flat edge.
-                if (
-                    dag in gated_dag_ids
-                    and dep.target == dag
-                    and dep.dependency_type in ASSET_UPSTREAM_DEPENDENCY_TYPES
-                ):
+                if dag in gated_dag_ids and dep.target == dag and is_asset_dependency:
                     continue
 
                 # Add nodes
@@ -358,14 +360,12 @@ def get_scheduling_dependencies(
                     }
 
                 # Add edges
-                # not start dep
-                if dep.source != dep.dependency_type:
+                if has_source:
                     source = dep.source if ":" in dep.source else f"dag:{dep.source}"
                     target = dep.node_id
                     edge_tuples.add((source, target))
 
-                # not end dep
-                if dep.target != dep.dependency_type:
+                if has_target:
                     source = dep.node_id
                     target = dep.target if ":" in dep.target else f"dag:{dep.target}"
                     edge_tuples.add((source, target))
