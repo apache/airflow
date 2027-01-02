@@ -54,9 +54,16 @@ class _GCloudAuthorizedSSHClient(paramiko.SSHClient):
         self.google_hook = google_hook
         self.decorator = None
 
+    def authorize_gcloud(self):
+        """Enter the gcloud authorization context, unless it is already active."""
+        if self.decorator:
+            return
+        decorator = self.google_hook.provide_authorized_gcloud()
+        decorator.__enter__()
+        self.decorator = decorator
+
     def connect(self, *args, **kwargs):
-        self.decorator = self.google_hook.provide_authorized_gcloud()
-        self.decorator.__enter__()
+        self.authorize_gcloud()
         return super().connect(*args, **kwargs)
 
     def close(self):
@@ -355,14 +362,18 @@ class ComputeEngineSSHHook(SSHHook):
         self.log.info("Opening remote connection to host: username=%s, hostname=%s", user, hostname)
         max_time_to_wait = 5
         for time_to_wait in range(max_time_to_wait + 1):
+            client = _GCloudAuthorizedSSHClient(self._compute_hook)
             try:
-                client = _GCloudAuthorizedSSHClient(self._compute_hook)
                 # Apply the policy configured via the `host_key_policy` constructor
                 # argument; default is `"auto_add"` (paramiko.AutoAddPolicy), which
                 # preserves the historical behaviour of this hook. Callers that need
                 # the remote host authenticated should pass `"reject"` with a
                 # populated known_hosts file or a custom MissingHostKeyPolicy.
                 client.set_missing_host_key_policy(self._resolve_host_key_policy())  # nosec B507
+                if proxy_command:
+                    # The tunnel process inherits the environment when it is started, so gcloud has to be
+                    # authorized before ``ProxyCommand`` is created, not only when ``connect`` is called.
+                    client.authorize_gcloud()
                 client.connect(
                     hostname=hostname,
                     username=user,
@@ -372,8 +383,12 @@ class ComputeEngineSSHHook(SSHHook):
                 )
                 return client
             except paramiko.SSHException:
+                client.close()
                 if time_to_wait == max_time_to_wait:
                     raise
+            except BaseException:
+                client.close()
+                raise
             self.log.info("Failed to connect. Waiting %ds to retry", time_to_wait)
             time.sleep(time_to_wait)
         raise AirflowException("Can not connect to instance")

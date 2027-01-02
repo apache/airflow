@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import contextmanager
 from unittest import mock
 
 import httplib2
@@ -28,6 +29,7 @@ from paramiko.ssh_exception import SSHException
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.google.cloud.hooks.compute import ComputeEngineHook
 from airflow.providers.google.cloud.hooks.compute_ssh import ComputeEngineSSHHook
 from airflow.providers.google.cloud.hooks.os_login import OSLoginHook
 
@@ -597,3 +599,73 @@ class TestHostKeyPolicyResolution:
 
         with pytest.raises(ValueError, match=r"Unknown host_key_policy 'strict'"):
             hook._resolve_host_key_policy()
+
+
+class TestFailedConnectionCleanup:
+    """A failed login attempt must not leave its connection, tunnel or gcloud configuration behind."""
+
+    @pytest.fixture
+    def events(self):
+        return []
+
+    @pytest.fixture
+    def hook(self, events):
+        @contextmanager
+        def provide_authorized_gcloud():
+            events.append("authorize")
+            try:
+                yield
+            finally:
+                events.append("restore")
+
+        hook = ComputeEngineSSHHook(instance_name=TEST_INSTANCE_NAME, zone=TEST_ZONE)
+        hook._compute_hook = mock.MagicMock(spec=ComputeEngineHook)
+        hook._compute_hook.provide_authorized_gcloud.side_effect = provide_authorized_gcloud
+        with (
+            mock.patch("airflow.providers.google.cloud.hooks.compute_ssh.time.sleep", autospec=True),
+            mock.patch.object(
+                paramiko.SSHClient, "close", autospec=True, side_effect=lambda _: events.append("close")
+            ),
+        ):
+            yield hook
+
+    def test_failed_attempt_is_cleaned_up_before_retry(self, hook, events):
+        with mock.patch.object(
+            paramiko.SSHClient, "connect", autospec=True, side_effect=[SSHException("refused"), None]
+        ):
+            client = hook._connect_to_instance("user", "host", mock.sentinel.pkey, None)
+
+        assert events == ["authorize", "restore", "close", "authorize"]
+        client.close()
+        assert events[-2:] == ["restore", "close"]
+
+    def test_every_attempt_is_cleaned_up_when_retries_are_exhausted(self, hook, events):
+        with mock.patch.object(
+            paramiko.SSHClient, "connect", autospec=True, side_effect=SSHException("refused")
+        ):
+            with pytest.raises(SSHException, match="refused"):
+                hook._connect_to_instance("user", "host", mock.sentinel.pkey, None)
+
+        assert events == ["authorize", "restore", "close"] * 6
+
+    def test_attempt_is_cleaned_up_on_error_that_is_not_retried(self, hook, events):
+        with mock.patch.object(
+            paramiko.SSHClient, "connect", autospec=True, side_effect=OSError("unreachable")
+        ):
+            with pytest.raises(OSError, match="unreachable"):
+                hook._connect_to_instance("user", "host", mock.sentinel.pkey, None)
+
+        assert events == ["authorize", "restore", "close"]
+
+    def test_iap_tunnel_is_started_with_authorized_gcloud_on_every_attempt(self, hook, events):
+        with (
+            mock.patch.object(
+                paramiko.SSHClient, "connect", autospec=True, side_effect=[SSHException("refused"), None]
+            ),
+            mock.patch.object(
+                paramiko, "ProxyCommand", autospec=True, side_effect=lambda _: events.append("tunnel")
+            ),
+        ):
+            hook._connect_to_instance("user", "host", mock.sentinel.pkey, "gcloud compute start-iap-tunnel")
+
+        assert events == ["authorize", "tunnel", "restore", "close", "authorize", "tunnel"]
