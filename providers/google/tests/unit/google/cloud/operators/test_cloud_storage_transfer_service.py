@@ -1090,6 +1090,54 @@ class TestS3ToGoogleCloudStorageTransferOperator:
         )
         operator.execute_complete(context={}, event={"status": "success"})
 
+    @mock.patch(
+        "airflow.providers.google.cloud.operators.cloud_storage_transfer_service.CloudDataTransferServiceHook",
+        autospec=True,
+    )
+    def test_async_execute_delete_job_after_completion(self, mock_transfer_hook):
+        operator = CloudDataTransferServiceS3ToGCSOperator(
+            task_id=TASK_ID,
+            s3_bucket=AWS_BUCKET_NAME,
+            gcs_bucket=GCS_BUCKET_NAME,
+            project_id=GCP_PROJECT_ID,
+            gcp_conn_id="test-conn",
+            google_impersonation_chain="test-account",
+            delete_job_after_completion=True,
+            deferrable=True,
+        )
+
+        operator.execute_complete(context={}, event={"status": "success", "job_name": JOB_NAME})
+
+        mock_transfer_hook.assert_called_once_with(
+            gcp_conn_id="test-conn", impersonation_chain="test-account"
+        )
+        mock_transfer_hook.return_value.delete_transfer_job.assert_called_once_with(
+            job_name=JOB_NAME, project_id=GCP_PROJECT_ID
+        )
+
+    @mock.patch(
+        "airflow.providers.google.cloud.operators.cloud_storage_transfer_service.CloudDataTransferServiceHook",
+        autospec=True,
+    )
+    def test_async_execute_delete_job_without_job_name_in_event(self, mock_transfer_hook, caplog):
+        operator = CloudDataTransferServiceS3ToGCSOperator(
+            task_id=TASK_ID,
+            s3_bucket=AWS_BUCKET_NAME,
+            gcs_bucket=GCS_BUCKET_NAME,
+            project_id=GCP_PROJECT_ID,
+            gcp_conn_id="test-conn",
+            google_impersonation_chain="test-account",
+            delete_job_after_completion=True,
+            deferrable=True,
+        )
+
+        operator.execute_complete(context={}, event={"status": "success"})
+
+        mock_transfer_hook.return_value.delete_transfer_job.assert_not_called()
+        assert (
+            "The transfer job was not deleted: its name is missing from the trigger event." in caplog.messages
+        )
+
     @mock.patch("airflow.providers.google.cloud.operators.cloud_storage_transfer_service.AwsBaseHook")
     def test_async_execute_error(self, mock_aws_hook):
         mock_aws_hook.return_value.get_credentials.return_value = Credentials(
@@ -1417,6 +1465,54 @@ class TestGoogleCloudStorageToGoogleCloudStorageTransferOperator:
             deferrable=True,
         )
         operator.execute_complete(context={}, event={"status": "success"})
+
+    @mock.patch(
+        "airflow.providers.google.cloud.operators.cloud_storage_transfer_service.CloudDataTransferServiceHook",
+        autospec=True,
+    )
+    def test_async_execute_delete_job_after_completion(self, mock_transfer_hook):
+        operator = CloudDataTransferServiceGCSToGCSOperator(
+            task_id=TASK_ID,
+            source_bucket=GCS_BUCKET_NAME,
+            destination_bucket=GCS_BUCKET_NAME,
+            project_id=GCP_PROJECT_ID,
+            gcp_conn_id="test-conn",
+            google_impersonation_chain="test-account",
+            delete_job_after_completion=True,
+            deferrable=True,
+        )
+
+        operator.execute_complete(context={}, event={"status": "success", "job_name": JOB_NAME})
+
+        mock_transfer_hook.assert_called_once_with(
+            gcp_conn_id="test-conn", impersonation_chain="test-account"
+        )
+        mock_transfer_hook.return_value.delete_transfer_job.assert_called_once_with(
+            job_name=JOB_NAME, project_id=GCP_PROJECT_ID
+        )
+
+    @mock.patch(
+        "airflow.providers.google.cloud.operators.cloud_storage_transfer_service.CloudDataTransferServiceHook",
+        autospec=True,
+    )
+    def test_async_execute_delete_job_without_job_name_in_event(self, mock_transfer_hook, caplog):
+        operator = CloudDataTransferServiceGCSToGCSOperator(
+            task_id=TASK_ID,
+            source_bucket=GCS_BUCKET_NAME,
+            destination_bucket=GCS_BUCKET_NAME,
+            project_id=GCP_PROJECT_ID,
+            gcp_conn_id="test-conn",
+            google_impersonation_chain="test-account",
+            delete_job_after_completion=True,
+            deferrable=True,
+        )
+
+        operator.execute_complete(context={}, event={"status": "success"})
+
+        mock_transfer_hook.return_value.delete_transfer_job.assert_not_called()
+        assert (
+            "The transfer job was not deleted: its name is missing from the trigger event." in caplog.messages
+        )
 
     def test_async_execute_error(self):
         operator = CloudDataTransferServiceGCSToGCSOperator(

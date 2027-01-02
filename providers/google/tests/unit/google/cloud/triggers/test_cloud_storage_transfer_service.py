@@ -393,6 +393,7 @@ class TestCloudStorageTransferServiceCheckJobStatusTrigger:
                 "status": "success",
                 "message": "Transfer operation completed successfully",
                 "operations": list_transfer_operations.return_value,
+                "job_name": JOB_0,
             }
         )
 

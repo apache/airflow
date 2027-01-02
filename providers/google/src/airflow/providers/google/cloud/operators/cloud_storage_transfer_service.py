@@ -1058,6 +1058,19 @@ class CloudDataTransferServiceS3ToGCSOperator(GoogleCloudBaseOperator):
         if event["status"] == "error":
             raise AirflowException(event["message"])
 
+        if self.delete_job_after_completion:
+            # A triggerer running an older provider version sends events without the job name.
+            if job_name := event.get("job_name"):
+                hook = CloudDataTransferServiceHook(
+                    gcp_conn_id=self.gcp_conn_id,
+                    impersonation_chain=self.google_impersonation_chain,
+                )
+                hook.delete_transfer_job(job_name=job_name, project_id=self.project_id)
+            else:
+                self.log.warning(
+                    "The transfer job was not deleted: its name is missing from the trigger event."
+                )
+
     def _create_body(self) -> dict:
         body = {
             DESCRIPTION: self.description,
@@ -1303,6 +1316,19 @@ class CloudDataTransferServiceGCSToGCSOperator(GoogleCloudBaseOperator):
         """
         if event["status"] == "error":
             raise AirflowException(event["message"])
+
+        if self.delete_job_after_completion:
+            # A triggerer running an older provider version sends events without the job name.
+            if job_name := event.get("job_name"):
+                hook = CloudDataTransferServiceHook(
+                    gcp_conn_id=self.gcp_conn_id,
+                    impersonation_chain=self.google_impersonation_chain,
+                )
+                hook.delete_transfer_job(job_name=job_name, project_id=self.project_id)
+            else:
+                self.log.warning(
+                    "The transfer job was not deleted: its name is missing from the trigger event."
+                )
 
     def _create_body(self) -> dict:
         body = {
