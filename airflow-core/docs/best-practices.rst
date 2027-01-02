@@ -802,6 +802,17 @@ Unit tests ensure that there is no incorrect code in your Dag. You can write uni
         assert dag is not None
         assert len(dag.tasks) == 1
 
+.. note::
+
+    Airflow 3.3 removed the ``include_examples`` argument from ``DagBag`` and ``DagBag.collect_dags()``.
+    To test only the Dags in a folder, replace ``DagBag(dag_folder=path, include_examples=False)``
+    with ``DagBag(dag_folder=path)``. Remove positional uses of ``include_examples`` too, since
+    ``DagBag(path, False)`` now sets ``safe_mode=False``.
+
+    Airflow registers example Dags as separate bundles when
+    :ref:`[core] load_examples <config:core__load_examples>` is enabled. To test example Dags,
+    point ``dag_folder`` at the directory containing them.
+
 
 **Unit test a Dag structure:**
 This is an example test want to verify the structure of a code-generated Dag against a dict object
