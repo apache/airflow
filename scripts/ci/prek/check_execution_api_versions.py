@@ -37,6 +37,7 @@ from common_prek_utils import (
     resolve_commit,
     temporary_worktree,
 )
+from execution_api_schema_snapshot import normalize_schema
 
 DATAMODELS_PREFIX = "airflow-core/src/airflow/api_fastapi/execution_api/datamodels/"
 VERSIONS_PREFIX = "airflow-core/src/airflow/api_fastapi/execution_api/versions/"
@@ -61,16 +62,6 @@ def schema_at(ref: str) -> dict:
     """Generate the schema of *ref*, checked out in a temporary worktree."""
     with temporary_worktree(ref) as worktree_path:
         return generate_schema(worktree_path)
-
-
-def normalize_schema(schema: dict) -> dict:
-    """Normalize schema for comparison by removing non-semantic differences."""
-    normalized = json.loads(json.dumps(schema, sort_keys=True))
-    if "info" in normalized:
-        normalized.pop("info", None)
-    if "servers" in normalized:
-        normalized.pop("servers", None)
-    return normalized
 
 
 def schemas_equal(schema1: dict, schema2: dict) -> bool:
